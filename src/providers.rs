@@ -1,0 +1,218 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio::time::timeout;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Binding {
+    pub url: String,
+    pub account: String,
+    pub secret: String,
+    pub ak: String,
+    pub tn: String,
+    pub dev: bool,
+    pub info: String,
+}
+
+pub fn https(raw: &str) -> Result<String> {
+    let url = reqwest::Url::parse(raw).context("请输入完整的 HTTPS 地址")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "服务地址必须使用 HTTPS 且不含账号或参数"
+    );
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+fn request(url: String, b: &Binding) -> Result<reqwest::RequestBuilder> {
+    ensure!(!b.secret.trim().is_empty(), "请填写访问凭据");
+    let req = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(url);
+    Ok(if b.account.is_empty() {
+        req.bearer_auth(&b.secret)
+    } else {
+        req.basic_auth(&b.account, Some(&b.secret))
+    })
+}
+async fn fetch(req: reqwest::RequestBuilder) -> Result<Value> {
+    let res = req
+        .send()
+        .await
+        .context("无法访问事项服务，请检查网络与地址")?;
+    ensure!(
+        res.status().is_success(),
+        "事项接口返回 {}，请检查权限与编号",
+        res.status()
+    );
+    res.json().await.context("事项接口没有返回 JSON")
+}
+fn tapd_bug(body: &Value, project: &str, id: &str) -> Result<Value> {
+    ensure!(
+        body["status"] == 1 || body["status"] == "1",
+        "TAPD 拒绝请求，请检查凭据与工作空间权限"
+    );
+    let bug = &body["data"][0]["Bug"];
+    let equal = |v: &Value, s: &str| {
+        v == s
+            || v.as_u64()
+                .is_some_and(|n| !s.starts_with('0') && s.parse::<u64>() == Ok(n))
+    };
+    ensure!(
+        equal(&bug["id"], id) && equal(&bug["workspace_id"], project),
+        "未找到此项目的指定缺陷或没有访问权限"
+    );
+    Ok(
+        json!({"description":bug["description"],"title":bug["title"],"status":bug["status"],"modified":bug["modified"],"owner":bug["current_owner"]}),
+    )
+}
+pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result<Value> {
+    if source == "tapd" {
+        let body = fetch(request("https://api.tapd.cn/bugs".into(), b)?.query(&[
+            ("workspace_id", project),
+            ("id", id),
+            ("limit", "1"),
+        ]))
+        .await?;
+        tapd_bug(&body, project, id)
+    } else {
+        let body = fetch(request(
+            format!("{}/rest/api/2/issue/{id}", https(&b.url)?),
+            b,
+        )?)
+        .await?;
+        let f = &body["fields"];
+        ensure!(
+            body["key"] == id && f["project"]["key"] == project,
+            "Jira 事项与项目不匹配"
+        );
+        Ok(
+            json!({"description":f["description"],"title":f["summary"],"status":f["status"]["name"],"modified":f["updated"],"owner":f["assignee"]["displayName"]}),
+        )
+    }
+}
+pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
+    match kind {
+        "tapd" => {
+            let body = fetch(request("https://api.tapd.cn/bugs".into(), b)?.query(&[
+                ("workspace_id", project),
+                ("limit", "1"),
+                ("fields", "id"),
+            ]))
+            .await?;
+            ensure!(
+                body["status"] == 1 || body["status"] == "1",
+                "TAPD 鉴权失败，请检查账号和项目权限"
+            );
+            Ok(format!("项目 {project} 可访问"))
+        }
+        "jira" => {
+            let me = fetch(request(format!("{}/rest/api/2/myself", https(&b.url)?), b)?).await?;
+            Ok(me["displayName"].as_str().context("Jira 账户无效")?.into())
+        }
+        "codex" | "claude" | "opencode" => {
+            let out = timeout(
+                Duration::from_secs(8),
+                tokio::process::Command::new(kind)
+                    .arg("--version")
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .context("版本检查超时")?
+            .context("服务端 PATH 中未找到此 CLI")?;
+            ensure!(out.status.success(), "CLI 版本检查失败");
+            Ok(String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .context("缺少版本号")?
+                .chars()
+                .take(90)
+                .collect())
+        }
+        _ => bail!("未知应用"),
+    }
+}
+
+#[cfg(feature = "mailbox")]
+pub type Mailbox = Arc<im_sdk_rust::ImSdk>;
+#[cfg(not(feature = "mailbox"))]
+pub type Mailbox = Arc<()>;
+
+#[cfg(feature = "mailbox")]
+pub async fn connect(b: &Binding) -> Result<Mailbox> {
+    use im_sdk_rust::{
+        ImSdk, SdkConfigBuilder,
+        sdk::{Platform, PlatformService, SdkEnv},
+    };
+    ensure!(
+        !b.account.is_empty()
+            && b.account
+                .bytes()
+                .all(|x| x.is_ascii_alphanumeric() || b"-_".contains(&x))
+            && !b.ak.is_empty()
+            && !b.tn.is_empty(),
+        "请检查 AUID、AK 与 TN"
+    );
+    let dir = std::env::current_dir()?
+        .join(".superworkflow")
+        .join(if b.dev { "dev" } else { "prod" })
+        .join(&b.account);
+    std::fs::create_dir_all(&dir)?;
+    let cfg = SdkConfigBuilder::new()
+        .device_id(&b.tn)
+        .ak(&b.ak)
+        .tn(&b.tn)
+        .locale("zh")
+        .platform(Platform::Mac)
+        .db_dir(dir.to_string_lossy())
+        .public_dir(dir.to_string_lossy())
+        .server_url(https(&b.url)?)
+        .env(if b.dev { SdkEnv::Dev } else { SdkEnv::Prod })
+        .build()
+        .map_err(|_| anyhow::anyhow!("IM 参数错误"))?;
+    let sdk = Arc::new(
+        ImSdk::new(&b.account, cfg, PlatformService::new())
+            .map_err(|_| anyhow::anyhow!("SDK 初始化失败"))?,
+    );
+    let result = timeout(Duration::from_secs(18), async {
+        if b.secret.is_empty() {
+            sdk.try_init_user().await
+        } else {
+            sdk.set_auth_code(&b.secret);
+            sdk.init_user().await
+        }
+    })
+    .await;
+    if !matches!(result, Ok(Ok(_))) {
+        sdk.destroy().await;
+        bail!("IM 登录失败，请使用新的授权码重新绑定")
+    }
+    Ok(sdk)
+}
+#[cfg(not(feature = "mailbox"))]
+pub async fn connect(_: &Binding) -> Result<Mailbox> {
+    bail!("请启用 mailbox 编译特性")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_match() {
+        let v = json!({"status":1,"data":[{"Bug":{"id":1145336192001011673u64,"workspace_id":"45336192","title":"test"}}]});
+        assert_eq!(
+            tapd_bug(&v, "45336192", "1145336192001011673").unwrap()["title"],
+            "test"
+        );
+        assert!(tapd_bug(&v, "45336193", "1145336192001011673").is_err());
+        assert!(tapd_bug(&v, "45336192", "1145336192001011672").is_err());
+        assert!(tapd_bug(&json!({"status":0}), "1", "2").is_err());
+    }
+}
