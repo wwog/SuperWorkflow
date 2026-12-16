@@ -1,8 +1,18 @@
 use super::*;
-use ring::pbkdf2;
-use std::num::NonZeroU32;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::{
+    digest, pbkdf2,
+    rand::{SecureRandom, SystemRandom},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    num::NonZeroU32,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    sync::Mutex as StdMutex,
+};
 
 const FILE: &str = ".superworkflow/password.json";
+const SESSION_DB: &str = ".superworkflow/auth.db";
 const DAY: u64 = 86400;
 const COST: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 
@@ -26,58 +36,156 @@ impl Password {
         Self { salt, hash }
     }
 
-    fn save(&self) -> Result<()> {
-        let tmp = format!("{FILE}.{}", uid());
-        let mut f = fs::OpenOptions::new()
+    fn save_at(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let tmp = path.with_extension(format!("tmp-{}", uid()));
+        let mut file = fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&tmp)?;
-        f.write_all(&serde_json::to_vec(self)?)?;
-        f.sync_all()?;
-        fs::rename(tmp, FILE)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()?;
+        fs::rename(tmp, path)?;
         Ok(())
     }
 }
 
-struct Session {
-    expires: u64,
-    ssh: Option<crate::ssh::Connection>,
+struct TokenDb {
+    conn: StdMutex<Connection>,
+}
+
+impl TokenDb {
+    fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        let conn = Connection::open(path).context("无法打开登录会话数据库")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        init_token_db(&conn)?;
+        Ok(Self {
+            conn: StdMutex::new(conn),
+        })
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("登录会话数据库锁异常"))
+    }
+
+    fn issue(&self, hash: &[u8; 32], created: u64, expires: u64) -> Result<()> {
+        self.lock()?.execute(
+            "INSERT OR REPLACE INTO auth_sessions(token_hash,created_at,expires_at) VALUES(?1,?2,?3)",
+            params![&hash[..], created as i64, expires as i64],
+        )?;
+        Ok(())
+    }
+
+    fn expires(&self, hash: &[u8; 32]) -> Result<Option<u64>> {
+        let value: Option<i64> = self
+            .lock()?
+            .query_row(
+                "SELECT expires_at FROM auth_sessions WHERE token_hash=?1",
+                params![&hash[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.filter(|value| *value > 0).map(|value| value as u64))
+    }
+
+    fn remove(&self, hash: &[u8; 32]) -> Result<()> {
+        self.lock()?.execute(
+            "DELETE FROM auth_sessions WHERE token_hash=?1",
+            params![&hash[..]],
+        )?;
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<()> {
+        self.lock()?.execute("DELETE FROM auth_sessions", [])?;
+        Ok(())
+    }
+
+    fn prune(&self, at: u64) -> Result<()> {
+        self.lock()?.execute(
+            "DELETE FROM auth_sessions WHERE expires_at<=?1",
+            params![at as i64],
+        )?;
+        Ok(())
+    }
+}
+
+fn init_token_db(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS auth_sessions (
+            token_hash BLOB PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);",
+    )?;
+    Ok(())
 }
 
 pub struct Access {
     password: Password,
-    sessions: BTreeMap<String, Session>,
+    password_file: PathBuf,
+    tokens: TokenDb,
+    ssh: BTreeMap<String, crate::ssh::Connection>,
     failures: u32,
     retry: u64,
+    last_prune: u64,
 }
 pub type Gate = Arc<Mutex<Access>>;
 
 impl Access {
     pub fn load() -> Result<Self> {
-        let password = if Path::new(FILE).try_exists()? {
-            serde_json::from_slice(&fs::read(FILE)?)?
+        Self::load_at(Path::new(FILE), Path::new(SESSION_DB))
+    }
+
+    fn load_at(password_file: &Path, session_db: &Path) -> Result<Self> {
+        let password = if password_file.try_exists()? {
+            serde_json::from_slice(&fs::read(password_file)?)?
         } else {
             let password = Password::new("123456");
-            password.save()?;
+            password.save_at(password_file)?;
             password
         };
         Ok(Self {
             password,
-            sessions: Default::default(),
+            password_file: password_file.to_owned(),
+            tokens: TokenDb::open(session_db)?,
+            ssh: Default::default(),
             failures: 0,
             retry: 0,
+            last_prune: 0,
         })
     }
 
-    pub fn prune(&mut self) {
+    pub fn prune(&mut self) -> Result<()> {
         let time = now();
-        self.sessions.retain(|_, s| s.expires > time);
-        for session in self.sessions.values_mut() {
-            if session.ssh.as_ref().is_some_and(|c| c.last + 60 < time) {
-                session.ssh = None;
-            }
+        if time >= self.last_prune + 60 {
+            self.tokens.prune(time)?;
+            self.last_prune = time;
         }
+        self.ssh
+            .retain(|_, connection| connection.last + 60 >= time);
+        Ok(())
     }
 
     fn verify(&mut self, v: &Value) -> Result<()> {
@@ -103,31 +211,43 @@ impl Access {
         Ok(())
     }
 
+    fn session_expiry(&self, token: &str) -> Result<Option<u64>> {
+        let Some(hash) = token_hash(token) else {
+            return Ok(None);
+        };
+        let Some(expires) = self.tokens.expires(&hash)? else {
+            return Ok(None);
+        };
+        if expires <= now() {
+            self.tokens.remove(&hash)?;
+            return Ok(None);
+        }
+        Ok(Some(expires))
+    }
+
     fn handle(&mut self, token: &str, v: &Value) -> Result<Option<axum::response::Response>> {
         let op = field(v, "op")?;
-        self.prune();
+        self.prune()?;
         if op == "login" {
             self.verify(v)?;
-            self.sessions.remove(token);
-            let id = uid();
-            let expires = now() + DAY;
-            self.sessions
-                .insert(id.clone(), Session { expires, ssh: None });
-            return Ok(Some(cookie(&id, DAY)));
+            if let Some(old) = token_hash(token) {
+                self.tokens.remove(&old)?;
+            }
+            self.ssh.remove(token);
+            let raw = new_token()?;
+            let hash = token_hash(&raw).context("生成的会话令牌无效")?;
+            let created = now();
+            let expires = created + DAY;
+            self.tokens.issue(&hash, created, expires)?;
+            return Ok(Some(cookie(&raw, DAY)));
         }
-        if !self.sessions.contains_key(token) {
-            return Ok(Some(
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"error":"请重新登录"})),
-                )
-                    .into_response(),
-            ));
-        }
+        let Some(expires) = self.session_expiry(token)? else {
+            self.ssh.remove(token);
+            return Ok(Some(unauthorized()));
+        };
         match op {
             "session" => Ok(Some(
-                Json(json!({"remaining":self.sessions[token].expires.saturating_sub(now())}))
-                    .into_response(),
+                Json(json!({"remaining":expires.saturating_sub(now())})).into_response(),
             )),
             "password" | "logout" => {
                 if op == "password" {
@@ -140,34 +260,71 @@ impl Access {
                         "请设置至少 6 位且不同于原密码的新密码"
                     );
                     let password = Password::new(new);
-                    password.save()?;
+                    self.tokens.clear()?;
+                    self.ssh.clear();
+                    password.save_at(&self.password_file)?;
                     self.password = password;
-                    self.sessions.clear();
                 } else {
-                    self.sessions.remove(token);
+                    if let Some(hash) = token_hash(token) {
+                        self.tokens.remove(&hash)?;
+                    }
+                    self.ssh.remove(token);
                 }
                 Ok(Some(cookie("", 0)))
             }
             "ssh_open" => {
                 self.verify(v)?;
-                let ssh = crate::ssh::Connection::open(v)?;
-                let result = json!({"id":ssh.id});
-                self.sessions.get_mut(token).unwrap().ssh = Some(ssh);
+                let connection = crate::ssh::Connection::open(v)?;
+                let result = json!({"id":connection.id});
+                self.ssh.insert(token.to_owned(), connection);
                 Ok(Some(Json(result).into_response()))
             }
             "ssh_poll" | "ssh_input" | "ssh_close" | "ssh_resize" => {
-                let slot = &mut self.sessions.get_mut(token).unwrap().ssh;
-                let ssh = slot.as_mut().context("SSH 已断开")?;
-                ensure!(ssh.id == field(v, "id")?, "SSH 会话已失效");
-                let result = ssh.handle(op, v)?;
-                if op == "ssh_close" || result["done"] == true {
-                    *slot = None;
+                let (result, done) = {
+                    let connection = self.ssh.get_mut(token).context("SSH 已断开")?;
+                    ensure!(connection.id == field(v, "id")?, "SSH 会话已失效");
+                    let result = connection.handle(op, v)?;
+                    let done = op == "ssh_close" || result["done"] == true;
+                    (result, done)
+                };
+                if done {
+                    self.ssh.remove(token);
                 }
                 Ok(Some(Json(result).into_response()))
             }
             _ => Ok(None),
         }
     }
+}
+
+fn new_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("无法生成安全会话令牌"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn token_hash(token: &str) -> Option<[u8; 32]> {
+    if token.len() != 43
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let digest = digest::digest(&digest::SHA256, token.as_bytes());
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(digest.as_ref());
+    Some(hash)
+}
+
+fn unauthorized() -> axum::response::Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error":"请重新登录"})),
+    )
+        .into_response()
 }
 
 fn cookie(id: &str, age: u64) -> axum::response::Response {
@@ -200,14 +357,27 @@ pub async fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cookie_token(response: &axum::response::Response) -> String {
+        response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix("sw_session=")
+            .unwrap()
+            .to_owned()
+    }
+
     #[test]
     fn access_and_ssh_require_authentication() {
-        let mut gate = Access {
-            password: Password::new("123456"),
-            sessions: Default::default(),
-            failures: 0,
-            retry: 0,
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut gate = Access::load_at(
+            &dir.path().join("password.json"),
+            &dir.path().join("auth.db"),
+        )
+        .unwrap();
         for op in [
             "state",
             "folders",
@@ -234,27 +404,109 @@ mod tests {
             .unwrap();
         let cookie = response.headers()["set-cookie"].to_str().unwrap();
         assert!(cookie.contains("Max-Age=86400; HttpOnly; SameSite=Strict"));
-        let id = cookie
-            .split(';')
-            .next()
-            .unwrap()
-            .strip_prefix("sw_session=")
-            .unwrap();
-        let expires = gate.sessions[id].expires;
-        assert!(gate.handle(id, &json!({"op":"state"})).unwrap().is_none());
-        assert_eq!(gate.sessions[id].expires, expires);
+        let token = cookie_token(&response);
+        let hash = token_hash(&token).unwrap();
+        let expires = gate.tokens.expires(&hash).unwrap().unwrap();
         assert!(
-            gate.handle(id, &json!({"op":"ssh_open","password":"bad","user":"me"}))
-                .is_err()
+            gate.handle(&token, &json!({"op":"state"}))
+                .unwrap()
+                .is_none()
         );
-        assert!(gate.sessions[id].ssh.is_none());
-        gate.sessions.get_mut(id).unwrap().expires = now();
+        assert_eq!(gate.tokens.expires(&hash).unwrap(), Some(expires));
+        assert!(
+            gate.handle(
+                &token,
+                &json!({"op":"ssh_open","password":"bad","user":"me"})
+            )
+            .is_err()
+        );
+        assert!(gate.ssh.get(&token).is_none());
+        gate.tokens.issue(&hash, 0, now()).unwrap();
         assert_eq!(
-            gate.handle(id, &json!({"op":"state"}))
+            gate.handle(&token, &json!({"op":"state"}))
                 .unwrap()
                 .unwrap()
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[test]
+    fn random_tokens_survive_restart_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = dir.path().join("password.json");
+        let sessions = dir.path().join("auth.db");
+        let mut first = Access::load_at(&password, &sessions).unwrap();
+        let response = first
+            .handle("", &json!({"op":"login","password":"123456"}))
+            .unwrap()
+            .unwrap();
+        let token = cookie_token(&response);
+        let hash = token_hash(&token).unwrap();
+        let expires = first.tokens.expires(&hash).unwrap().unwrap();
+        drop(first);
+
+        let mut restarted = Access::load_at(&password, &sessions).unwrap();
+        assert_eq!(restarted.tokens.expires(&hash).unwrap(), Some(expires));
+        assert!(
+            restarted
+                .handle(&token, &json!({"op":"state"}))
+                .unwrap()
+                .is_none()
+        );
+        let second_login = restarted
+            .handle(&token, &json!({"op":"login","password":"123456"}))
+            .unwrap()
+            .unwrap();
+        let new_token = cookie_token(&second_login);
+        assert_ne!(token, new_token);
+        assert_eq!(
+            restarted
+                .handle(&token, &json!({"op":"state"}))
+                .unwrap()
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let changed = restarted
+            .handle(
+                &new_token,
+                &json!({"op":"password","password":"123456","newPassword":"654321"}),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            changed.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        assert_eq!(
+            restarted
+                .tokens
+                .expires(&token_hash(&new_token).unwrap())
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            restarted
+                .handle(&new_token, &json!({"op":"state"}))
+                .unwrap()
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        drop(restarted);
+        let mut after = Access::load_at(&password, &sessions).unwrap();
+        assert!(
+            after
+                .handle("", &json!({"op":"login","password":"123456"}))
+                .is_err()
+        );
+        let login = after
+            .handle("", &json!({"op":"login","password":"654321"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
     }
 }

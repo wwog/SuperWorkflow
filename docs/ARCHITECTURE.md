@@ -210,7 +210,7 @@ repair    status、output
 
 - `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
 - `install` 只接受 `codex`，映射到 npm 包 `@openai/codex`，安装成功后再执行 `--version` 检测。
-- `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。HttpOnly 会话固定 24 小时到期，改密后清除全部会话。
+- `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。登录成功后分配 256 位随机 Token，通过 HttpOnly Cookie 返回；数据库 `.superworkflow/auth.db` 只保存 Token 的 SHA-256 哈希、创建时间和过期时间。会话固定 24 小时到期，服务重启后继续有效，退出登录删除当前 Token，修改密码清除全部 Token。
 - `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
 
 - `src/cli.rs` 负责读取本机模型、隔离验证和修复调用。绑定时重新校验可选列表，模型成功响应后服务端才保存 `apps.codex.model`。失败不会覆盖旧模型。

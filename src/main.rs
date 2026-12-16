@@ -1221,7 +1221,7 @@ async fn main() -> Result<()> {
         loop {
             tick.tick().await;
             if let Ok(mut access) = cleanup.try_lock() {
-                access.prune();
+                let _ = access.prune();
             }
             let mut s = worker.lock().await;
             let at = now();
