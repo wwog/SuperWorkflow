@@ -1774,6 +1774,331 @@ main {
   text-align: center;
   margin-bottom: 0;
 }
+
+.panelTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 15px;
+  margin-bottom: 20px;
+}
+.panelTitleRow h3 {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.helpButton,
+.helpPick,
+.outputToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #48405f;
+  border-radius: 8px;
+  background: #2a2639;
+  color: #d4c6ff;
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.helpButton:hover,
+.helpPick:hover,
+.outputToggle:hover {
+  background: #352f49;
+  color: white;
+}
+.dataPanel {
+  margin: 22px 0 12px;
+  padding: 14px;
+  border: 1px solid #3b3b46;
+  border-radius: 12px;
+  background: #222228;
+}
+.dataHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #e8e4f4;
+  font-weight: 600;
+  font-size: 13px;
+}
+.dataHeading > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.dataHeading code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #2e2c3a;
+  color: #b8a6e9;
+  font-size: 10px;
+  font-weight: 400;
+}
+.dataHeading > button {
+  color: #b7b5c4;
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 4px;
+}
+.dataPanel p {
+  margin: 9px 0 0;
+  font-size: 12px;
+}
+.upstreamNodes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.upstreamNodes span {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #2d3542;
+  color: #b7d6ef;
+  font-size: 11px;
+}
+.schemaDetails,
+.dataJson,
+.outputContract {
+  margin-top: 11px;
+}
+.schemaDetails summary,
+.dataJson summary,
+.outputContract summary {
+  cursor: pointer;
+  color: #beb6d8;
+  font-size: 12px;
+}
+.fieldTable {
+  display: grid;
+  gap: 7px;
+  margin-top: 9px;
+}
+.fieldRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 9px 10px;
+  border: 1px solid #34343e;
+  border-radius: 8px;
+  background: #1c1c21;
+}
+.fieldRow code {
+  color: #d7caff;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.fieldRow > span {
+  align-self: start;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #253645;
+  color: #a5c9e5;
+  font-size: 10px;
+}
+.fieldRow p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #aeacba;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.dataPanel pre,
+.connectionPreview pre,
+.nodeHelpDialog pre {
+  max-height: 230px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border: 1px solid #33333d;
+  border-radius: 8px;
+  background: #151519;
+  color: #cbcbd8;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.templatePreview {
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px solid #35353e;
+}
+.templatePreview h5 {
+  margin: 0;
+  color: #d8c9ff;
+  font-size: 12px;
+}
+.scenarioSwitch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 11px;
+}
+.scenarioSwitch > span {
+  margin-right: auto;
+  color: #aaa8b8;
+  font-size: 12px;
+}
+.scenarioSwitch button {
+  padding: 4px 9px;
+  border: 1px solid #41414d;
+  border-radius: 6px;
+  background: #292930;
+  color: #bdbcc9;
+  font-size: 11px;
+}
+.scenarioSwitch button[aria-pressed="true"] {
+  border-color: #8d78d8;
+  background: #37304c;
+  color: #e2d7ff;
+}
+.outputContract {
+  padding-top: 11px;
+  border-top: 1px solid #35353e;
+}
+.outputToggle {
+  width: 100%;
+  margin: 0;
+}
+.connectionPreview {
+  position: absolute;
+  z-index: 12;
+  top: 24px;
+  right: 20px;
+  width: min(360px, calc(100vw - var(--side) - 40px));
+  max-height: calc(100% - 48px);
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid #51486e;
+  border-radius: 14px;
+  background: #202028f5;
+  box-shadow: 0 12px 36px #0008;
+  user-select: text;
+}
+.connectionPreview > p {
+  margin: 10px 0 0;
+  color: #c9c6d5;
+  font-size: 12px;
+}
+.connectionPreview .dialogActions {
+  position: sticky;
+  bottom: -14px;
+  justify-content: flex-end;
+  margin: 12px 0 -14px;
+  padding: 12px 0 14px;
+  background: #202028;
+}
+.connectionPreview .dialogActions button {
+  width: auto;
+  margin: 0;
+  padding: 0 12px;
+}
+.nodeHelpDialog {
+  width: min(680px, 92vw);
+  max-height: min(85vh, 850px);
+  padding: 0;
+  border: 1px solid #484657;
+  border-radius: 16px;
+  background: #1d1d22;
+  color: #eeeef4;
+}
+.nodeHelpDialog::backdrop {
+  background: #09090cc4;
+}
+.nodeHelpDialog .panelHead {
+  margin: 0;
+  padding: 17px 22px;
+  border-bottom: 1px solid #36363f;
+}
+.nodeHelpDialog .panelHead > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nodeHelpDialog .panelHead button {
+  width: 30px;
+  height: 30px;
+}
+.helpBody {
+  padding: 4px 22px 24px;
+  overflow: auto;
+}
+.helpBody section {
+  margin: 18px 0;
+}
+.helpBody h4 {
+  margin: 0 0 8px;
+}
+.helpBody p {
+  margin: 0 0 9px;
+}
+.helpCallout {
+  display: grid;
+  gap: 4px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid #403b58;
+  border-radius: 10px;
+  background: #272437;
+}
+.helpCallout strong {
+  color: #d9ccff;
+  font-size: 12px;
+}
+.helpCallout span {
+  color: #c9c5d6;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.docExample {
+  margin: 10px 0;
+}
+.docExample > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #d3d1dc;
+  font-size: 12px;
+}
+.docExample > span small {
+  margin: 0;
+  color: #9a91bd;
+}
+.helpTips ul {
+  margin: 0;
+  padding-left: 20px;
+  color: #b7b5c4;
+  line-height: 1.75;
+}
+.schemaVersion {
+  display: block;
+  margin-top: 18px;
+  color: #858291;
+  font-size: 11px;
+}
+.nodePick {
+  position: relative;
+}
+.nodePick .row {
+  padding-right: 82px;
+}
+.nodePick .helpPick {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 42px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  transform: translateY(-50%);
+  background: #292832;
+  color: #b8acca;
+}
 .security {
   max-width: 460px;
   margin: 28px 0;

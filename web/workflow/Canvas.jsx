@@ -17,8 +17,10 @@ import {
 } from "@xyflow/react";
 import { useApp } from "../app/context";
 import { Button } from "../shared/ui";
+import { request } from "../shared/request";
 import { template, templates } from "./model";
 import { Card } from "./NodeCard";
+import { ConnectionPreview } from "./DataPreview";
 const types = { card: Card };
 const eid = (e) => e.source + "-" + e.port + "-" + e.target;
 export function Canvas() {
@@ -28,6 +30,7 @@ export function Canvas() {
     { zoom } = useViewport();
   const [hand, h] = useState(false),
     [mini, m] = useState(true);
+  const [connection, setConnection] = useState(null);
   const [narrow, setNarrow] = useState(innerWidth < 1300);
   useEffect(() => {
     const update = () => setNarrow(innerWidth < 1300);
@@ -112,10 +115,12 @@ export function Canvas() {
     );
   }, [faultKey]);
   const apply = async (graph) => {
-    if (!(await save({ graph }))) {
+    const saved = await save({ graph });
+    if (!saved) {
       setNodes(makeNodes());
       setEdges(makeEdges());
     }
+    return Boolean(saved);
   };
   const remove = (ns, es) =>
     apply({
@@ -127,10 +132,22 @@ export function Canvas() {
           !ns.includes(e.target),
       ),
     });
-  function connect({ source, target, sourceHandle: port }) {
+  async function connect({ source, target, sourceHandle: port }) {
     if (source === target) return toast("不能连接节点自身");
     const edges = g.edges.filter((e) => e.source !== source || e.port !== port);
-    apply({ ...g, edges: [...edges, { source, target, port }] });
+    if (!(await apply({ ...g, edges: [...edges, { source, target, port }] })))
+      return;
+    try {
+      const info = await request({
+        op: "node_data",
+        uid: w.uid,
+        nodeId: target,
+        sourceId: source,
+      });
+      setConnection({ info });
+    } catch (error) {
+      toast(error.message);
+    }
   }
   const add = () =>
     open(
@@ -207,6 +224,17 @@ export function Canvas() {
           />
         )}
       </ReactFlow>
+      <ConnectionPreview
+        info={connection?.info}
+        onClose={() => setConnection(null)}
+        onOpen={() => {
+          const node = g.nodes.find(
+            (node) => node.id === connection?.info?.node?.id,
+          );
+          setConnection(null);
+          if (node) open("edit", node);
+        }}
+      />
       {!nodes.length && (
         <div className="emptyGraph">
           <h2>从模板开始</h2>

@@ -1,9 +1,11 @@
-import { useState } from "react";
-import { Plus, Check } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Check, HelpCircle } from "lucide-react";
 import { useApp } from "../app/context";
 import { submit } from "../shared/ui";
+import { request } from "../shared/request";
 import { specs, templates, uid, template, has } from "./model";
 import { defaultCard } from "../cards/model";
+import { NodeHelp } from "./NodeHelp";
 export function WorkflowEditor({ view, selected }) {
   const { w, open, save, create } = useApp();
   const [draft, set] = useState({
@@ -12,6 +14,20 @@ export function WorkflowEditor({ view, selected }) {
   });
   const [text, write] = useState("");
   const [type, pick] = useState("blank");
+  const [catalog, setCatalog] = useState(null);
+  const [helpKind, setHelpKind] = useState(null);
+  useEffect(() => {
+    if (view !== "nodes" || catalog) return;
+    let live = true;
+    request({ op: "node_docs" })
+      .then((value) => {
+        if (live) setCatalog(value);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [view, catalog]);
   const edit = (k, v) => set({ ...draft, [k]: v });
   const g = w.graph;
   if (view === "create")
@@ -89,47 +105,65 @@ export function WorkflowEditor({ view, selected }) {
           .map(([k, [name, I, c, desc]]) => {
             const used = ["timer", "issue", "repair"].includes(k) && has(w, k);
             return (
-              <button
-                className="row"
-                key={k}
-                disabled={used}
-                onClick={async () => {
-                  const n = {
-                    id: uid(),
-                    kind: k,
-                    x: selected.x,
-                    y: selected.y,
-                    text: k === "send" ? JSON.stringify(defaultCard) : "",
-                  };
-                  let i = 0;
-                  while (
-                    g.nodes.some(
-                      (a) =>
-                        Math.abs(a.x - n.x) < 290 && Math.abs(a.y - n.y) < 210,
-                    )
-                  ) {
-                    i++;
-                    n.y =
-                      selected.y + Math.ceil(i / 2) * 278 * (i % 2 ? 1 : -1);
-                  }
-                  if (await save({ graph: { ...g, nodes: [...g.nodes, n] } }))
-                    open(null);
-                }}
-              >
-                <i className={c}>
-                  <I />
-                </i>
-                <div>
-                  {name}
-                  <small>{used ? "已添加" : desc}</small>
-                </div>
-                <Plus />
-              </button>
+              <div className="nodePick" key={k}>
+                <button
+                  className="row"
+                  disabled={used}
+                  onClick={async () => {
+                    const n = {
+                      id: uid(),
+                      kind: k,
+                      x: selected.x,
+                      y: selected.y,
+                      text: k === "send" ? JSON.stringify(defaultCard) : "",
+                    };
+                    let i = 0;
+                    while (
+                      g.nodes.some(
+                        (a) =>
+                          Math.abs(a.x - n.x) < 290 &&
+                          Math.abs(a.y - n.y) < 210,
+                      )
+                    ) {
+                      i++;
+                      n.y =
+                        selected.y + Math.ceil(i / 2) * 278 * (i % 2 ? 1 : -1);
+                    }
+                    if (await save({ graph: { ...g, nodes: [...g.nodes, n] } }))
+                      open(null);
+                  }}
+                >
+                  <i className={c}>
+                    <I />
+                  </i>
+                  <div>
+                    {name}
+                    <small>{used ? "已添加" : desc}</small>
+                  </div>
+                  <Plus />
+                </button>
+                <button
+                  type="button"
+                  className="helpPick"
+                  title={"查看" + name + "帮助"}
+                  aria-label={name + "帮助"}
+                  onClick={() => setHelpKind(k)}
+                >
+                  <HelpCircle size={15} />
+                </button>
+              </div>
             );
           })}
         <p>
           从节点右侧端口拖到另一个节点左侧。双击连线可移除，再次连接同一出口可替换连线。
         </p>
+        <NodeHelp
+          open={!!helpKind}
+          onClose={() => setHelpKind(null)}
+          docs={helpKind ? catalog?.nodes?.[helpKind] : null}
+          fields={catalog?.fields}
+          schema={catalog?.schema}
+        />
       </>
     );
 }

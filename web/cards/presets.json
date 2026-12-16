@@ -1,11 +1,11 @@
 {
   "daily": {
     "name": "缺陷日报",
-    "title": "缺陷日报 · {date}",
+    "title": "缺陷日报 · {runtime.date}",
     "theme": "brand",
     "center": false,
     "interactive": false,
-    "html": "<span class='sw-badge sw-info'>今日动态 · {count} 条</span> <small>{weekday}　{time}</small>\n{{#each bugs}}<hr><small>{bug.project}　/　{bug.id}</small><h3>{bug.title}</h3><p><span class='sw-badge sw-warning'>{bug.priority}</span>　{bug.status}　·　{bug.owner}</p><small>{bug.url}</small>{{/each}}"
+    "html": "<span class='sw-badge sw-info'>今日动态 · {count} 条</span> <small>{runtime.weekday}　{runtime.time}</small>\n{{#each issues}}<hr><small>{issue.project}　/　{issue.id}</small><h3>{issue.title}</h3><p><span class='sw-badge sw-warning'>{issue.priority}</span>　{issue.status}　·　{issue.owner}</p><small>{issue.url}</small>{{/each}}"
   },
   "review": {
     "name": "缺陷审核",
@@ -13,7 +13,7 @@
     "theme": "light",
     "center": false,
     "interactive": true,
-    "html": "<small>{datetime}　·　请确认是否继续处理</small>\n{{#each bugs}}<hr><span class='sw-badge sw-warning'>{bug.severity}</span>　<code>{bug.id}</code><h3>{bug.title}</h3><blockquote>{bug.description}</blockquote><p>负责人　{bug.owner}　·　{bug.status}</p>{{/each}}",
+    "html": "<small>{runtime.datetime}　·　请确认是否继续处理</small>\n{{#each issues}}<hr><span class='sw-badge sw-warning'>{issue.severity}</span>　<code>{issue.id}</code><h3>{issue.title}</h3><blockquote>{issue.description}</blockquote><p>负责人　{issue.owner}　·　{issue.status}</p>{{/each}}",
     "actions": [
       {
         "id": "confirm",
@@ -35,7 +35,7 @@
     "theme": "light",
     "center": true,
     "interactive": false,
-    "html": "<p><span class='sw-icon'>{check.icon}</span></p>\n<h2>{bugs[0].title}</h2>\n<p>{bugs[0].description}</p><hr><small>SuperWorkflow　·　{datetime}</small>"
+    "html": "<p><span class='sw-icon'>{check.icon}</span></p>\n<h2>{check.headline}</h2>\n<p>{check.detail}</p><hr><small>SuperWorkflow　·　{runtime.datetime}</small>"
   },
   "alert": {
     "name": "缺陷提醒",
@@ -43,6 +43,6 @@
     "theme": "dark",
     "center": false,
     "interactive": false,
-    "html": "<small>{datetime}　·　{bugs[0].project}</small>\n{{#each bugs}}<hr><span class='sw-badge sw-danger'>{bug.event}</span>　<strong>{bug.id}</strong><h3>{bug.title}</h3><p>{bug.owner}　·　{bug.priority}　·　{bug.status}</p>{{/each}}"
+    "html": "<small>{runtime.datetime}　·　{workflow.project}</small>\n{{#each issues}}<hr><span class='sw-badge sw-danger'>{issue.event}</span>　<strong>{issue.id}</strong><h3>{issue.title}</h3><p>{issue.owner}　·　{issue.priority}　·　{issue.status}</p>{{/each}}"
   }
 }

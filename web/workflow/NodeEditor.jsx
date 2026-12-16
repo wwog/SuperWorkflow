@@ -1,21 +1,49 @@
-import { useState } from "react";
-import { ChevronRight, Trash2, ArrowRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronRight, Trash2, ArrowRight, HelpCircle } from "lucide-react";
 import { useApp } from "../app/context";
 import { submit } from "../shared/ui";
+import { request } from "../shared/request";
 import { specs } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
 import { names } from "../applications/catalog";
 import { SendEditor } from "../cards/SendEditor";
+import { DataPreview } from "./DataPreview";
+import { NodeHelp } from "./NodeHelp";
 export function NodeEditor({ selected }) {
   const { w, s, open, save, toast } = useApp(),
     g = w.graph,
     f = w.flow;
   const [draft, set] = useState(f);
   const [text, write] = useState(selected.text || "");
+  const [dataInfo, showData] = useState(null);
+  const [scenario, setScenario] = useState("success");
+  const [help, showHelp] = useState(false);
   const n = selected,
     k = n.kind;
   const projects = s.projects.filter((p) => p.valid);
+  const template = k === "record" || k === "note" ? text : undefined;
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(async () => {
+      try {
+        const info = await request({
+          op: "node_data",
+          uid: w.uid,
+          nodeId: n.id,
+          scenario,
+          template,
+        });
+        if (live) showData(info);
+      } catch (error) {
+        if (live) showData({ error: error.message });
+      }
+    }, 160);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [w.uid, n.id, w.revision, scenario, template]);
   const del = async () => {
     if (
       await save({
@@ -29,7 +57,17 @@ export function NodeEditor({ selected }) {
   };
   return (
     <>
-      <h3>{specs[k][0]}</h3>
+      <div className="panelTitleRow">
+        <h3>{specs[k][0]}</h3>
+        <button
+          type="button"
+          className="helpButton"
+          onClick={() => showHelp(true)}
+        >
+          <HelpCircle size={16} />
+          帮助
+        </button>
+      </div>
       {submit(
         async () => {
           if (
@@ -167,7 +205,7 @@ export function NodeEditor({ selected }) {
                   condition: "缺陷状态（留空仅判断有无变化）",
                   approval: "审批说明",
                   repair: "补充修复要求",
-                  record: "结果说明",
+                  record: "记录模板（支持 Markdown 与数据变量）",
                   prompt: "附加要求",
                 }[k] || "说明"}
                 <textarea
@@ -178,9 +216,21 @@ export function NodeEditor({ selected }) {
               </label>
             </>
           )}
+          <DataPreview
+            info={dataInfo}
+            scenario={scenario}
+            onScenario={setScenario}
+          />
           {w.enabled && <p>修改执行逻辑将暂停调度。</p>}
         </>,
       )}
+      <NodeHelp
+        open={help}
+        onClose={() => showHelp(false)}
+        docs={dataInfo?.docs}
+        fields={dataInfo?.inputs?.fields}
+        schema={dataInfo?.schema}
+      />
       <button className="wide danger" onClick={del}>
         <Trash2 />
         删除节点和关联连线

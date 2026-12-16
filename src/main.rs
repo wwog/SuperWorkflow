@@ -76,6 +76,7 @@ mod watch;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
 mod qr;
 mod runner;
+mod schema;
 use graph::Graph;
 fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -572,6 +573,17 @@ fn test_json(run: &TestRun) -> Value {
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     match field(&v, "op")? {
+        "node_docs" => return Ok(schema::catalog()),
+        "node_data" => {
+            let i = s.data.index(&v)?;
+            return schema::preview(
+                &s.data.works[i],
+                v["nodeId"].as_str(),
+                v["sourceId"].as_str(),
+                v["template"].as_str(),
+                v["scenario"].as_str(),
+            );
+        }
         "selfcheck" => {
             let data = s.data.clone();
             let root = s.root.clone();
@@ -747,7 +759,25 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             drop(s);
             let bugs = vec![test_bug()];
             let id = uid();
-            let wait = cards::send(&im, model, &bugs, &id)
+            let flow = Flow {
+                name: "通信测试".into(),
+                source: "tapd".into(),
+                project: "test".into(),
+                ..Default::default()
+            };
+            let data = schema::normalize(
+                &flow,
+                &id,
+                now(),
+                "",
+                &bugs[0],
+                &bugs,
+                &Value::Null,
+                "",
+                "idle",
+                "",
+            );
+            let wait = cards::send(&im, model, &data, &id)
                 .await?
                 .context("测试卡片未进入交互等待状态")?;
             let run = TestRun {

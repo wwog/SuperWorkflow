@@ -14,10 +14,31 @@ pub struct Job {
     pub message: String,
     pub bug: Value,
     pub check: Value,
+    pub data: Value,
     cursor: Option<String>,
     trace: Vec<String>,
     prompt: String,
     output: String,
+}
+impl Job {
+    fn refresh_data(&mut self, flow: &Flow) {
+        self.data = schema::normalize(
+            flow,
+            &self.task_id,
+            self.at,
+            &self.event,
+            &self.bug,
+            &self.bugs,
+            &self.check,
+            &self.prompt,
+            if self.output.is_empty() {
+                "idle"
+            } else {
+                "completed"
+            },
+            &self.output,
+        );
+    }
 }
 pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     let i = s.data.index(v)?;
@@ -104,6 +125,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     if job.task_id.is_empty() {
         job.task_id = uid();
     }
+    job.refresh_data(&w.flow);
     work.active_task = Some(job.task_id.clone());
     work.running = true;
     let mut data = s.data.clone();
@@ -184,7 +206,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         } else {
             ""
         };
-        w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":tool,"model":cfg.apps.get(tool).map(|b|&b.model)}));
+        w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"data":job.data,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":tool,"model":cfg.apps.get(tool).map(|b|&b.model)}));
         if let Err(e) = s.data.persist() {
             eprintln!("保存运行记录失败 {e}");
         }
@@ -203,6 +225,7 @@ async fn execute(
         active.id = j.issue.clone();
     }
     let f = &mut active;
+    j.refresh_data(f);
     let mut msg = "运行完成".to_owned();
     while let Some(id) = j.cursor.clone() {
         let n = w.graph.node(&id)?;
@@ -255,11 +278,8 @@ async fn execute(
             "send" => {
                 let model = cards::model(&n.text, &cfg.apps["im"].account)?;
                 let from_check = j.bugs.is_empty() && !j.check.is_null();
-                if j.bugs.is_empty() {
-                    if j.check.is_null() {
-                        return Ok(("skip", "无匹配缺陷".into()));
-                    }
-                    j.bugs = vec![check::bug(&j.check)];
+                if j.bugs.is_empty() && j.check.is_null() {
+                    return Ok(("skip", "无匹配缺陷".into()));
                 }
                 let (im, shared) = mailbox.context("请重新连接 TMM")?;
                 if !j.issue.is_empty() && f.source == "tapd" && n.text.contains(".assets}") {
@@ -269,6 +289,7 @@ async fn execute(
                                 .await?;
                     }
                 }
+                j.refresh_data(f);
                 // Persist consumed events before crossing the IM boundary. An interrupted
                 // send must never be put back in the automatic queue.
                 {
@@ -284,7 +305,7 @@ async fn execute(
                     svc.data.persist()?;
                 }
                 j.sent = true;
-                j.card = cards::send(im, model, &j.bugs, &j.task_id).await?;
+                j.card = cards::send(im, model, &j.data, &j.task_id).await?;
                 msg = if from_check {
                     format!("已发送自检结果到 TMM（{} 条）", j.bugs.len())
                 } else {
@@ -330,6 +351,7 @@ async fn execute(
                 j.check = report;
                 port = if ok { "yes" } else { "no" };
                 msg = summary;
+                j.refresh_data(f);
                 if !ok && w.graph.next(&id, "no").is_none() {
                     return Ok(("skip", msg));
                 }
@@ -352,12 +374,14 @@ async fn execute(
                         false
                     } else {
                         j.bugs = matched;
+                        j.bug = j.bugs[0].clone();
                         true
                     }
                 } else {
                     (!j.event.is_empty() || w.last != j.bug)
                         && (filter.is_empty() || j.bug["status"] == *filter)
                 };
+                j.refresh_data(f);
                 if !hit && w.graph.next(&id, "no").is_none() {
                     return Ok(("skip", "条件未命中".into()));
                 }
@@ -377,6 +401,7 @@ async fn execute(
                 j.id = uid();
                 j.at = now();
                 j.trace.push("等待审批".into());
+                j.refresh_data(f);
                 return Ok(("pending", j.message.clone()));
             }
             "repair" => {
@@ -416,12 +441,13 @@ async fn execute(
                 "生成提示词"
             }
             "note" => {
-                j.trace.push(n.text.clone());
+                j.trace
+                    .push(schema::render_template(&n.text, &j.data, None)?);
                 "备注"
             }
             "record" => {
                 if !n.text.is_empty() {
-                    msg = n.text.clone();
+                    msg = schema::render_template(&n.text, &j.data, None)?;
                 }
                 "记录结果"
             }
@@ -429,6 +455,7 @@ async fn execute(
             _ => bail!("不支持的节点"),
         };
         j.trace.push(step.into());
+        j.refresh_data(f);
         j.cursor = w.graph.next(&id, port);
     }
     Ok(("hit", msg))

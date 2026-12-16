@@ -49,29 +49,20 @@ pub fn model(text: &str, account: &str) -> Result<Model> {
     let (theme, actions) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
-    render(&m, &sample())?;
+    render(&m, &schema::example("issues"))?;
     Ok(m)
-}
-fn sample() -> Vec<Value> {
-    vec![
-        json!({"id":"DEMO-1","source":"tapd","project":"示例项目","title":"会话列表没有刷新","status":"new","owner":"小林","reporter":"小周","priority":"高","severity":"一般","created":"10:30","modified":"10:32","assets":["截图.png"],"url":"https://www.tapd.cn/","description":"切换标签后出现","event":"新增"}),
-    ]
 }
 pub fn preview(text: &str, scenario: Option<&str>) -> Result<Value> {
     let mut m: Model = serde_json::from_str(text)?;
     let (theme, actions) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
-    let examples = match scenario {
-        Some("success") => vec![check::bug(
-            &json!({"ok":true,"summary":"看板、项目目录、TMM 和 Codex CLI 均已就绪"}),
-        )],
-        Some("failure") => vec![check::bug(
-            &json!({"ok":false,"errors":["TMM 登录已过期，请重新连接","Codex CLI 尚未验证模型"]}),
-        )],
-        _ => sample(),
-    };
-    let mut value = render(&m, &examples)?;
+    let data = schema::example(match scenario {
+        Some("success") => "success",
+        Some("failure") => "failure",
+        _ => "issues",
+    });
+    let mut value = render(&m, &data)?;
     value["schema"] = json!("sw.html/1");
     Ok(value)
 }
@@ -144,107 +135,6 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>)> {
     Ok((theme.to_owned(), actions))
 }
 
-// Compile a tiny HTML subset to a tree. Values are inserted only as text leaves.
-fn interpolate(
-    mut text: &str,
-    bugs: &[Value],
-    current: Option<&Value>,
-    at: &chrono::DateTime<chrono::Local>,
-) -> Result<String> {
-    let mut out = String::new();
-    while let Some((prefix, rest)) = text.split_once('{') {
-        out.push_str(prefix);
-        let (expr, tail) = rest.split_once('}').context("变量缺少右括号")?;
-        text = tail;
-        match expr {
-            "date" | "time" | "datetime" | "weekday" => {
-                let pattern = match expr {
-                    "date" => "%Y-%m-%d",
-                    "time" => "%H:%M:%S",
-                    "datetime" => "%Y-%m-%d %H:%M:%S",
-                    _ => "%u",
-                };
-                if expr == "weekday" {
-                    use chrono::Datelike;
-                    out.push_str(
-                        ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-                            [at.weekday().num_days_from_monday() as usize],
-                    );
-                } else {
-                    out.push_str(&at.format(pattern).to_string());
-                }
-                continue;
-            }
-            "check.icon" => {
-                out.push_str(
-                    match bugs
-                        .first()
-                        .filter(|b| b["id"] == "selfcheck")
-                        .and_then(|b| b["status"].as_str())
-                    {
-                        Some("ok") => "✅",
-                        Some("error") => "⚠️",
-                        _ => "ⓘ",
-                    },
-                );
-                continue;
-            }
-            _ => {}
-        }
-        if expr == "count" {
-            out.push_str(&bugs.len().to_string());
-            continue;
-        }
-        let (path, key) = expr
-            .split_once('.')
-            .context("请输入 bug.title 或 bugs[0].title 等变量")?;
-        ensure!(
-            matches!(
-                key,
-                "id" | "title"
-                    | "source"
-                    | "project"
-                    | "status"
-                    | "description"
-                    | "priority"
-                    | "severity"
-                    | "owner"
-                    | "reporter"
-                    | "created"
-                    | "modified"
-                    | "url"
-                    | "assets"
-                    | "event"
-            ),
-            "未知缺陷字段 {key}"
-        );
-        let value = if path == "bug" {
-            current.context("bug 只能用于逐条内容")?
-        } else {
-            let i = path
-                .strip_prefix("bugs[")
-                .and_then(|s| s.strip_suffix(']'))
-                .and_then(|s| s.parse::<usize>().ok())
-                .context("无效的缺陷索引")?;
-            bugs.get(i).unwrap_or(&Value::Null)
-        };
-        let val = &value[key];
-        if let Some(a) = val.as_array() {
-            out.push_str(
-                &a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("、"),
-            )
-        } else if let Some(s) = val.as_str() {
-            out.extend(s.chars().take(500))
-        } else if val.is_number() {
-            out.push_str(&val.to_string())
-        }
-    }
-    out.push_str(text);
-    Ok(out)
-}
 const USER_CLASSES: &[&str] = &[
     "sw-center",
     "sw-icon",
@@ -294,12 +184,7 @@ fn parse_user_class(attributes: &str) -> Result<Option<String>> {
     Ok(Some(classes.join(" ")))
 }
 
-fn tree(
-    mut html: &str,
-    bugs: &[Value],
-    bug: Option<&Value>,
-    at: &chrono::DateTime<chrono::Local>,
-) -> Result<Vec<Value>> {
+fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Value>> {
     let mut stack = vec![("", None, vec![])];
     while !html.is_empty() {
         let (text, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
@@ -308,7 +193,7 @@ fn tree(
                 .last_mut()
                 .unwrap()
                 .2
-                .push(json!(interpolate(text, bugs, bug, at)?));
+                .push(json!(schema::interpolate(text, data, current)?));
         }
         if rest.is_empty() {
             break;
@@ -383,6 +268,26 @@ fn tree(
     ensure!(stack.len() == 1, "有未闭合的 HTML 标签");
     Ok(stack.pop().unwrap().2)
 }
+
+fn html_nodes(html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Value>> {
+    if let Some((start, close, name, body)) = schema::find_each(html) {
+        let mut nodes = tree(&html[..start], data, current)?;
+        for item in schema::array_items(data, &name)? {
+            nodes.extend(html_nodes(&body, data, Some(&item))?);
+        }
+        nodes.extend(html_nodes(
+            &html[close + "{{/each}}".len()..],
+            data,
+            current,
+        )?);
+        return Ok(nodes);
+    }
+    ensure!(
+        !html.contains("{{#each ") && !html.contains("{{/each}}"),
+        "each 循环缺少开始或结束标记"
+    );
+    tree(html, data, current)
+}
 fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -430,25 +335,14 @@ fn nodes_html(nodes: &[Value]) -> String {
 
 // Build one self-contained HTML view. Untrusted issue fields are escaped before
 // serialization; the client receives HTML in CustomizeContent.raw (type 22).
-fn render_with(m: &Model, bugs: &[Value], expires: u64, amid: &str) -> Result<Value> {
+fn render_with(m: &Model, data: &Value, expires: u64, amid: &str) -> Result<Value> {
     ensure!(
         !m.title.trim().is_empty() && !m.html.trim().is_empty() && m.html.len() < 8000,
         "请填写标题及富文本内容"
     );
-    let at = chrono::Local::now();
-    let mut nodes = vec![];
-    if let Some((head, items)) = m.html.split_once("{{#each bugs}}") {
-        let (item, tail) = items.split_once("{{/each}}").context("缺少 {{/each}}")?;
-        nodes.extend(tree(head, bugs, None, &at)?);
-        for bug in bugs {
-            nodes.extend(tree(item, bugs, Some(bug), &at)?);
-        }
-        nodes.extend(tree(tail, bugs, None, &at)?);
-    } else {
-        nodes = tree(&m.html, bugs, None, &at)?;
-    }
+    let nodes = html_nodes(&m.html, data, None)?;
     let (theme, normalized_actions) = normalize(m)?;
-    let title = interpolate(&m.title, bugs, None, &at)?;
+    let title = schema::interpolate(&m.title, data, None)?;
     let body = nodes_html(&nodes);
     let meta = if m.interactive {
         format!(
@@ -487,10 +381,10 @@ fn render_with(m: &Model, bugs: &[Value], expires: u64, amid: &str) -> Result<Va
     )
 }
 
-fn render(m: &Model, bugs: &[Value]) -> Result<Value> {
+fn render(m: &Model, data: &Value) -> Result<Value> {
     render_with(
         m,
-        bugs,
+        data,
         now() + 86400,
         "00000000-0000-0000-0000-000000000000",
     )
@@ -715,7 +609,7 @@ fn envelope(content: &str) -> Option<Value> {
 }
 
 #[cfg(feature = "mailbox")]
-pub async fn send(im: &Mailbox, m: Model, bugs: &[Value], task_id: &str) -> Result<Option<Wait>> {
+pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result<Option<Wait>> {
     use im_sdk_rust::core::service::model::message::send::{
         SEND_EVENT_FAILED, SEND_EVENT_SUCCEEDED,
     };
@@ -726,7 +620,7 @@ pub async fn send(im: &Mailbox, m: Model, bugs: &[Value], task_id: &str) -> Resu
     let amid = uid();
     let expires = now() + 86400;
     let (_, actions) = normalize(&m)?;
-    let view = render_with(&m, bugs, expires, &amid)?;
+    let view = render_with(&m, data, expires, &amid)?;
     let html = view["html"].as_str().context("富文本视图生成失败")?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     im.send_custom_msg(
@@ -914,7 +808,7 @@ pub async fn chats(_: &Mailbox, _: &str) -> Result<Value> {
     bail!("未启用 IM")
 }
 #[cfg(not(feature = "mailbox"))]
-pub async fn send(_: &Mailbox, _: Model, _: &[Value], _: &str) -> Result<Option<Wait>> {
+pub async fn send(_: &Mailbox, _: Model, _: &Value, _: &str) -> Result<Option<Wait>> {
     bail!("未启用 IM")
 }
 #[cfg(not(feature = "mailbox"))]
@@ -950,12 +844,20 @@ mod tests {
                 .into(),
             ..Default::default()
         };
-        let mut bugs = sample();
-        bugs.push(json!({"title":"<script>{bug.owner}</script>"}));
-        let card = render(&m, &bugs).unwrap();
+        let mut data = schema::example("issues");
+        data["issues"]
+            .as_array_mut()
+            .unwrap()
+            .push(schema::normalize_bug(
+                &json!({"title":"<script>{bug.owner}</script>"}),
+            ));
+        let card = render(&m, &data).unwrap();
         assert_eq!(card["title"], "新增 2");
         assert_eq!(card["nodes"][0]["children"][0], "截图.png");
-        assert_eq!(card["nodes"][2]["children"][0], bugs[1]["title"]);
+        assert_eq!(
+            card["nodes"][2]["children"][0],
+            "<script>{bug.owner}</script>"
+        );
         let html = card["html"].as_str().unwrap();
         assert!(html.contains("&lt;script&gt;{bug.owner}&lt;/script&gt;"));
         assert!(!html.contains("<script>"));
@@ -964,7 +866,7 @@ mod tests {
         ));
         assert!(!m.interactive);
         m.html = r#"<section class="sw-badge sw-success">安全样式</section>"#.into();
-        assert!(render(&m, &bugs).is_ok());
+        assert!(render(&m, &data).is_ok());
         for html in [
             "<script>x</script>",
             "<p onclick=x>",
@@ -975,7 +877,7 @@ mod tests {
             "{{#each bugs}}",
         ] {
             m.html = html.into();
-            assert!(render(&m, &bugs).is_err());
+            assert!(render(&m, &data).is_err());
         }
     }
     #[cfg(feature = "mailbox")]
@@ -1098,7 +1000,7 @@ mod tests {
             ]
         });
         let parsed = model(&custom.to_string(), "me").unwrap();
-        let rendered = render(&parsed, &sample()).unwrap();
+        let rendered = render(&parsed, &schema::example("issues")).unwrap();
         let html = rendered["html"].as_str().unwrap();
         assert!(html.contains("sw-theme-dark"));
         assert!(html.contains("sw-btn-success"));

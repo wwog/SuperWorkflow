@@ -35,11 +35,13 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 | `src/watch.rs` | 基线、标题/状态筛选、仅新增/仅回流/两者、独立事件队列 |
 | `src/graph.rs` | 节点白名单、唯一入口、端口、无环、输入来源和红框问题列表 |
 | `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、编程工具修复 |
+| `src/schema.rs` | 统一节点数据包、字段说明、模板变量解析、帮助文档以及节点数据预览 |
 | `src/cards.rs` | 消息模型校验、安全富文本编译、类型 22 发送、回复监听与权限校验 |
 | `src/qr.rs` | TMM 二维码登录、授权码交换、扫码绑定 |
 | `src/schedule.rs` | 按服务器本地时间计算日历触发点，供 `schedule_preview` 和调度循环共用。每周用 1 到 7 表示周一至周日，每月用 0 表示月末 |
 | `src/main.rs` | API 路由、状态持久化、调度循环、项目/目录绑定与公开状态 |
-| `web/main.jsx` | 工作流列表、画布、节点配置、项目页、会话/模板编辑器与记录页 |
+| `web/` | 按功能拆分的 React 组件：`app`、`access`、`applications`、`cards`、`projects`、`runs`、`shared`、`workflow` |
+| `.storybook/` | 组件浏览与样例展示；消息卡片、触发器、数据契约和节点帮助均有 Story |
 
 ## 工作流模型
 
@@ -51,6 +53,20 @@ Graph    nodes（id/kind/x/y/text）+ edges（source/target/port）
 Watch    seen（last status）+ FIFO queue + checked
 Work    revision、enabled、next、running、pending、last、runs
 ```
+
+运行时的数据统一为版本化上下文 `superworkflow.node-data/1`：
+
+```text
+workflow  name、source、project、issueKey、event
+runtime   taskId、startedAt、generatedAt、date、time、datetime、weekday
+issue     当前问题（稳定 15 字段）
+issues    当前问题数组
+check     ok、summary、headline、detail、icon、errors、groups
+prompt    提示词节点输出
+repair    status、output
+```
+
+数据产生节点在修改上下文字段后都会调用同一归一化逻辑。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
 
 画布支持一个触发器、至多一个事项来源和一个修复节点，最多 80 个节点和 100 条连线。端口规则：
 
@@ -200,6 +216,6 @@ Work    revision、enabled、next、running、pending、last、runs
 ## 扩展点
 
 - 新增来源：实现项目/元数据/分页/详情/写回适配，并在统一模型中填齐字段即可复用筛选、群报、审批与状态流转。
-- 新增节点：在 `Graph::validate`、`Data::problems` 和 `Runner::execute` 中加入类型、校验与执行语义，并在前端 `specs` 注册卡片和编辑器。
+- 新增节点：在 `Graph::validate`、`Data::problems` 和 `Runner::execute` 中加入类型、校验与执行语义，在 `src/schema.rs` 注册输出字段、归一化逻辑、帮助文档和示例，再在前端 `specs`、`NodeEditor` 注册卡片和编辑界面。
 - 新增卡片动作：扩展 22 型 HTML 中的 `data-sw-action` 与桌面按钮，服务端仍负责验证回复人、引用关系和幂等；不要绕过服务端授权。
 - 多用户部署：需要把单机回环 API 改为带认证的服务，把目录访问限制到租户工作区，并为每个执行任务提供隔离环境。

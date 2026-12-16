@@ -211,8 +211,8 @@ pub async fn suite(data: &Data, root: &Path, online: bool) -> Value {
     })
 }
 
-/// Build a bug-shaped payload from a self-check report so existing card
-/// templates can render self-check notifications sent from an error branch.
+/// Test helper retained to verify the legacy self-check card migration.
+#[cfg(test)]
 pub fn bug(report: &Value) -> Value {
     let ok = report["ok"] == true;
     let errors: Vec<_> = report["errors"]

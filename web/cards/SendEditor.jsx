@@ -16,7 +16,8 @@ export function SendEditor({ text, write }) {
   const [example, pick] = useState("success");
   const isCheck =
     m.preset === "check" ||
-    m.html.includes("{check.icon}") ||
+    m.html.includes("{check.") ||
+    m.title.includes("{check.") ||
     (!m.preset && w.graph.nodes.some((n) => n.kind === "check"));
   const scenario = isCheck ? example : "issues";
   const update = (patch) => write(JSON.stringify({ ...m, ...patch }));
@@ -232,30 +233,29 @@ export function SendEditor({ text, write }) {
       />
       <div className="tags">
         {[
-          "date",
-          "time",
-          "datetime",
-          "weekday",
-          "check.icon",
+          "workflow.name",
+          "workflow.project",
+          "runtime.date",
+          "runtime.time",
+          "runtime.datetime",
+          "runtime.weekday",
+          "issue.id",
+          "issue.title",
+          "issue.status",
+          "issue.owner",
+          "issue.priority",
+          "issue.severity",
+          "issue.url",
+          "issue.description",
+          "issue.assets",
           "count",
-          "bugs[0].assets",
-          ...[
-            "title",
-            "id",
-            "owner",
-            "status",
-            "priority",
-            "severity",
-            "reporter",
-            "assets",
-            "description",
-            "url",
-            "project",
-            "source",
-            "created",
-            "modified",
-            "event",
-          ].map((k) => "bug." + k),
+          "check.icon",
+          "check.headline",
+          "check.detail",
+          "check.summary",
+          "prompt",
+          "repair.status",
+          "repair.output",
         ].map((k) => (
           <button type="button" key={k} onClick={() => insert("{" + k + "}")}>
             {k}
@@ -263,10 +263,10 @@ export function SendEditor({ text, write }) {
         ))}
       </div>
       <p>
-        时间取自发送时的服务器本地时间。标题也支持变量。在{" "}
-        {"{{#each bugs}} … {{/each}}"} 内逐条排版。可直接引用{" "}
-        {"{bugs[0].title}"}。支持安全标签、表格和 sw-*
-        样式类，不接受脚本、内联样式和事件属性。
+        时间取自发送时的服务器本地时间。标题和正文使用同一套变量。在{" "}
+        {"{{#each issues}} … {{/each}}"} 内用 {"{issue.title}"}{" "}
+        逐条排版。旧版 {"{bug.title}"}、{"{bugs[0].title}"} 仍兼容。支持安全标签、表格和
+        sw-* 样式类，不接受脚本、内联样式和事件属性。
       </p>
       <label>
         卡片主题

@@ -56,9 +56,10 @@ TAPD 与 Jira 使用统一的缺陷筛选和卡数据模型：
 
 - 在「应用 → TMM IM」选择环境并扫描二维码。授权码只用于初始化独立的 `imsdk-v3` 实例，不回传页面；服务重启后尝试用保存的登录状态恢复连接。
 - 新扫码绑定会把 TMM HTTP API token 保存在 `.superworkflow/state.json`（0600，不进入公开状态响应），用来自动同步群名称。旧版本绑定仍能发送，名称列显示会话编号，可在发送节点填写备注；重新扫码后会自动补齐群名。
-- 发送节点选择会话、卡片标题和 HTML 模板。模板支持安全富文本标签、`{{#each bugs}}…{{/each}}`、`{count}`、`{bug.title}`、`{bugs[0].assets}` 等变量。TAPD 附件按需查询，Jira 附件在读取事项时归一为文件名列表。
+- 发送节点选择会话、卡片标题和 HTML 模板。模板支持安全富文本标签、`{{#each issues}}…{{/each}}`、`{issue.title}`、`{check.headline}`、`{runtime.datetime}` 等稳定变量。旧版 `{{#each bugs}}`、`{bug.title}`、`{bugs[0].title}` 仍保持兼容。TAPD 附件按需查询，Jira 附件在读取事项时归一为文件名列表。
 - 服务端将模板编译为 HTML，用 `{kind:"workflow-card", raw:HTML, taskId}` 封装，JSON 的 UTF-8 字节写入 22 型 `CustomizeContent.raw`。外部缺陷文本先做 HTML 转义，模板允许安全标签、表格和限定的 `sw-*` 样式类，不接受脚本、事件属性、内联样式或任意属性。
 - 卡片支持 `light`、`dark`、`brand` 主题，以及徽标、状态色、引用块、两列网格、键值布局、代码块、表格和分隔线等白名单样式类。
+- 节点详情和连线完成后会显示上游数据结构：可查看字段类型与中文说明、切换自检成功/异常示例，并展开完整示例 JSON。记录和备注节点支持 Markdown 模板预览；每个节点都有「帮助」按钮，展示工作方式与 HTML/Markdown 示例。
 - 交互按钮不再固定为确认/拒绝。消息模型可配置 1 到 4 个动作，每个动作包含显示文字、动作 ID、样式和工作流行为（继续下游／结束流程）。点击后以 22 型 `{kind:"workflow-response", json:{taskId, cardId, action, label, title}}` 引用原卡片，服务端只接受卡片中已定义的动作并核对文字、引用、发送者、会话、有效期和 UID。
 - 首个有效动作回复生效并按配置继续或结束，24 小时超时结束。等待期间暂停新的扫描；服务重启保留待回复任务。
 - 桌面端使用 `data-sw-vendor="superworkflow"`、`data-sw-card="1"` 和严格白名单识别并渲染 SuperWorkflow 的 22 型消息。其他业务使用 22 型时保持原来的类型 22 行为，不会进入本项目的渲染器。
@@ -67,6 +68,12 @@ TAPD 与 Jira 使用统一的缺陷筛选和卡数据模型：
 
 - 单行响应卡片打开本机 `/#task/<taskId>`，登录后查看任务时间线、当前状态和工作流就绪情况。测试记录仅在服务运行期间保留。旧的文本回复不会触发操作。
 - 桌面端依赖配套的本地 SDK。在 `../imsdk-v3/rust/crates/im-ffi-node` 执行 `npm run build:debug && npm run sync:electron`，再在 `../tmm-desktop-electron` 执行 `NODE_ENV=development pnpm build:debug`。重新安装桌面依赖后需再次同步 SDK。
+
+## 节点数据包与前端组件
+
+- 运行器统一生成 `superworkflow.node-data/1` 数据包。所有节点共享 `workflow` 与 `runtime`；缺陷扫描写入 `issue`、`issues` 和 `count`；自检写入稳定的 `check`；提示词与修复分别写入 `prompt` 和 `repair`。问题字段无论来自 TAPD 还是 Jira 都补齐为同一份 15 字段结构。
+- 运行器在节点更新数据后同步刷新数据包。交互等待中的任务会保存当前数据；运行记录的 `data` 字段保留该次执行的归一化结果，后续写 Markdown 文件等扩展可直接复用。
+- 前端按 `access`、`app`、`applications`、`cards`、`projects`、`runs`、`shared`、`workflow` 拆分。Storybook 通过 `npm run storybook` 启动在 `127.0.0.1:6006`，静态构建命令为 `npm run build-storybook`。
 
 ## 触发器
 
