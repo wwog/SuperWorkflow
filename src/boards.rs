@@ -293,7 +293,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires user-bound TAPD and Jira read access"]
     async fn read_only_check() {
-        let cfg = Data::load(serde_json::from_slice(&fs::read(DB).unwrap()).unwrap()).unwrap();
+        let cfg = Data::load(
+            serde_json::from_slice(&fs::read(DB).unwrap()).unwrap(),
+            None,
+        )
+        .unwrap();
         let f = Flow {
             id: "1145336192001011673".into(),
             ..Default::default()

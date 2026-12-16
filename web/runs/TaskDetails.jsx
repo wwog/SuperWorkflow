@@ -1,62 +1,86 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import { Copy, LoaderCircle } from "lucide-react";
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
 import { request } from "../shared/request";
+import { NodeDataFlow } from "./NodeDataFlow";
+
 const taskStates = {
   pending: "等待操作",
   hit: "执行成功",
   skip: "已结束",
   error: "执行失败",
 };
+
 export function TaskDetails({ id }) {
-  const { s, choose, open } = useApp();
-  const work =
-    id &&
-    s.works.find(
-      (x) =>
-        x.activeTask === id ||
-        x.pending?.taskId === id ||
-        x.runs.some((r) => r.taskId === id),
-    );
-  const [test, setTest] = useState();
+  const { choose, open, toast } = useApp();
+  const [task, setTask] = useState(null);
+  const [test, setTest] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
   useEffect(() => {
-    if (work || !id) return;
-    let live = true,
-      timer;
+    let live = true;
+    let timer;
     async function refresh() {
       try {
-        const { tests } = await request({ op: "test_state", id });
+        const result = await request({ op: "task", taskId: id });
         if (!live) return;
-        const item = tests.find((x) => x.id === id);
-        setTest(item || null);
+        setTask(result);
         setError("");
-        if (item?.status === "waiting") timer = setTimeout(refresh, 2000);
-      } catch (e) {
-        if (live) setError(e.message);
+        if (result.workflow?.active || result.workflow?.pending) {
+          timer = setTimeout(refresh, 2000);
+        } else if (!result.workflow) {
+          const { tests } = await request({ op: "test_state", id });
+          if (!live) return;
+          const item = tests.find((run) => run.id === id) || null;
+          setTest(item);
+          if (item?.status === "waiting") timer = setTimeout(refresh, 2000);
+        } else {
+          setTest(null);
+        }
+      } catch (failure) {
+        if (live) setError(failure.message);
+      } finally {
+        if (live) setLoading(false);
       }
     }
+    setLoading(true);
+    setTask(null);
+    setTest(null);
+    setError("");
     refresh();
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [id, !!work]);
-  if (!work && !test)
+  }, [id]);
+
+  if (loading && !task) {
+    return (
+      <div className="empty">
+        <LoaderCircle size={18} />
+        正在读取任务…
+      </div>
+    );
+  }
+
+  const workflow = task?.workflow;
+  const records = task?.records || [];
+  if (!workflow && !test) {
     return (
       <div className="empty">
         {error ||
-          (test === undefined && id
-            ? "正在读取任务…"
-            : "未找到此任务。请确认已打开对应的 SuperWorkflow 服务，或检查记录是否已清除。")}
+          "未找到此任务。请确认已打开对应的 SuperWorkflow 服务，或检查记录是否已清除。"}
       </div>
     );
-  const entries = work ? work.runs.filter((r) => r.taskId === id) : [];
-  const current = entries[0];
-  const pending = work?.pending?.taskId === id ? work.pending : null;
-  const problem = work ? work.problem : !s.online ? "TMM 未连接" : null;
-  const state = work
-    ? work.activeTask === id
+  }
+
+  const current = records.at(-1);
+  const pending = workflow?.pending;
+  const problem = workflow?.problem;
+  const state = workflow
+    ? workflow.active
       ? "执行中"
       : pending
         ? pending.card
@@ -69,60 +93,95 @@ export function TaskDetails({ id }) {
         rejected: "已收到结束动作",
         expired: "已过期",
       }[test.status];
+
   return (
     <>
       <div className="taskSummary">
         <div>
-          <strong>{work?.flow.name || "双向通信测试"}</strong>
+          <strong>{workflow?.name || "双向通信测试"}</strong>
           <small>任务编号 · {id}</small>
         </div>
         <b className={problem ? "warn" : "success"}>
-          {work ? "工作流" : "TMM"}
+          {workflow ? "工作流" : "TMM"}
           {problem ? "未就绪" : "已就绪"}
         </b>
       </div>
       {problem && <p className="warn">{problem}</p>}
       <h3>{state}</h3>
       <p>
-        {work
+        {workflow
           ? pending?.bug?.title || current?.bug?.title || current?.msg
           : test.name}
       </p>
       {error && <p className="danger">{error}</p>}
-      <h4>运行时间线</h4>
-      {work ? (
+      {workflow && (
         <>
-          {work.activeTask === id && (
-            <article>正在执行，日志将自动刷新…</article>
-          )}
-          {entries.map((entry, i) => (
-            <article key={i}>
-              <small>
-                {date(entry.at)} · {entry.kind || "操作"} ·{" "}
-                {taskStates[entry.state]}
-              </small>
-              <h3>{entry.msg}</h3>
-              {entry.trace?.length > 0 && (
-                <ol>
-                  {entry.trace.map((step, n) => (
-                    <li key={n}>{step}</li>
-                  ))}
-                </ol>
-              )}
-              {entry.prompt && (
-                <details>
-                  <summary>提示词</summary>
-                  <pre>{entry.prompt}</pre>
-                </details>
-              )}
-              {entry.output && <pre>{entry.output}</pre>}
+          <h4>运行时间线与节点数据流</h4>
+          {workflow.active && (
+            <article className="runPending">
+              <LoaderCircle size={16} className="spinning" />
+              正在执行，节点步骤会在任务结束后写入记录…
             </article>
-          ))}
-          <button className="wide" onClick={() => choose(work.uid, "runs")}>
+          )}
+          {!records.length && !workflow.active && (
+            <div className="empty">此任务没有可展示的运行记录。</div>
+          )}
+          <div className="taskTimeline">
+            {records.map((entry, index) => (
+              <article
+                className="taskRun"
+                key={`${entry.taskId || "task"}-${entry.at || 0}-${index}`}
+              >
+                <div className="taskRunHead">
+                  <b className={"runState " + entry.state}>
+                    {taskStates[entry.state] || entry.state}
+                  </b>
+                  <small>
+                    {date(entry.at)} · {entry.kind || "操作"}
+                  </small>
+                </div>
+                <h3>{entry.msg || "运行记录"}</h3>
+                {entry.trace?.length > 0 && (
+                  <ol>
+                    {entry.trace.map((step, number) => (
+                      <li key={number}>{step}</li>
+                    ))}
+                  </ol>
+                )}
+                <NodeDataFlow steps={entry.steps || []} />
+                {entry.prompt && (
+                  <details className="taskOutput">
+                    <summary>提示词</summary>
+                    <button
+                      type="button"
+                      className="copyButton"
+                      onClick={() =>
+                        navigator.clipboard
+                          .writeText(entry.prompt)
+                          .then(() => toast("已复制提示词"))
+                      }
+                    >
+                      <Copy size={13} />
+                      复制
+                    </button>
+                    <pre>{entry.prompt}</pre>
+                  </details>
+                )}
+                {entry.output && (
+                  <details className="taskOutput">
+                    <summary>执行输出</summary>
+                    <pre>{entry.output}</pre>
+                  </details>
+                )}
+              </article>
+            ))}
+          </div>
+          <button className="wide" onClick={() => choose(workflow.uid, "runs")}>
             查看该工作流的全部记录
           </button>
         </>
-      ) : (
+      )}
+      {!workflow && test && (
         <>
           {test.replied_at && (
             <article>

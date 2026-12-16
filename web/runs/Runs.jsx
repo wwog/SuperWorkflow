@@ -1,15 +1,16 @@
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, Database, LoaderCircle } from "lucide-react";
 import { modes } from "../app/navigation";
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
+import { request } from "../shared/request";
+import { Pagination } from "../shared/Pagination";
 import { has } from "../workflow/model";
 import { names } from "../applications/catalog";
 function EventHead() {
   const { w, s } = useApp();
   const sync = w.sync || {};
-  const hit = w.runs.find(
-    (r) => r.event && ["hit", "pending"].includes(r.state),
-  );
+  const hit = w.latestEvent;
   return (
     <div className="runHead">
       <div>
@@ -17,32 +18,83 @@ function EventHead() {
         <h2>{w.flow.name}</h2>
       </div>
 
-      {has(w, "issue") && (
-        <p>
-          {modes[w.flow.mode]} · 服务启动于 {date(s.started)}
-          <br />
-          {sync.lastError
-            ? "最近同步失败　" + sync.lastError
-            : sync.syncedAt
-              ? "已入库 " +
-                (sync.issues || 0) +
-                " 条 · 最近同步 " +
-                date(sync.syncedAt)
-              : "项目数据尚未同步"}
-        </p>
-      )}
-      {hit && (
-        <p className="success">
-          最近提醒　{hit.event} · {hit.id} {hit.bug?.title}
-        </p>
-      )}
+      <div className="runHeadMeta">
+        {has(w, "issue") && (
+          <p>
+            {modes[w.flow.mode]} · 服务启动于 {date(s.started)}
+            <br />
+            {sync.lastError
+              ? "最近同步失败　" + sync.lastError
+              : sync.syncedAt
+                ? "已入库 " +
+                  (sync.issues || 0) +
+                  " 条 · 最近同步 " +
+                  date(sync.syncedAt)
+                : "项目数据尚未同步"}
+          </p>
+        )}
+        {hit && (
+          <p className="success">
+            最近提醒　{hit.event} · {hit.id} {hit.bug?.title || hit.title}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
 export function Runs() {
-  const { w, s, open, toast, send } = useApp(),
+  const { w, s, open, send } = useApp(),
     f = w.flow;
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [runs, setRuns] = useState({
+    items: [],
+    total: w.runCount || 0,
+    page: 1,
+    pages: 1,
+    loading: true,
+    error: "",
+  });
+
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(async () => {
+      setRuns((current) => ({ ...current, loading: true, error: "" }));
+      try {
+        const result = await request({
+          op: "runs",
+          uid: w.uid,
+          page,
+          limit,
+        });
+        if (!live) return;
+        if (result.page !== page) {
+          setPage(result.page);
+          return;
+        }
+        setRuns({
+          ...result,
+          items: result.items || [],
+          loading: false,
+          error: "",
+        });
+      } catch (error) {
+        if (live) {
+          setRuns((current) => ({
+            ...current,
+            loading: false,
+            error: error.message,
+          }));
+        }
+      }
+    }, 120);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [w.uid, page, limit, w.runCount, w.latestRun?.at, w.running]);
+
   return (
     <>
       <EventHead />
@@ -82,12 +134,13 @@ export function Runs() {
           </button>
         </article>
       )}
-      {!w.runs.length && !w.running && (
+      {runs.error && <p className="danger">{runs.error}</p>}
+      {!runs.items.length && !runs.loading && !w.running && (
         <div className="empty">暂无运行记录</div>
       )}
-      {w.runs.map((r, i) => (
-        <article key={i}>
-          <b className={r.state}>
+      {runs.items.map((r, i) => (
+        <article key={`${r.taskId || "run"}-${r.at || 0}-${i}`}>
+          <b className={"runState " + r.state}>
             {
               {
                 pending: "发起审批",
@@ -110,34 +163,39 @@ export function Runs() {
             </p>
           )}
           <small>{r.trace?.join(" → ")}</small>
+          {r.stepCount > 0 && (
+            <p className="runFlowHint">
+              <Database size={14} />
+              已记录 {r.stepCount} 个节点的数据流
+            </p>
+          )}
           {r.taskId && (
             <button className="taskLink" onClick={() => open("task", r.taskId)}>
-              查看任务日志 <ArrowRight size={14} />
+              查看任务日志与数据流 <ArrowRight size={14} />
             </button>
-          )}
-          {r.prompt && (
-            <>
-              <pre>{r.prompt}</pre>
-              <button
-                className="wide"
-                onClick={() =>
-                  navigator.clipboard
-                    .writeText(r.prompt)
-                    .then(() => toast("已复制"))
-                }
-              >
-                复制提示词
-              </button>
-            </>
           )}
           {r.model && (
             <small>
               {names[r.cli] || r.cli} · {r.model}
             </small>
           )}
-          {r.output && <pre>{r.output}</pre>}
         </article>
       ))}
+      {runs.total > 0 && (
+        <Pagination
+          className="runPagination"
+          page={page}
+          total={runs.total}
+          pageSize={limit}
+          loading={runs.loading}
+          label="运行记录分页"
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setLimit(size);
+            setPage(1);
+          }}
+        />
+      )}
     </>
   );
 }

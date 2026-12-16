@@ -10,7 +10,7 @@ React 页面
   ▼
 Axum / Tokio 服务
   ├─ Graph      草稿校验、节点与分支约束
-  ├─ Store      SQLite 全量快照、增量事件、修复记录与分析查询
+  ├─ Store      SQLite 全量快照、增量事件、分页运行记录、修复记录与分析查询
   ├─ Runner     单工作流执行、审批恢复、批量群报、编程工具子进程
   ├─ Boards     TAPD/Jira 项目、状态、写入与归一模型
   └─ Cards      模板编译、TMM 22 型发送、卡片响应关联校验
@@ -21,11 +21,11 @@ Axum / Tokio 服务
          └─ codex CLI
 
 本机私有状态：.superworkflow/state.json（0600）
-看板数据仓库：.superworkflow/boards.db（SQLite，0600）
+看板缓存与运行记录：.superworkflow/boards.db（SQLite，0600）
 imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 ```
 
-服务启动时读取状态和 SQLite 仓库，恢复待审批/待回复任务，尝试用保存的登录态恢复 TMM SDK。后台会对所有已绑定项目做一次增量同步，把服务停机期间新增或变化的事项写入数据库。正在执行的任务无法安全续跑，会标记为中断并暂停。
+服务启动时读取状态和 SQLite 仓库，恢复待审批/待回复任务，尝试用保存的登录态恢复 TMM SDK。后台会对所有已绑定项目做一次增量同步，把服务停机期间新增或变化的事项写入数据库。正在执行的任务无法安全续跑，会标记为中断并暂停。`boards.db` 使用 `PRAGMA user_version` 标记缓存结构；未发版阶段版本不一致时直接删除派生缓存并重新同步，不执行数据库迁移，首次 `state` 响应带 `cacheReset` 提示。
 
 ## 模块
 
@@ -33,7 +33,7 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 | --- | --- |
 | `src/providers.rs` | 应用绑定、TAPD/Jira 单条读取、CLI 版本探测、TMM SDK 初始化 |
 | `src/boards.rs` | 看板列表、状态元数据、分页扫描、附件名归一、状态写回 |
-| `src/store.rs` | SQLite 项目全量同步、增量事件、工作流游标、修复记录与统计查询 |
+| `src/store.rs` | SQLite 项目全量同步、增量事件、工作流游标、分页运行记录、修复记录与统计查询 |
 | `src/graph.rs` | 节点白名单、唯一入口、端口、无环、输入来源和红框问题列表 |
 | `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、编程工具修复 |
 | `src/schema.rs` | 统一节点数据包、字段说明、模板变量解析、帮助文档以及节点数据预览 |
@@ -51,21 +51,22 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 ```text
 Flow     名称、来源、项目、周期、提醒模式、行动状态、标题/状态筛选、工具
 Graph    nodes（id/kind/x/y/text）+ edges（source/target/port）
-Work    revision、enabled、next、event_cursor、running、pending、last、runs
+Work    revision、enabled、next、event_cursor、running、pending、last
 ```
 
-SQLite 数据库 `.superworkflow/boards.db` 包含四张表：
+SQLite 数据库 `.superworkflow/boards.db` 包含五张表：
 
 - `projects` 记录首次全量基线、最近同步时间和最近错误。
 - `issues` 保存规范化后的项目事项快照，以 `(source, project, issue_id)` 为主键。
 - `issue_events` 保存基线之后首次入库的 `new` 事件和状态变化 `status` 事件，作为工作流通知来源。
 - `workflow_repairs` 保存工作流成功修复的事项、任务标识和时间，供日报和看板统计。
+- `run_records` 保存运行摘要和完整步骤载荷；列表按 `(workflow_uid, id desc)` 索引分页读取摘要，任务详情按 `task_id` 读取完整载荷。
 
 项目绑定时先执行全量分页读取并提交基线。服务启动和每次无待处理事件的工作流扫描会做增量同步。停机期间新增的事项会在下次同步时插入并生成事件，工作流按各自 `event_cursor` 消费，不依赖服务启动时间。`analytics` API 可直接统计新增、重新打开、工作流修复、状态分布和修复来源。
 
 项目页通过 `issues` API 分页读取数据库中的项目事项，默认 `limit=20`，支持编号/标题搜索、状态筛选和 offset 翻页。页面提供完整页码、上一页/下一页和每页条数切换。手动单事项运行区位于事项列表下方，显示所选工作流的扫描模式和调度状态；`issue` 操作由服务端验证工作流包含扫描节点、来源/项目匹配且事项确实存在于该项目数据库，执行时跳过数据库事件选择和游标推进，直接把该事项详情放入现有节点链。
 
-删除工作流前会校验任务不在运行或待审批状态。删除会先写入私有归档文件 `.superworkflow/archives/<uuid>.json`（0600）和小型索引文件 `.meta.json`，再移除状态文件中的工作流。公开状态只暴露归档摘要，完整运行记录通过 `archive` API 按 ID 读取；归档写入失败时不会删除工作流。
+删除工作流前会校验任务不在运行或待审批状态。删除会先从 `run_records` 取出该工作流的全部记录，写入私有归档文件 `.superworkflow/archives/<uuid>.json`（0600）和小型索引文件 `.meta.json`，持久化状态移除工作流后再清理数据库记录。公开状态只暴露归档摘要，完整运行记录通过 `archive` API 按 ID 读取；归档写入或状态持久化失败时不会完成删除。
 
 运行时的数据统一为版本化上下文 `superworkflow.node-data/1`：
 
@@ -79,7 +80,7 @@ prompt    提示词节点输出
 repair    status、output
 ```
 
-数据产生节点在修改上下文字段后都会调用同一归一化逻辑。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
+数据产生节点在修改上下文字段后都会调用同一归一化逻辑。每次执行按节点记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId` 与执行状态，完整写入 `run_records.payload`；`state` 与 `runs` 分页接口只返回摘要。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
 
 画布支持一个触发器、至多一个事项来源和一个修复节点，最多 80 个节点和 100 条连线。端口规则：
 

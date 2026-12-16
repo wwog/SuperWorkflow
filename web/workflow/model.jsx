@@ -101,7 +101,7 @@ export const status = (w) =>
     ? "运行中"
     : w.pending
       ? "待审批"
-      : w.runs[0]?.state === "error"
+      : w.latestRun?.state === "error"
         ? "失败"
         : w.enabled
           ? "调度中"
@@ -115,6 +115,6 @@ export const stateColor = (w) =>
     ? "success"
     : w.problem || w.pending
       ? "warn"
-      : w.runs[0]?.state === "error"
+      : w.latestRun?.state === "error"
         ? "danger"
         : "";

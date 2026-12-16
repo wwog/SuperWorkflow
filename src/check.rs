@@ -280,7 +280,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires local bindings and network access"]
     async fn live_suite_check() {
-        let data = Data::load(serde_json::from_slice(&fs::read(DB).unwrap()).unwrap()).unwrap();
+        let data = Data::load(
+            serde_json::from_slice(&fs::read(DB).unwrap()).unwrap(),
+            None,
+        )
+        .unwrap();
         let root = Path::new("..").canonicalize().unwrap();
         let report = suite(&data, &root, true).await;
         println!("{}", serde_json::to_string_pretty(&report).unwrap());

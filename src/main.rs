@@ -101,7 +101,6 @@ struct Work {
     waiting_for_slot: bool,
     event_cursor: i64,
     last: Value,
-    runs: Vec<Value>,
     running: bool,
     active_task: Option<String>,
     pending: Option<runner::Job>,
@@ -151,6 +150,7 @@ struct Service {
     ticket: Option<qr::Ticket>,
     busy: std::collections::HashSet<String>,
     tests: Vec<TestRun>,
+    cache_reset: bool,
 }
 type Shared = Arc<Mutex<Service>>;
 fn key(source: &str, p: &str) -> Result<String> {
@@ -217,9 +217,8 @@ fn archive_summary(record: &Value) -> Value {
         "lastAt": record["lastAt"],
     })
 }
-fn archive_record(work: &Work, id: String, archived_at: u64) -> Value {
-    let last_at = work
-        .runs
+fn archive_record(work: &Work, runs: Vec<Value>, id: String, archived_at: u64) -> Value {
+    let last_at = runs
         .iter()
         .filter_map(|run| run["at"].as_u64())
         .max()
@@ -230,11 +229,11 @@ fn archive_record(work: &Work, id: String, archived_at: u64) -> Value {
         "workflowUid": work.uid,
         "workflowName": work.flow.name,
         "archivedAt": archived_at,
-        "runCount": work.runs.len(),
+        "runCount": runs.len(),
         "lastAt": last_at,
         "flow": work.flow,
         "graph": work.graph,
-        "runs": work.runs,
+        "runs": runs,
     })
 }
 fn write_archive(dir: &Path, record: &Value) -> Result<(PathBuf, PathBuf)> {
@@ -321,7 +320,8 @@ impl Data {
                         .sync_state(&w.flow.source, &w.flow.project)
                         .unwrap_or_default()
                 };
-                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"runs":w.runs,"sync":{"issues":sync.total_issues,"syncedAt":sync.synced_at,"lastError":sync.last_error}});
+                let runs = store.run_overview(&w.uid).unwrap_or_default();
+                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"latestRun":runs.latest_run,"latestEvent":runs.latest_event,"runCount":runs.run_count,"sync":{"issues":sync.total_issues,"syncedAt":sync.synced_at,"lastError":sync.last_error}});
                 value["errors"] = json!(self.problems(w, root));
                 value["problem"] = json!(self.check(w, root).err().map(|e| e.to_string()));
                 if !online && w.graph.has("send"){
@@ -343,7 +343,7 @@ impl Data {
         let installed = json!({"codex":providers::installed("codex")});
         json!({"started":*START,"apps":apps,"projects":projects,"root":root,"works":works,"archives":list_archives_in(Path::new(ARCHIVES)),"online":online,"installed":installed})
     }
-    fn load(raw: Value) -> Result<Self> {
+    fn load(raw: Value, db: Option<&store::Store>) -> Result<Self> {
         let mut d: Data = serde_json::from_value(raw.clone())?;
         d.apps.remove("claude");
         d.apps.remove("opencode");
@@ -375,21 +375,10 @@ impl Data {
                 w.pause();
                 w.revision += 1;
             }
-            for log in &mut w.runs {
-                if log.is_object() && log["taskId"].is_null() {
-                    log["taskId"] = json!(uid());
-                }
-            }
             if let Some(job) = &mut w.pending
                 && job.task_id.is_empty()
             {
-                job.task_id = w
-                    .runs
-                    .first()
-                    .filter(|r| r["state"] == "pending")
-                    .and_then(|r| r["taskId"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(uid);
+                job.task_id = uid();
             }
             if raw["works"][i]["flow"]["all"] == false {
                 w.pause();
@@ -397,8 +386,20 @@ impl Data {
             if w.running {
                 w.running = false;
                 w.pause();
-                let task_id = w.active_task.take();
-                w.log(json!({"taskId":task_id,"at":now(),"state":"error","msg":"服务重启，任务中断，请检查工作区后重试"}));
+                let task_id = w.active_task.take().unwrap_or_else(uid);
+                if let Some(db) = db {
+                    let run = json!({
+                        "workflowUid": w.uid,
+                        "taskId": task_id,
+                        "at": now(),
+                        "kind": "恢复",
+                        "state": "error",
+                        "msg": "服务重启，任务中断，请检查工作区后重试",
+                        "trace": [],
+                        "steps": [],
+                    });
+                    let _ = db.add_run(&w.uid, &run);
+                }
             }
         }
         Ok(d)
@@ -434,13 +435,6 @@ impl Work {
         self.waiting_for_slot = false;
         self.next = 0
     }
-    fn log(&mut self, mut v: Value) {
-        if v["taskId"].is_null() {
-            v["taskId"] = json!(uid());
-        }
-        self.runs.insert(0, v);
-        self.runs.truncate(200);
-    }
     fn due(&self, at: u64) -> bool {
         self.enabled && !self.running && self.pending.is_none() && self.next <= at
     }
@@ -461,6 +455,7 @@ fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 async fn action(s: &mut Service, v: Value) -> Result<()> {
     let mut d = s.data.clone();
     let mut archived_files = None;
+    let mut deleted_uid = None;
     match field(&v, "op")? {
         "state" => return Ok(()),
         "bind" | "probe" => {
@@ -637,9 +632,12 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 !work.running && work.pending.is_none(),
                 "请先结束任务或处理待审批事项"
             );
-            let archive = archive_record(work, uid(), now());
+            let runs = s.store.all_runs(&work.uid)?;
+            let workflow_uid = work.uid.clone();
+            let archive = archive_record(work, runs, uid(), now());
             archived_files = Some(write_archive(Path::new(ARCHIVES), &archive)?);
             d.works.remove(i);
+            deleted_uid = Some(workflow_uid);
         }
         "pause" => {
             let i = d.index(&v)?;
@@ -654,6 +652,9 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
         return Err(error);
     }
     s.data = d;
+    if let Some(workflow_uid) = deleted_uid {
+        s.store.delete_runs(&workflow_uid)?;
+    }
     Ok(())
 }
 fn folders(root: &Path, v: &Value) -> Result<Value> {
@@ -715,7 +716,9 @@ fn test_json(run: &TestRun) -> Value {
 }
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
-    match field(&v, "op")? {
+    let op = field(&v, "op")?;
+    let announce_cache_reset = op == "state" && s.cache_reset;
+    match op {
         "node_docs" => return Ok(schema::catalog()),
         "node_data" => {
             let i = s.data.index(&v)?;
@@ -726,6 +729,66 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 v["template"].as_str(),
                 v["scenario"].as_str(),
             );
+        }
+        "runs" => {
+            let uid = field(&v, "uid")?;
+            let page = v["page"].as_i64().unwrap_or(1);
+            let limit = v["limit"].as_i64().unwrap_or(20);
+            return s.store.list_runs(uid, page, limit);
+        }
+        "task" => {
+            let task_id = field(&v, "taskId")?.to_owned();
+            let records = s.store.task_runs(&task_id)?;
+            let index = s
+                .data
+                .works
+                .iter()
+                .position(|w| {
+                    w.active_task.as_deref() == Some(task_id.as_str())
+                        || w.pending.as_ref().is_some_and(|job| job.task_id == task_id)
+                })
+                .or_else(|| {
+                    let uid = records
+                        .first()
+                        .and_then(|run| run["workflowUid"].as_str())
+                        .unwrap_or_default();
+                    s.data.works.iter().position(|w| w.uid == uid)
+                });
+            let workflow = index.map(|i| {
+                let w = &s.data.works[i];
+                let mut problem = s.data.check(w, &s.root).err().map(|e| e.to_string());
+                if s.im.is_none() && w.graph.has("send") {
+                    problem = Some("请重新连接 TMM".into());
+                }
+                let pending = w
+                    .pending
+                    .as_ref()
+                    .filter(|job| job.task_id == task_id)
+                    .map(|j| {
+                        json!({
+                            "id": j.id,
+                            "taskId": j.task_id,
+                            "card": j.card.is_some(),
+                            "message": j.message,
+                            "issue": j.issue,
+                            "bug": j.bug,
+                            "at": j.at,
+                        })
+                    })
+                    .unwrap_or(Value::Null);
+                json!({
+                    "uid": w.uid,
+                    "name": w.flow.name,
+                    "problem": problem,
+                    "active": w.active_task.as_deref() == Some(task_id.as_str()),
+                    "pending": pending,
+                })
+            });
+            return Ok(json!({
+                "taskId": task_id,
+                "workflow": workflow,
+                "records": records,
+            }));
         }
         "archive" => return read_archive_in(Path::new(ARCHIVES), field(&v, "id")?),
         "analytics" => {
@@ -1096,6 +1159,10 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             .sum::<u64>();
         response["apps"]["im"]["info"] = json!(format!("SDK 已初始化 · {unread} 条未读"));
     }
+    if announce_cache_reset {
+        s.cache_reset = false;
+        response["cacheReset"] = json!(true);
+    }
     Ok(response)
 }
 async fn api(
@@ -1197,16 +1264,26 @@ async fn main() -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(".superworkflow")?;
-    let store = store::Store::open(Path::new(".superworkflow/boards.db"))?;
+    let (store, cache_reset) = store::Store::open(Path::new(".superworkflow/boards.db"))?;
 
     let gate = Arc::new(Mutex::new(access::Access::load()?));
     let cleanup = gate.clone();
     let _ = *START;
-    let data = Data::load(if Path::new(DB).exists() {
-        serde_json::from_slice(&fs::read(DB)?)?
-    } else {
-        json!({})
-    })?;
+    let mut data = Data::load(
+        if Path::new(DB).exists() {
+            serde_json::from_slice(&fs::read(DB)?)?
+        } else {
+            json!({})
+        },
+        Some(&store),
+    )?;
+    if cache_reset {
+        for work in &mut data.works {
+            work.event_cursor = store
+                .latest_event_id(&work.flow.source, &work.flow.project)
+                .unwrap_or(0);
+        }
+    }
     data.persist()?;
     let root = PathBuf::from(env::var("SW_ROOT").unwrap_or_else(|_| "..".into())).canonicalize()?;
     let im = if let Some(b) = data.apps.get("im") {
@@ -1222,6 +1299,7 @@ async fn main() -> Result<()> {
         ticket: None,
         busy: Default::default(),
         tests: vec![],
+        cache_reset,
     }));
     let startup = {
         let guard = state.lock().await;
@@ -1272,13 +1350,30 @@ async fn main() -> Result<()> {
             if changed {
                 let _ = s.data.persist();
             }
-            for uid in due {
-                if let Err(e) =
-                    runner::start(&mut s, worker.clone(), &json!({"op":"tick","uid":uid}))
-                {
-                    let w = s.data.works.iter_mut().find(|w| w.uid == uid).unwrap();
+            for workflow_uid in due {
+                if let Err(e) = runner::start(
+                    &mut s,
+                    worker.clone(),
+                    &json!({"op":"tick","uid":workflow_uid}),
+                ) {
+                    let w = s
+                        .data
+                        .works
+                        .iter_mut()
+                        .find(|w| w.uid == workflow_uid)
+                        .unwrap();
                     w.pause();
-                    w.log(json!({"at":now(),"msg":e.to_string(),"state":"error"}));
+                    let run = json!({
+                        "workflowUid": workflow_uid,
+                        "taskId": uid(),
+                        "at": now(),
+                        "kind": "定时",
+                        "state": "error",
+                        "msg": e.to_string(),
+                        "trace": [],
+                        "steps": [],
+                    });
+                    let _ = db.add_run(&workflow_uid, &run);
                     let _ = s.data.persist();
                 }
             }
@@ -1308,8 +1403,8 @@ mod tests {
             ..Default::default()
         };
         work.flow.name = "归档测试".into();
-        work.runs = vec![json!({"state":"hit","at":123,"msg":"执行完成","taskId":"task-1"})];
-        let record = archive_record(&work, uid(), 456);
+        let runs = vec![json!({"state":"hit","at":123,"msg":"执行完成","taskId":"task-1"})];
+        let record = archive_record(&work, runs, uid(), 456);
         let files = write_archive(dir.path(), &record).unwrap();
         let archives = list_archives_in(dir.path());
         assert_eq!(archives.len(), 1);
@@ -1328,9 +1423,12 @@ mod tests {
     }
     #[test]
     fn legacy_migration_and_schedule_isolation() {
-        let mut data =
-            Data::load(json!({"enabled":true,"next":60,"apps":{"tapd":{"secret":"test-only"}}}))
-                .unwrap();
+        let store = store::Store::memory().unwrap();
+        let mut data = Data::load(
+            json!({"enabled":true,"next":60,"apps":{"tapd":{"secret":"test-only"}}}),
+            None,
+        )
+        .unwrap();
         assert!(data.works[0].graph.validate(true).is_ok());
         assert!(!data.works[0].due(59));
         assert!(data.works[0].due(60));
@@ -1339,7 +1437,8 @@ mod tests {
             ..Default::default()
         });
         assert!(!data.works[1].due(60));
-        let store = store::Store::memory().unwrap();
+        let first_uid = data.works[0].uid.clone();
+        let second_uid = data.works[1].uid.clone();
         assert!(
             !data
                 .public(Path::new("."), false, &store)
@@ -1347,32 +1446,40 @@ mod tests {
                 .contains("test-only")
         );
         data.works[0].running = true;
-        let d = Data::load(json!(data)).unwrap();
+        let d = Data::load(json!(data), Some(&store)).unwrap();
         assert!(!d.works[0].enabled && !d.works[0].running);
-        assert_eq!(d.works[0].runs[0]["state"], "error");
-        assert!(d.works[1].runs.is_empty());
+        let first = store.run_overview(&first_uid).unwrap();
+        assert_eq!(first.run_count, 1);
+        assert_eq!(first.latest_run.unwrap()["state"], "error");
+        assert_eq!(store.run_overview(&second_uid).unwrap().run_count, 0);
     }
     #[test]
     fn tasks_link_pending_and_interrupted_runs() {
-        let mut data = Data::load(
-            json!({"runs":[{"state":"pending"},{"state":"hit"}],"pending":{"id":"ticket"}}),
-        )
-        .unwrap();
+        let store = store::Store::memory().unwrap();
+        let mut data = Data::load(json!({"pending":{"id":"ticket"}}), None).unwrap();
         let work = &mut data.works[0];
         let task = work.pending.take().unwrap().task_id;
-        assert_eq!(work.runs[0]["taskId"], task);
-        assert_ne!(work.runs[1]["taskId"], task);
+        assert!(!task.is_empty());
+        store
+            .add_run(
+                &work.uid,
+                &json!({"workflowUid":work.uid,"taskId":task,"at":100,"state":"pending","kind":"审批"}),
+            )
+            .unwrap();
         work.running = true;
         work.active_task = Some(task.clone());
-        let reloaded = Data::load(json!(data)).unwrap();
+        let reloaded = Data::load(json!(data), Some(&store)).unwrap();
         let work = &reloaded.works[0];
-        assert_eq!(work.runs[0]["taskId"], task);
-        assert_eq!(work.runs[1]["taskId"], task);
         assert!(work.active_task.is_none());
+        let runs = store.task_runs(&task).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["state"], "pending");
+        assert_eq!(runs[1]["state"], "error");
+        assert_eq!(runs[1]["taskId"], task);
     }
     #[test]
     fn per_node_issues_clear_after_binding() {
-        let mut d = Data::load(json!({})).unwrap();
+        let mut d = Data::load(json!({}), None).unwrap();
         let here = env::current_dir().unwrap();
         let root = here.parent().unwrap();
         let w = &d.works[0];
@@ -1410,12 +1517,13 @@ mod tests {
     async fn cannot_select_unbound_project() {
         let mut s = Service {
             root: env::current_dir().unwrap(),
-            data: Data::load(json!({})).unwrap(),
+            data: Data::load(json!({}), None).unwrap(),
             store: store::Store::memory().unwrap(),
             ticket: None,
             im: None,
             busy: Default::default(),
             tests: vec![],
+            cache_reset: false,
         };
         let w = &s.data.works[0];
         let mut v =
@@ -1423,5 +1531,66 @@ mod tests {
         v["flow"]["project"] = json!("123");
         assert!(action(&mut s, v).await.is_err());
         assert_eq!(s.data.works[0].flow.project, "45336192");
+    }
+
+    #[tokio::test]
+    async fn run_endpoints_page_summaries_and_load_task_steps() {
+        let store = store::Store::memory().unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid": "workflow-1",
+                    "taskId": "task-1",
+                    "at": 123,
+                    "state": "hit",
+                    "kind": "手动",
+                    "msg": "执行完成",
+                    "steps": [{"nodeId":"issue","input":{"issue":null},"output":{"issue":{"id":"BUG-1"}}}],
+                    "data": {"large":"not in list"},
+                }),
+            )
+            .unwrap();
+        let state = Arc::new(Mutex::new(Service {
+            data: Data {
+                works: vec![Work {
+                    uid: "workflow-1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            root: env::current_dir().unwrap(),
+            store,
+            im: None,
+            ticket: None,
+            busy: Default::default(),
+            tests: vec![],
+            cache_reset: true,
+        }));
+        let first = route(state.clone(), json!({"op":"state"})).await.unwrap();
+        assert_eq!(first["cacheReset"], true);
+        assert_eq!(first["works"][0]["runCount"], 1);
+        assert!(first["works"][0].get("runs").is_none());
+        let second = route(state.clone(), json!({"op":"state"})).await.unwrap();
+        assert!(second.get("cacheReset").is_none());
+
+        let page = route(
+            state.clone(),
+            json!({"op":"runs","uid":"workflow-1","page":1,"limit":20}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["taskId"], "task-1");
+        assert!(page["items"][0].get("steps").is_none());
+
+        let task = route(state, json!({"op":"task","taskId":"task-1"}))
+            .await
+            .unwrap();
+        assert_eq!(task["workflow"]["uid"], "workflow-1");
+        assert_eq!(
+            task["records"][0]["steps"][0]["output"]["issue"]["id"],
+            "BUG-1"
+        );
     }
 }

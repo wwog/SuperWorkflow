@@ -89,7 +89,7 @@ async fn execute(
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("无法启动 Codex"))?;
+        .context("无法启动 Codex")?;
     let mut stdin = child.stdin.take().context("无法打开工具输入")?;
     let output = timeout(
         Duration::from_secs(if testing { 60 } else { 1200 }),

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   Check,
-  ChevronLeft,
   ChevronRight,
   Play,
   RefreshCw,
@@ -12,25 +11,7 @@ import { useApp } from "../app/context";
 import { modes } from "../app/navigation";
 import { request } from "../shared/request";
 import { date } from "../shared/date";
-
-const PAGE_SIZES = [20, 50, 100];
-
-function pageItems(current, total) {
-  if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
-  const pages = new Set([1, total, current - 1, current, current + 1]);
-  if (current <= 3) [2, 3, 4].forEach((page) => pages.add(page));
-  if (current >= total - 2)
-    [total - 1, total - 2, total - 3].forEach((page) => pages.add(page));
-  const sorted = [...pages]
-    .filter((page) => page >= 1 && page <= total)
-    .sort((a, b) => a - b);
-  const result = [];
-  sorted.forEach((page, index) => {
-    if (index && page - sorted[index - 1] > 1) result.push(`gap-${page}`);
-    result.push(page);
-  });
-  return result;
-}
+import { Pagination } from "../shared/Pagination";
 
 export function ProjectIssues({ info, source, project }) {
   const { s, open, send, toast } = useApp();
@@ -127,10 +108,6 @@ export function ProjectIssues({ info, source, project }) {
     !workflow.problem &&
     !workflow.running &&
     !workflow.pending;
-  const totalPages = Math.max(1, Math.ceil(issues.total / pageSize));
-  const start = issues.total ? (page - 1) * pageSize + 1 : 0;
-  const end = Math.min(issues.total, page * pageSize);
-
   async function runIssue() {
     if (!runnable) return;
     if (
@@ -266,65 +243,18 @@ export function ProjectIssues({ info, source, project }) {
       )}
 
       {issues.items.length > 0 && (
-        <div className="issuePagination">
-          <small>
-            第 {start}–{end} 条，共 {issues.total} 条
-            {issues.loading ? " · 加载中…" : ""}
-          </small>
-          <div className="pageControls" role="navigation" aria-label="事项分页">
-            <button
-              type="button"
-              aria-label="上一页"
-              disabled={page <= 1 || issues.loading}
-              onClick={() => setPage((current) => Math.max(1, current - 1))}
-            >
-              <ChevronLeft size={15} />
-            </button>
-            {pageItems(page, totalPages).map((item) =>
-              typeof item === "number" ? (
-                <button
-                  type="button"
-                  key={item}
-                  className={item === page ? "active" : ""}
-                  aria-current={item === page ? "page" : undefined}
-                  disabled={issues.loading}
-                  onClick={() => setPage(item)}
-                >
-                  {item}
-                </button>
-              ) : (
-                <span key={item}>…</span>
-              ),
-            )}
-            <button
-              type="button"
-              aria-label="下一页"
-              disabled={page >= totalPages || issues.loading}
-              onClick={() =>
-                setPage((current) => Math.min(totalPages, current + 1))
-              }
-            >
-              <ChevronRight size={15} />
-            </button>
-          </div>
-          <label className="pageSize">
-            每页
-            <select
-              value={pageSize}
-              onChange={(event) => {
-                setPageSize(Number(event.target.value));
-                setPage(1);
-              }}
-            >
-              {PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>
-                  {size}
-                </option>
-              ))}
-            </select>
-            条
-          </label>
-        </div>
+        <Pagination
+          page={page}
+          total={issues.total}
+          pageSize={pageSize}
+          loading={issues.loading}
+          label="事项分页"
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
       )}
 
       <section className="issueRunBar issueRunFooter">

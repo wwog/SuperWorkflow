@@ -68,13 +68,14 @@ TAPD 与 Jira 使用统一的缺陷筛选和卡数据模型：
 - 这组改动是独立扩展线，原有 23 型 `CardMessage` 和主进程卡片链路保持原版。非 SuperWorkflow 的其他 22 型消息仍沿用原来的 `Notification` 回退。
 - 工作流侧栏的「测试」页面可选择主题、编辑 HTML、配置自定义按钮并发送测试卡片，同时展示服务端收到的动作 ID、显示文字、行为、回复人和时间。
 
-- 单行响应卡片打开本机 `/#task/<taskId>`，登录后查看任务时间线、当前状态和工作流就绪情况。测试记录仅在服务运行期间保留。旧的文本回复不会触发操作。
+- 单行响应卡片打开本机 `/#task/<taskId>`，登录后查看任务时间线、当前状态、工作流就绪情况和每个节点的数据流。测试记录仅在服务运行期间保留。旧的文本回复不会触发操作。
 - 桌面端依赖配套的本地 SDK。在 `../imsdk-v3/rust/crates/im-ffi-node` 执行 `npm run build:debug && npm run sync:electron`，再在 `../tmm-desktop-electron` 执行 `NODE_ENV=development pnpm build:debug`。重新安装桌面依赖后需再次同步 SDK。
 
 ## 节点数据包与前端组件
 
 - 运行器统一生成 `superworkflow.node-data/1` 数据包。所有节点共享 `workflow` 与 `runtime`；缺陷扫描写入 `issue`、`issues` 和 `count`；自检写入稳定的 `check`；提示词与修复分别写入 `prompt` 和 `repair`。问题字段无论来自 TAPD 还是 Jira 都补齐为同一份 15 字段结构。
-- 运行器在节点更新数据后同步刷新数据包。交互等待中的任务会保存当前数据；运行记录的 `data` 字段保留该次执行的归一化结果，后续写 Markdown 文件等扩展可直接复用。
+- 运行器在节点更新数据后同步刷新数据包，并为每个节点记录执行前输入、执行后输出、字段变化、所选分支和下一节点。交互等待中的任务会保存当前步骤和待处理数据；任务日志按节点展开即可看到“新增缺陷”等节点的输入与传给下游的数据。
+- 运行记录存入 SQLite，列表接口只返回轻量摘要并按页查询，默认每页 20 条，支持 20/50/100 条切换；完整步骤、输入输出和提示词只在打开单个任务日志时读取。
 - 前端按 `access`、`app`、`applications`、`cards`、`projects`、`runs`、`shared`、`workflow` 拆分。Storybook 通过 `npm run storybook` 启动在 `127.0.0.1:6006`，静态构建命令为 `npm run build-storybook`。
 
 ## 触发器
@@ -98,7 +99,9 @@ TAPD 与 Jira 使用统一的缺陷筛选和卡数据模型：
 
 ## 数据与验证
 
-`.superworkflow/state.json` 保存工作流、最近 200 条运行记录、待处理任务、项目目录和加密传输前的凭据。`.superworkflow/boards.db` 使用 SQLite 保存项目同步状态、全量事项、新增/状态变化事件以及工作流修复记录。两个文件权限均为 0600，目录权限为 0700。
+`.superworkflow/state.json` 保存工作流、待处理任务、项目目录和加密传输前的凭据。`.superworkflow/boards.db` 使用 SQLite 保存项目同步状态、全量事项、新增/状态变化事件、工作流修复记录和分页运行记录。`.superworkflow/password.json` 与 `.superworkflow/auth.db` 独立保存安全密码和持久化登录 Token，删除或重置看板缓存不会影响它们及已归档记录。
+
+当前尚未发版，`.superworkflow/boards.db` 带缓存结构版本。结构版本变化时不编写数据库迁移，服务会直接删除旧缓存并重新同步项目数据，同时在首次状态请求返回一次 `cacheReset` 提示；工作流配置、密码、登录 Token 和归档文件保持不变。两个私有文件权限均为 0600，目录权限为 0700。
 
 `analytics` API 支持按来源、项目和 Unix 秒时间范围统计 `newBugs`、`ingestedBugs`、`reopenedBugs`、`repairedBugs` 以及状态分布和按工作流修复数量，为后续日报和看板提供统一查询入口。服务只监听 `127.0.0.1:4317`，API 要求 `X-Workflow: 1` 并验证 Host。面向多人部署前需要独立鉴权、密钥托管与执行隔离。
 

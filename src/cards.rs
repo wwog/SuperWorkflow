@@ -1028,6 +1028,7 @@ mod tests {
             busy: Default::default(),
             ticket: None,
             tests: vec![],
+            cache_reset: false,
         }));
         for op in ["approve", "card_ok"] {
             assert!(

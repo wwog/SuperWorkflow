@@ -130,28 +130,32 @@ export function App() {
     };
   }, []);
   useEffect(() => {
-    if (view === "runs" && w)
-      localStorage.setItem(
-        "read-" + w.uid,
-        String(Math.max(...w.runs.map((r) => r.at), 0)),
+    if (view === "runs" && w) {
+      const at = Math.max(
+        Number(localStorage.getItem("read-" + w.uid) || 0),
+        w.latestRun?.at || 0,
       );
-  }, [view, w?.uid, w?.runs[0]?.at]);
+      localStorage.setItem("read-" + w.uid, String(at));
+    }
+  }, [view, w?.uid, w?.latestRun?.at]);
   const previous = useRef(null);
   useEffect(() => {
     if (!s) return;
     const seen = new Set();
     for (const x of s.works) {
-      for (const r of x.runs.filter(
-        (v) => v.event && ["hit", "pending"].includes(v.state),
-      )) {
-        const id = [x.uid, r.at, r.id, r.state].join("/");
-        seen.add(id);
-        if (previous.current && !previous.current.has(id))
-          toast(x.flow.name + " · " + r.event + " · " + r.id);
-      }
+      const r = x.latestEvent;
+      if (!r) continue;
+      const id = [x.uid, r.at, r.id, r.state].join("/");
+      seen.add(id);
+      if (previous.current && !previous.current.has(id))
+        toast(x.flow.name + " · " + r.event + " · " + r.id);
     }
     previous.current = seen;
   }, [s]);
+  useEffect(() => {
+    if (s?.cacheReset)
+      toast("数据库结构已更新，旧缓存已清空，正在重新同步项目数据。");
+  }, [s?.cacheReset]);
   if (!s) return <div className="empty">{note || "正在连接工作流服务…"}</div>;
   const save = (patch) =>
     w

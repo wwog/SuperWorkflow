@@ -10,19 +10,14 @@ export function WorkflowList() {
   const [q, search] = useState(""),
     [menu, toggle] = useState("");
   async function remove(work) {
-    const archived = work.runs.length
-      ? `，${work.runs.length} 条运行记录会归档保存`
-      : "";
+    const count = Number(work.runCount || 0);
+    const archived = count ? `，${count} 条运行记录会归档保存` : "";
     if (!confirm(`删除“${work.flow.name}”后不可恢复${archived}。确认删除？`))
       return;
     const result = await send({ op: "delete", uid: work.uid });
     if (!result) return;
     toggle("");
-    toast(
-      work.runs.length
-        ? `工作流已删除，${work.runs.length} 条运行记录已归档`
-        : "工作流已删除",
-    );
+    toast(count ? `工作流已删除，${count} 条运行记录已归档` : "工作流已删除");
   }
   return (
     <nav className="workList">
@@ -44,10 +39,8 @@ export function WorkflowList() {
           .filter((x) => x.flow.name.toLowerCase().includes(q.toLowerCase()))
           .map((x) => {
             const selected = x.uid === w?.uid;
-            const last = x.runs[0];
-            const event = x.runs.find(
-              (r) => r.event && ["hit", "pending"].includes(r.state),
-            );
+            const last = x.latestRun;
+            const event = x.latestEvent;
             const unseen =
               event &&
               Number(localStorage.getItem("read-" + x.uid) || 0) < event.at;

@@ -8,9 +8,20 @@ use std::{
     time::Duration,
 };
 
+// Pre-release cache schema. Version mismatches discard the derived cache instead of migrating it.
+const SCHEMA_VERSION: i64 = 2;
+
 #[derive(Clone)]
 pub struct Store {
     conn: StdArc<StdMutex<Connection>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOverview {
+    pub latest_run: Option<Value>,
+    pub latest_event: Option<Value>,
+    pub run_count: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -70,12 +81,24 @@ pub struct EventScan {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<(Self, bool)> {
         if let Some(parent) = path.parent() {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)?;
+        }
+        let reset = path.exists()
+            && Connection::open(path).ok().and_then(|conn| {
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .ok()
+            }) != Some(SCHEMA_VERSION);
+        if reset {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut file = path.as_os_str().to_os_string();
+                file.push(suffix);
+                let _ = fs::remove_file(Path::new(&file));
+            }
         }
         fs::OpenOptions::new()
             .create(true)
@@ -87,15 +110,20 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         init(&conn)?;
-        Ok(Self {
-            conn: StdArc::new(StdMutex::new(conn)),
-        })
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok((
+            Self {
+                conn: StdArc::new(StdMutex::new(conn)),
+            },
+            reset,
+        ))
     }
 
     #[cfg(test)]
     pub fn memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("无法创建内存 SQLite 数据库")?;
         init(&conn)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: StdArc::new(StdMutex::new(conn)),
         })
@@ -384,6 +412,128 @@ impl Store {
         Ok(())
     }
 
+    pub fn add_run(&self, workflow_uid: &str, run: &Value) -> Result<()> {
+        ensure!(workflow_uid.len() <= 128, "工作流标识无效");
+        let task_id = run["taskId"].as_str().unwrap_or_default();
+        let at = run["at"].as_i64().unwrap_or_default();
+        let state = run["state"].as_str().unwrap_or_default();
+        let kind = run["kind"].as_str().unwrap_or_default();
+        let event = run["event"].as_str().unwrap_or_default();
+        let issue_id = run["id"].as_str().unwrap_or_default();
+        let summary = run_summary(run);
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO run_records(workflow_uid,task_id,at,state,kind,event,issue_id,summary,payload) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                workflow_uid,
+                task_id,
+                at,
+                state,
+                kind,
+                event,
+                issue_id,
+                serde_json::to_string(&summary)?,
+                serde_json::to_string(run)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_runs(&self, workflow_uid: &str, page: i64, limit: i64) -> Result<Value> {
+        let conn = self.lock()?;
+        let limit = limit.clamp(1, 100);
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM run_records WHERE workflow_uid=?1",
+            params![workflow_uid],
+            |row| row.get(0),
+        )?;
+        let pages = ((total + limit - 1) / limit).max(1);
+        let page = page.clamp(1, pages);
+        let offset = (page - 1) * limit;
+        let mut stmt = conn.prepare(
+            "SELECT summary FROM run_records WHERE workflow_uid=?1 ORDER BY id DESC LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![workflow_uid, limit, offset], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str::<Value>(&row?)?);
+        }
+        Ok(json!({
+            "items": items,
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "pages": pages,
+        }))
+    }
+
+    pub fn task_runs(&self, task_id: &str) -> Result<Vec<Value>> {
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare("SELECT payload FROM run_records WHERE task_id=?1 ORDER BY id ASC")?;
+        let rows = stmt.query_map(params![task_id], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str::<Value>(&row?)?);
+        }
+        Ok(items)
+    }
+
+    pub fn all_runs(&self, workflow_uid: &str) -> Result<Vec<Value>> {
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare("SELECT payload FROM run_records WHERE workflow_uid=?1 ORDER BY id DESC")?;
+        let rows = stmt.query_map(params![workflow_uid], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str::<Value>(&row?)?);
+        }
+        Ok(items)
+    }
+
+    pub fn delete_runs(&self, workflow_uid: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM run_records WHERE workflow_uid=?1",
+            params![workflow_uid],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_overview(&self, workflow_uid: &str) -> Result<RunOverview> {
+        let conn = self.lock()?;
+        let run_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM run_records WHERE workflow_uid=?1",
+            params![workflow_uid],
+            |row| row.get(0),
+        )?;
+        let latest_run = conn
+            .query_row(
+                "SELECT summary FROM run_records WHERE workflow_uid=?1 ORDER BY id DESC LIMIT 1",
+                params![workflow_uid],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|raw| serde_json::from_str::<Value>(&raw))
+            .transpose()?;
+        let latest_event = conn
+            .query_row(
+                "SELECT summary FROM run_records WHERE workflow_uid=?1 AND event<>'' AND state IN ('hit','pending') ORDER BY id DESC LIMIT 1",
+                params![workflow_uid],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|raw| serde_json::from_str::<Value>(&raw))
+            .transpose()?;
+        Ok(RunOverview {
+            latest_run,
+            latest_event,
+            run_count,
+        })
+    }
+
     pub fn daily_stats(
         &self,
         source: &str,
@@ -530,9 +680,61 @@ fn init(conn: &Connection) -> Result<()> {
             status TEXT NOT NULL DEFAULT 'completed',
             UNIQUE(workflow_uid, task_id, issue_id)
         );
-        CREATE INDEX IF NOT EXISTS idx_workflow_repairs_project ON workflow_repairs(source, project, repaired_at);",
+        CREATE INDEX IF NOT EXISTS idx_workflow_repairs_project ON workflow_repairs(source, project, repaired_at);
+        CREATE TABLE IF NOT EXISTS run_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_uid TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT '',
+            event TEXT NOT NULL DEFAULT '',
+            issue_id TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL,
+            payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_run_records_workflow ON run_records(workflow_uid, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_run_records_task ON run_records(task_id, id ASC);
+        CREATE INDEX IF NOT EXISTS idx_run_records_event ON run_records(workflow_uid, event, state, id DESC);",
     )?;
     Ok(())
+}
+
+fn run_summary(run: &Value) -> Value {
+    let bug = if run["bug"].is_object() {
+        json!({
+            "id": run["bug"]["id"],
+            "title": run["bug"]["title"],
+            "status": run["bug"]["status"],
+            "priority": run["bug"]["priority"],
+            "owner": run["bug"]["owner"],
+        })
+    } else {
+        Value::Null
+    };
+    let title = run["bug"]["title"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| run["msg"].as_str())
+        .unwrap_or("运行记录");
+    json!({
+        "taskId": run["taskId"],
+        "at": run["at"],
+        "state": run["state"],
+        "kind": run["kind"],
+        "event": run["event"],
+        "id": run["id"],
+        "source": run["source"],
+        "msg": run["msg"],
+        "title": title,
+        "bug": bug,
+        "trace": run["trace"],
+        "cli": run["cli"],
+        "model": run["model"],
+        "stepCount": run["steps"].as_array().map_or(0, Vec::len),
+        "hasPrompt": run["prompt"].as_str().is_some_and(|value| !value.is_empty()),
+        "hasOutput": run["output"].as_str().is_some_and(|value| !value.is_empty()),
+    })
 }
 
 fn issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRecord> {
@@ -549,6 +751,7 @@ fn issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRecord> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_event(
     tx: &rusqlite::Transaction<'_>,
     source: &str,
@@ -767,5 +970,70 @@ mod tests {
         let issue = store.get_issue("tapd", "1", "1").unwrap().unwrap();
         assert_eq!(issue.repaired_at, 120);
         assert_eq!(all["statuses"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn run_records_page_summaries_and_load_steps_only_for_task() {
+        let store = Store::memory().unwrap();
+        for index in 0..25 {
+            store
+                .add_run(
+                    "workflow-1",
+                    &json!({
+                        "workflowUid": "workflow-1",
+                        "taskId": format!("task-{index}"),
+                        "at": 100 + index,
+                        "state": if index == 24 { "hit" } else { "skip" },
+                        "kind": "定时",
+                        "event": if index == 24 { "新增" } else { "" },
+                        "id": format!("BUG-{index}"),
+                        "msg": "执行结束",
+                        "bug": {"id": format!("BUG-{index}"), "title": "示例缺陷", "status": "new"},
+                        "data": {"large": "payload"},
+                        "steps": [{"nodeId":"issue","output":{"issue":{"id":format!("BUG-{index}")}}}],
+                    }),
+                )
+                .unwrap();
+        }
+        let first = store.list_runs("workflow-1", 1, 20).unwrap();
+        assert_eq!(first["total"], 25);
+        assert_eq!(first["pages"], 2);
+        assert_eq!(first["items"].as_array().unwrap().len(), 20);
+        assert!(first["items"][0].get("steps").is_none());
+        assert_eq!(first["items"][0]["stepCount"], 1);
+        let second = store.list_runs("workflow-1", 2, 20).unwrap();
+        assert_eq!(second["page"], 2);
+        assert_eq!(second["items"].as_array().unwrap().len(), 5);
+        let task = store.task_runs("task-24").unwrap();
+        assert_eq!(task.len(), 1);
+        assert_eq!(task[0]["steps"][0]["nodeId"], "issue");
+        let overview = store.run_overview("workflow-1").unwrap();
+        assert_eq!(overview.run_count, 25);
+        assert_eq!(overview.latest_run.unwrap()["state"], "hit");
+        assert_eq!(overview.latest_event.unwrap()["event"], "新增");
+        store.delete_runs("workflow-1").unwrap();
+        assert_eq!(store.run_overview("workflow-1").unwrap().run_count, 0);
+    }
+
+    #[test]
+    fn schema_version_mismatch_deletes_and_rebuilds_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boards.db");
+        let (store, reset) = Store::open(&path).unwrap();
+        assert!(!reset);
+        store
+            .add_run(
+                "workflow-1",
+                &json!({"taskId":"task-1","at":1,"state":"hit","steps":[]}),
+            )
+            .unwrap();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        drop(conn);
+        let (store, reset) = Store::open(&path).unwrap();
+        assert!(reset);
+        assert_eq!(store.run_overview("workflow-1").unwrap().run_count, 0);
+        assert_eq!(store.list_runs("workflow-1", 1, 20).unwrap()["total"], 0);
     }
 }

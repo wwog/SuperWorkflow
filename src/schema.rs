@@ -160,9 +160,7 @@ pub fn normalize_check(raw: &Value) -> Value {
     } else {
         format!("系统自检发现 {} 项异常", errors.len())
     };
-    let detail = if ok {
-        summary.clone()
-    } else if errors.is_empty() {
+    let detail = if ok || errors.is_empty() {
         summary.clone()
     } else {
         errors.join("\n")
@@ -224,6 +222,64 @@ pub fn normalize(
     data["prompt"] = json!(prompt);
     data["repair"] = json!({"status": repair_status, "output": output});
     data
+}
+
+pub fn diff(before: &Value, after: &Value) -> Value {
+    let mut added = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    diff_value("", before, after, &mut added, &mut changed, &mut removed);
+    json!({
+        "added": added,
+        "changed": changed,
+        "removed": removed,
+    })
+}
+
+fn diff_value(
+    path: &str,
+    before: &Value,
+    after: &Value,
+    added: &mut BTreeSet<String>,
+    changed: &mut BTreeSet<String>,
+    removed: &mut BTreeSet<String>,
+) {
+    if before == after || path == "runtime.generatedAt" {
+        return;
+    }
+    if before.is_null() {
+        added.insert(path.to_owned());
+        return;
+    }
+    if after.is_null() {
+        removed.insert(path.to_owned());
+        return;
+    }
+    if let (Value::Object(left), Value::Object(right)) = (before, after) {
+        for (key, value) in right {
+            let next = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            match left.get(key) {
+                Some(old) => diff_value(&next, old, value, added, changed, removed),
+                None => {
+                    added.insert(next);
+                }
+            }
+        }
+        for key in left.keys().filter(|key| !right.contains_key(*key)) {
+            let next = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            removed.insert(next);
+        }
+        return;
+    }
+    changed.insert(path.to_owned());
 }
 
 fn sample_issue(source: &str, project: &str) -> Value {
@@ -651,7 +707,7 @@ fn kinds_for_nodes(nodes: &[&graph::Node]) -> BTreeSet<String> {
         .collect()
 }
 
-fn node_name(kind: &str) -> &'static str {
+pub fn node_name(kind: &str) -> &'static str {
     match kind {
         "timer" => "触发器",
         "issue" => "缺陷扫描",
@@ -1353,5 +1409,25 @@ mod tests {
             assert_eq!(catalog["nodes"][kind]["kind"], kind);
             assert!(catalog["nodes"][kind]["sections"].as_array().unwrap().len() > 0);
         }
+    }
+
+    #[test]
+    fn data_diff_tracks_changed_fields_without_timestamp_noise() {
+        let before = json!({
+            "workflow": {"event": "", "project": "P1"},
+            "runtime": {"generatedAt": 100},
+            "issue": null,
+            "issues": [],
+        });
+        let after = json!({
+            "workflow": {"event": "新增", "project": "P1"},
+            "runtime": {"generatedAt": 101},
+            "issue": {"id": "BUG-1", "status": "new"},
+            "issues": [{"id": "BUG-1", "status": "new"}],
+        });
+        let delta = diff(&before, &after);
+        assert_eq!(delta["added"], json!(["issue"]));
+        assert_eq!(delta["changed"], json!(["issues", "workflow.event"]));
+        assert_eq!(delta["removed"], json!([]));
     }
 }
