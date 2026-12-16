@@ -2784,3 +2784,352 @@ aside button {
 .archiveRuns pre {
   margin: 6px 0 0;
 }
+.projectTabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 22px;
+  padding: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  background: #18191d;
+}
+.projectTabs button {
+  flex: none;
+  padding: 9px 14px;
+  color: #9d9cab;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.projectTabs button[aria-selected="true"] {
+  background: #343047;
+  color: #e6ddff;
+}
+.projectTabs .projectTabAdd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  border: 1px solid #433d57;
+  color: #c4b6f4;
+}
+.projectOpen {
+  display: inline-block;
+  margin-top: 6px;
+  color: #b5a5e8;
+  font-size: 12px;
+}
+.projectPanelHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.projectPanelHead h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.projectPanelHead small {
+  margin-top: 4px;
+  color: #9695a4;
+}
+.projectActions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.projectActions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #24252b;
+  color: #c5c2d1;
+  font-size: 12px;
+}
+.projectActions button:hover {
+  background: #2d2e35;
+  color: white;
+}
+.spinning {
+  animation: spin 0.8s linear infinite;
+}
+.issueToolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px auto;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.issueSearch {
+  position: relative;
+  margin: 0;
+}
+.issueSearch svg {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 11px;
+  color: #7d7b8b;
+  transform: translateY(-50%);
+}
+.issueSearch input {
+  margin: 0;
+  padding-left: 33px;
+}
+.issueToolbar select {
+  margin: 0;
+}
+.issueToolbar > small {
+  margin: 0;
+  color: #9b9aa8;
+  white-space: nowrap;
+}
+.issueRunBar {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid #3b3950;
+  border-radius: 12px;
+  background: #202127;
+}
+.issueRunFooter {
+  margin: 18px 0 0;
+}
+.issueRunBar > div:first-child {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+.issueRunBar strong {
+  color: #e1deeb;
+  font-size: 13px;
+}
+.issueRunBar small {
+  color: #9291a0;
+  font-size: 12px;
+}
+.issueRunControls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.issueRunControls select {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.issueRunControls .primary {
+  width: auto;
+  height: 38px;
+  margin: 0;
+  padding: 0 18px;
+}
+.issueMode {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.issueMode span {
+  color: #858493;
+  font-size: 11px;
+}
+.issueMode b {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #302b43;
+  color: #cec0f3;
+  font-size: 11px;
+  font-weight: 500;
+}
+.issueHint {
+  margin: 10px 0 0;
+  color: #9c9aa8;
+  font-size: 12px;
+}
+.issueHint button {
+  margin-left: 8px;
+  color: #b6a5ee;
+  font-size: 12px;
+  text-decoration: underline;
+}
+.issueTable {
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  background: #1b1c20;
+}
+.issueTable.loading {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.issueTableHead,
+.issueRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px 170px 34px;
+  gap: 12px;
+  align-items: center;
+}
+.issueTableHead {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #202127;
+  color: #858494;
+  font-size: 11px;
+}
+.issueRow {
+  width: 100%;
+  padding: 12px 14px;
+  border-bottom: 1px solid #2d2e35;
+  border-radius: 0;
+  color: #c0becc;
+  font-size: 12px;
+  text-align: left;
+}
+.issueRow:last-child {
+  border-bottom: 0;
+}
+.issueRow:hover {
+  background: #23242b;
+  color: #e5e2ee;
+}
+.issueRow.picked {
+  background: #2f2a40;
+  box-shadow: inset 3px 0 0 #9f88de;
+}
+.issueTitle {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+.issueTitle strong {
+  overflow: hidden;
+  color: #e4e1ec;
+  font-size: 13px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issueTitle small {
+  margin-top: 3px;
+  color: #8e8d9d;
+  font-size: 11px;
+}
+.issueStatus {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #293746;
+  color: #aed1ec;
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issuePick {
+  display: flex;
+  justify-content: flex-end;
+  color: #aaa7b8;
+}
+.issueRow.picked .issuePick {
+  color: #d6c8ff;
+}
+.issueLoading,
+.issueEmpty {
+  padding: 30px;
+  color: #8f8e9e;
+  text-align: center;
+}
+.issuePagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+}
+.issuePagination > small {
+  margin: 0;
+  color: #8e8d9e;
+  font-size: 12px;
+}
+.pageControls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.pageControls button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #202127;
+  color: #aaa8b8;
+  font-size: 12px;
+}
+.pageControls button:hover:not(:disabled) {
+  background: #292a33;
+  color: white;
+}
+.pageControls button.active {
+  border-color: #594c7d;
+  background: #343047;
+  color: #eadfff;
+}
+.pageControls span {
+  width: 24px;
+  color: #777685;
+  text-align: center;
+}
+.pageSize {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: #9291a0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pageSize select {
+  width: auto;
+  margin: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+@media (max-width: 820px) {
+  .projectPanelHead {
+    flex-direction: column;
+  }
+  .issueToolbar {
+    grid-template-columns: 1fr;
+  }
+  .issueTableHead {
+    display: none;
+  }
+  .issueRow {
+    grid-template-columns: minmax(0, 1fr) 34px;
+  }
+  .issueRow > span:nth-child(2),
+  .issueRow > small {
+    display: none;
+  }
+  .pageControls {
+    margin-left: 0;
+  }
+  .issueRunControls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .issueRunControls .primary {
+    width: 100%;
+  }
+}

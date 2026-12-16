@@ -15,6 +15,7 @@ pub struct Job {
     pub bug: Value,
     pub check: Value,
     pub data: Value,
+    manual: Option<String>,
     cursor: Option<String>,
     trace: Vec<String>,
     prompt: String,
@@ -76,6 +77,18 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         return Ok(());
     }
     s.data.check(w, &s.root)?;
+    if op == "issue" {
+        ensure!(w.graph.has("issue"), "该工作流没有看板扫描节点");
+        let issue_id = field(v, "issue")?;
+        let stored = s
+            .store
+            .get_issue(&w.flow.source, &w.flow.project, issue_id)?
+            .context("项目中没有找到该事项，请先同步项目")?;
+        ensure!(
+            w.flow.source != "jira" || stored.issue_type == w.flow.issue_type,
+            "该工作流不匹配此 Jira 事项类型"
+        );
+    }
     let im = s.im.clone();
     ensure!(!w.graph.has("send") || im.is_some(), "请重新连接 TMM");
     let mut work = w.clone();
@@ -98,6 +111,14 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         j.cursor = w.graph.next(j.cursor.as_deref().unwrap(), port);
         j.trace.push("审批通过".into());
         j
+    } else if op == "issue" {
+        Job {
+            id: uid(),
+            at: now(),
+            cursor: Some(w.graph.start()?),
+            manual: Some(field(v, "issue")?.to_owned()),
+            ..Default::default()
+        }
     } else {
         Job {
             id: uid(),
@@ -143,6 +164,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         "tick" => "定时",
         "approve" => "审批",
         "run" => "手动",
+        "issue" => "手动事项",
         _ => "执行",
     };
     tokio::spawn(async move {
@@ -175,11 +197,12 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 done
             }
             Err(e) => {
-                if job.sent
-                    || w.graph.has("send") && !job.event.is_empty()
-                    || kind == "启动"
-                    || w.graph.has("repair")
-                    || w.graph.has("transition")
+                if kind != "手动事项"
+                    && (job.sent
+                        || w.graph.has("send") && !job.event.is_empty()
+                        || kind == "启动"
+                        || w.graph.has("repair")
+                        || w.graph.has("transition"))
                 {
                     w.pause();
                 }
@@ -226,49 +249,62 @@ async fn execute(
             "timer" => "触发",
             "issue" => {
                 let b = &cfg.apps[&f.source];
-                let batch = w.graph.has("send")
-                    && !["transition", "repair", "approval", "prompt"]
-                        .iter()
-                        .any(|k| w.graph.has(k));
-                let limit = if batch { 10 } else { 1 };
-                let scan = db.select_events(f, w.event_cursor, limit)?;
-                let scan = if scan.selected.is_empty() {
-                    let rows = boards::list(f, b).await?;
-                    db.sync_project(&f.source, &f.project, &rows, now())?;
-                    db.select_events(f, scan.next_cursor, limit)?
+                if let Some(issue_id) = j.manual.clone() {
+                    let bug = providers::issue(&f.source, b, &f.project, &issue_id).await?;
+                    j.issue = issue_id;
+                    f.id = j.issue.clone();
+                    j.event = "手动运行".into();
+                    j.bug = bug.clone();
+                    j.bugs = vec![bug];
+                    j.bugs[0]["event"] = json!("手动运行");
+                    msg = "读取手动选择的事项".into();
+                    j.trace.push(format!("{} · {}", j.event, msg));
                 } else {
-                    scan
-                };
-                let next_cursor = scan.next_cursor;
-                let mut selected = vec![];
-                for matched in scan.selected {
-                    let bug =
-                        providers::issue(&f.source, b, &f.project, &matched.event.issue_id).await?;
-                    if bug["status"] != matched.event.to_status
-                        || !f.matches(field(&bug, "title")?, &matched.event.to_status)
-                    {
-                        continue;
+                    let batch = w.graph.has("send")
+                        && !["transition", "repair", "approval", "prompt"]
+                            .iter()
+                            .any(|k| w.graph.has(k));
+                    let limit = if batch { 10 } else { 1 };
+                    let scan = db.select_events(f, w.event_cursor, limit)?;
+                    let scan = if scan.selected.is_empty() {
+                        let rows = boards::list(f, b).await?;
+                        db.sync_project(&f.source, &f.project, &rows, now())?;
+                        db.select_events(f, scan.next_cursor, limit)?
+                    } else {
+                        scan
+                    };
+                    let next_cursor = scan.next_cursor;
+                    let mut selected = vec![];
+                    for matched in scan.selected {
+                        let bug =
+                            providers::issue(&f.source, b, &f.project, &matched.event.issue_id)
+                                .await?;
+                        if bug["status"] != matched.event.to_status
+                            || !f.matches(field(&bug, "title")?, &matched.event.to_status)
+                        {
+                            continue;
+                        }
+                        selected.push((matched, bug));
                     }
-                    selected.push((matched, bug));
-                }
-                let Some((event, bug)) = selected.first() else {
+                    let Some((event, bug)) = selected.first() else {
+                        w.event_cursor = next_cursor;
+                        return Ok(("skip", "数据库暂无新的匹配事项".into()));
+                    };
                     w.event_cursor = next_cursor;
-                    return Ok(("skip", "数据库暂无新的匹配事项".into()));
-                };
-                w.event_cursor = next_cursor;
-                j.issue = event.event.issue_id.clone();
-                f.id = j.issue.clone();
-                j.event = event.reason.into();
-                j.bug = bug.clone();
-                j.bugs = selected
-                    .into_iter()
-                    .map(|(e, mut bug)| {
-                        bug["event"] = json!(e.reason);
-                        bug
-                    })
-                    .collect();
-                msg = format!("读取 {} 条缺陷", j.bugs.len());
-                j.trace.push(format!("{} · {}", j.event, msg));
+                    j.issue = event.event.issue_id.clone();
+                    f.id = j.issue.clone();
+                    j.event = event.reason.into();
+                    j.bug = bug.clone();
+                    j.bugs = selected
+                        .into_iter()
+                        .map(|(e, mut bug)| {
+                            bug["event"] = json!(e.reason);
+                            bug
+                        })
+                        .collect();
+                    msg = format!("读取 {} 条缺陷", j.bugs.len());
+                    j.trace.push(format!("{} · {}", j.event, msg));
+                }
                 "读取缺陷"
             }
             "send" => {

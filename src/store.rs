@@ -30,6 +30,19 @@ pub struct SyncResult {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct IssueRecord {
+    pub id: String,
+    pub issue_type: String,
+    pub title: String,
+    pub status: String,
+    pub created_at: i64,
+    pub modified_at: i64,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+    pub repaired_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct EventRecord {
     pub id: i64,
     pub issue_id: String,
@@ -239,6 +252,64 @@ impl Store {
             params![source, project],
             |row| row.get(0),
         )?)
+    }
+
+    pub fn get_issue(&self, source: &str, project: &str, id: &str) -> Result<Option<IssueRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT issue_id,issue_type,title,status,created_at,modified_at,first_seen_at,last_seen_at,COALESCE((SELECT MAX(repaired_at) FROM workflow_repairs r WHERE r.source=issues.source AND r.project=issues.project AND r.issue_id=issues.issue_id),0) FROM issues WHERE source=?1 AND project=?2 AND issue_id=?3",
+            params![source, project, id],
+            issue_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_issues(
+        &self,
+        source: &str,
+        project: &str,
+        status: &str,
+        query: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Value> {
+        let conn = self.lock()?;
+        let limit = limit.clamp(1, 500);
+        let offset = offset.max(0);
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM issues WHERE source=?1 AND project=?2 AND (?3='' OR status=?3) AND (?4='' OR instr(lower(issue_id),lower(?4))>0 OR instr(lower(title),lower(?4))>0)",
+            params![source, project, status, query.trim()],
+            |row| row.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT issue_id,issue_type,title,status,created_at,modified_at,first_seen_at,last_seen_at,COALESCE((SELECT MAX(repaired_at) FROM workflow_repairs r WHERE r.source=issues.source AND r.project=issues.project AND r.issue_id=issues.issue_id),0) FROM issues WHERE source=?1 AND project=?2 AND (?3='' OR status=?3) AND (?4='' OR instr(lower(issue_id),lower(?4))>0 OR instr(lower(title),lower(?4))>0) ORDER BY modified_at DESC, issue_id ASC LIMIT ?5 OFFSET ?6",
+        )?;
+        let items = stmt
+            .query_map(
+                params![source, project, status, query.trim(), limit, offset],
+                issue_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut status_counts = Vec::new();
+        let mut status_stmt = conn.prepare(
+            "SELECT status,COUNT(*) FROM issues WHERE source=?1 AND project=?2 GROUP BY status ORDER BY COUNT(*) DESC,status ASC",
+        )?;
+        let status_rows = status_stmt.query_map(params![source, project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in status_rows {
+            let (status, count) = row?;
+            status_counts.push(json!({"status":status,"count":count}));
+        }
+        Ok(json!({
+            "items": items,
+            "total": total,
+            "statuses": status_counts,
+            "limit": limit,
+            "offset": offset,
+        }))
     }
 
     pub fn select_events(&self, flow: &Flow, cursor: i64, limit: usize) -> Result<EventScan> {
@@ -464,6 +535,20 @@ fn init(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRecord> {
+    Ok(IssueRecord {
+        id: row.get(0)?,
+        issue_type: row.get(1)?,
+        title: row.get(2)?,
+        status: row.get(3)?,
+        created_at: row.get(4)?,
+        modified_at: row.get(5)?,
+        first_seen_at: row.get(6)?,
+        last_seen_at: row.get(7)?,
+        repaired_at: row.get(8)?,
+    })
+}
+
 fn insert_event(
     tx: &rusqlite::Transaction<'_>,
     source: &str,
@@ -648,5 +733,39 @@ mod tests {
         assert_eq!(stats["reopenedBugs"], 1);
         assert_eq!(stats["repairedBugs"], 1);
         assert_eq!(stats["repairsByWorkflow"][0]["workflowUid"], "workflow-1");
+    }
+
+    #[test]
+    fn lists_issues_with_filters_and_repair_marker() {
+        let store = Store::memory().unwrap();
+        store
+            .sync_project(
+                "tapd",
+                "1",
+                &[
+                    row("1", "new", 80, 90),
+                    boards::Row {
+                        title: "列表刷新失败".into(),
+                        status: "closed".into(),
+                        ..row("2", "closed", 70, 75)
+                    },
+                ],
+                100,
+            )
+            .unwrap();
+        store
+            .record_repair("workflow-1", "task-1", "tapd", "1", "1", 120)
+            .unwrap();
+        let all = store.list_issues("tapd", "1", "", "", 50, 0).unwrap();
+        assert_eq!(all["total"], 2);
+        assert_eq!(all["items"].as_array().unwrap().len(), 2);
+        let filtered = store
+            .list_issues("tapd", "1", "closed", "刷新", 50, 0)
+            .unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["items"][0]["id"], "2");
+        let issue = store.get_issue("tapd", "1", "1").unwrap().unwrap();
+        assert_eq!(issue.repaired_at, 120);
+        assert_eq!(all["statuses"].as_array().unwrap().len(), 2);
     }
 }

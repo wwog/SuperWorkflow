@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useApp } from "../app/context";
 import { Mark, Button, submit } from "../shared/ui";
@@ -6,6 +6,7 @@ import { Directory } from "./Directory";
 import { DirectoryCandidates, BoardPreview } from "./Boards";
 import { names } from "../applications/catalog";
 import { date } from "../shared/date";
+import { ProjectIssues } from "./ProjectIssues";
 export function Projects({ view, selected }) {
   const { w, s, open, send, toast } = useApp();
   const [path, pathSet] = useState(selected?.path || "");
@@ -15,12 +16,23 @@ export function Projects({ view, selected }) {
     ...w?.flow,
     ...(selected || { project: "" }),
   });
-  const act = async (v, to) => {
-    if (await send(v)) open(to);
+  const [activeTab, setActiveTabState] = useState(
+    () => sessionStorage.getItem("sw-project-tab") || "overview",
+  );
+  const setActiveTab = (value) => {
+    setActiveTabState(value);
+    sessionStorage.setItem("sw-project-tab", value);
   };
+  useEffect(() => {
+    if (
+      activeTab !== "overview" &&
+      !s.projects.some((p) => p.key === activeTab)
+    )
+      setActiveTab("overview");
+  }, [s.projects, activeTab]);
   const edit = (k, v) => set({ ...draft, [k]: v });
-  if (view === "projects")
-    return (
+  if (view === "projects") {
+    const overview = (
       <>
         <p>看板项目绑定可读取的服务端目录后，才能在工作流中选择。</p>
         {s.projects.map((x) => {
@@ -28,12 +40,7 @@ export function Projects({ view, selected }) {
           return (
             <div className="row" key={x.key}>
               <Mark id={source} />
-              <button
-                className="grow"
-                onClick={() =>
-                  open("project", { source, project, path: x.path })
-                }
-              >
+              <button className="grow" onClick={() => setActiveTab(x.key)}>
                 {s.label(x.key)}
                 <small>{x.valid ? x.path : "目录失效 · " + x.path}</small>
                 <small>
@@ -45,6 +52,7 @@ export function Projects({ view, selected }) {
                         ? `已入库 ${x.issueCount} 条`
                         : "项目数据尚未同步"}
                 </small>
+                <span className="projectOpen">查看事项</span>
               </button>
               <Button
                 icon={Trash2}
@@ -59,25 +67,72 @@ export function Projects({ view, selected }) {
         })}
         <button className="primary" onClick={() => open("project")}>
           <Plus />
-          绑定项目
+          新建项目绑定
         </button>
         <DirectoryCandidates />
       </>
     );
+    if (!s.projects.length) return overview;
+    const active = s.projects.find((item) => item.key === activeTab);
+    return (
+      <>
+        <div className="projectTabs" role="tablist" aria-label="项目视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "overview"}
+            onClick={() => setActiveTab("overview")}
+          >
+            项目总览
+          </button>
+          {s.projects.map((item) => (
+            <button
+              type="button"
+              role="tab"
+              key={item.key}
+              aria-selected={activeTab === item.key}
+              onClick={() => setActiveTab(item.key)}
+            >
+              {s.label(item.key)}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="projectTabAdd"
+            onClick={() => open("project")}
+          >
+            <Plus size={14} />
+            新建
+          </button>
+        </div>
+        {active ? (
+          <ProjectIssues
+            key={active.key}
+            info={active}
+            source={active.key.split("/")[0]}
+            project={active.key.split("/")[1]}
+          />
+        ) : (
+          overview
+        )}
+      </>
+    );
+  }
   if (view === "project")
     return submit(
-      () =>
-        !path
-          ? toast("请选择服务端目录")
-          : act(
-              {
-                op: "project",
-                source: draft.source,
-                project: draft.project,
-                path,
-              },
-              "projects",
-            ),
+      async () => {
+        if (!path) return toast("请选择服务端目录");
+        const result = await send({
+          op: "project",
+          source: draft.source,
+          project: draft.project,
+          path,
+        });
+        if (result) {
+          setActiveTab(draft.source + "/" + draft.project);
+          open("projects");
+        }
+      },
       <>
         <label>
           事项来源

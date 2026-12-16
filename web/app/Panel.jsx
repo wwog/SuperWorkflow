@@ -31,7 +31,13 @@ export function Panel({ view, selected }) {
       <Archives />
     );
   if (view === "projects" || view === "project")
-    return <Projects view={view} selected={selected} />;
+    return (
+      <Projects
+        key={view + (selected?.source || selected?.key || "")}
+        view={view}
+        selected={selected}
+      />
+    );
   if (view === "edit")
     return <NodeEditor key={selected?.id} selected={selected} />;
   return <WorkflowEditor view={view} selected={selected} />;

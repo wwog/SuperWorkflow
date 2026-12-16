@@ -770,7 +770,26 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             };
             let rows = boards::list(&flow, &binding).await?;
             let result = store.sync_project(&source, &project, &rows, now())?;
-            return Ok(json!({"result":result,"sync":store.sync_state(&source,&project)?}));
+            let s = state.lock().await;
+            let mut response = s.data.public(&s.root, s.im.is_some(), &s.store);
+            response["syncResult"] = json!(result);
+            return Ok(response);
+        }
+        "issues" => {
+            let source = field(&v, "source")?;
+            let project = field(&v, "project")?;
+            ensure!(
+                s.data.projects.contains_key(&key(source, project)?),
+                "请先绑定项目"
+            );
+            return s.store.list_issues(
+                source,
+                project,
+                v["status"].as_str().unwrap_or(""),
+                v["q"].as_str().unwrap_or(""),
+                v["limit"].as_i64().unwrap_or(20),
+                v["offset"].as_i64().unwrap_or(0),
+            );
         }
         "selfcheck" => {
             let data = s.data.clone();
@@ -1060,7 +1079,9 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             return Ok(json!({"tests": s.tests.iter().map(test_json).collect::<Vec<_>>()}));
         }
         "qr" | "poll" => return qr::handle(&mut s, &v, state.clone()).await,
-        "run" | "enable" | "approve" | "reject" => runner::start(&mut s, state.clone(), &v)?,
+        "run" | "issue" | "enable" | "approve" | "reject" => {
+            runner::start(&mut s, state.clone(), &v)?
+        }
         _ => action(&mut s, v).await?,
     }
     #[allow(unused_mut)]
