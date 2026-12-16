@@ -1,0 +1,427 @@
+import { useState, useEffect, useRef } from "react";
+import {
+  Workflow,
+  PanelLeft,
+  LayoutGrid,
+  FolderGit2,
+  History,
+  Activity,
+  Play,
+  ChevronRight,
+  Pencil,
+  Settings,
+  X,
+  MessageSquare,
+  SquareTerminal,
+  ArrowLeft,
+  LoaderCircle,
+} from "lucide-react";
+import { ReactFlowProvider } from "@xyflow/react";
+import { titles, routes, parents, readPage } from "./navigation";
+import { Context } from "./context";
+import { Logo, Mark, Button } from "../shared/ui";
+import { date } from "../shared/date";
+import { request } from "../shared/request";
+import { has, status, stateColor } from "../workflow/model";
+import { WorkflowList } from "../workflow/WorkflowList";
+import { Canvas } from "../workflow/Canvas";
+import { scheduled } from "../workflow/schedule";
+import { useMeta } from "../projects/Boards";
+import { names, tools } from "../applications/catalog";
+import { Applications } from "../applications/Applications";
+import { Panel } from "./Panel";
+export function App() {
+  const [s, set] = useState(),
+    [id, select] = useState(localStorage.workflow),
+    [page, show] = useState(readPage),
+    [collapsed, collapse] = useState(false),
+    [note, say] = useState(""),
+    [busy, wait] = useState(false),
+    lock = useRef(0),
+    sequence = useRef(0),
+    timeout = useRef(),
+    faultTimer = useRef(),
+    [faults, setFaults] = useState([]);
+  const w = s?.works.find((x) => x.uid === id) || s?.works[0];
+  const catalog = {
+    tapd: useMeta(s?.apps.tapd ? "tapd" : null, ""),
+    jira: useMeta(s?.apps.jira ? "jira" : null, ""),
+  };
+  const label = (key) => {
+    const [source, id] = key.split("/");
+    return (
+      names[source] +
+      " · " +
+      (catalog[source]?.projects?.find((p) => p.key === id)?.name ||
+        "待获取项目名称")
+    );
+  };
+  const view = page.view;
+  function open(view, selected) {
+    if (view === "works") view = null;
+    if (routes.includes(view) || !view) {
+      const hash =
+        view === "task" ? "#task/" + selected : "#" + (view || "works");
+      if (location.hash !== hash)
+        history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
+    }
+    show({ view, selected });
+  }
+  function back(fallback) {
+    if (history.state?.sw) history.back();
+    else open(fallback);
+  }
+  function choose(id, to) {
+    localStorage.workflow = id;
+    select(id);
+    open(to);
+  }
+  function toast(msg) {
+    say(msg);
+    clearTimeout(timeout.current);
+    timeout.current = setTimeout(() => say(""), 3800);
+  }
+  function highlightErrors() {
+    const ids = Object.keys(w.errors || {});
+    setFaults(ids);
+    clearTimeout(faultTimer.current);
+    faultTimer.current = setTimeout(() => setFaults([]), 5000);
+  }
+  async function send(v, onError) {
+    const quiet = v.op === "state";
+    if (quiet && lock.current) return;
+    lock.current++;
+    const turn = ++sequence.current;
+    if (!quiet) wait(true);
+    try {
+      const data = await request({ uid: w?.uid, ...v });
+      if (!quiet || turn === sequence.current) set(data);
+      return data;
+    } catch (e) {
+      (onError || toast)(e.message);
+      return false;
+    } finally {
+      lock.current--;
+      if (!quiet) wait(false);
+    }
+  }
+  useEffect(() => {
+    send({ op: "state" });
+    const t = setInterval(() => send({ op: "state" }), 2500);
+    const nav = () => show(readPage());
+    window.addEventListener("popstate", nav);
+    const esc = (e) => {
+      if (
+        e.key === "Escape" &&
+        !document.querySelector("dialog[open]") &&
+        location.hash !== "#ssh"
+      ) {
+        const hash = location.hash.slice(1);
+        if (parents[hash]) back(parents[hash]);
+        else open(Object.hasOwn(names, hash) ? "apps" : null);
+      }
+    };
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("popstate", nav);
+      clearInterval(t);
+      window.removeEventListener("keydown", esc);
+    };
+  }, []);
+  useEffect(() => {
+    if (view === "runs" && w)
+      localStorage.setItem(
+        "read-" + w.uid,
+        String(Math.max(...w.runs.map((r) => r.at), 0)),
+      );
+  }, [view, w?.uid, w?.runs[0]?.at]);
+  const previous = useRef(null);
+  useEffect(() => {
+    if (!s) return;
+    const seen = new Set();
+    for (const x of s.works) {
+      for (const r of x.runs.filter(
+        (v) => v.event && ["hit", "pending"].includes(v.state),
+      )) {
+        const id = [x.uid, r.at, r.id, r.state].join("/");
+        seen.add(id);
+        if (previous.current && !previous.current.has(id))
+          toast(x.flow.name + " · " + r.event + " · " + r.id);
+      }
+    }
+    previous.current = seen;
+  }, [s]);
+  if (!s) return <div className="empty">{note || "正在连接工作流服务…"}</div>;
+  const save = (patch) =>
+    send({
+      op: "save",
+      revision: w.revision,
+      flow: w.flow,
+      graph: w.graph,
+      ...patch,
+    });
+  async function create(t) {
+    const res = await send({ op: "save", uid: null, ...t });
+    if (res) choose(res.works.at(-1).uid);
+  }
+  async function run(op) {
+    if (op !== "pause" && w.problem) {
+      toast("无法运行：" + w.problem);
+      highlightErrors();
+      return;
+    }
+    if (
+      op !== "pause" &&
+      has(w, "send") &&
+      !w.problem &&
+      !confirm("匹配缺陷时将向所选真实 TMM 会话发送卡片，确认执行？")
+    )
+      return;
+    if (
+      op !== "pause" &&
+      has(w, "transition") &&
+      !confirm("该流程将按节点配置修改真实看板状态，确认运行？")
+    )
+      return;
+    if (op !== "pause" && has(w, "repair")) {
+      const p = s.projects.find(
+        (x) => x.key === w.flow.source + "/" + w.flow.project,
+      );
+      if (
+        !confirm(
+          "此工作流可调用 " +
+            names.codex +
+            " · " +
+            s.apps.codex?.model +
+            " 直接修改 " +
+            p.path +
+            " 中的代码。" +
+            (op === "enable" ? "定时运行会在后续命中时继续处理。" : "") +
+            "确认执行？",
+        )
+      )
+        return;
+    }
+    const res = await send({ op });
+    if (res && op === "enable" && w.flow.schedule)
+      toast(
+        "已启用调度，下次执行 " +
+          date(res.works.find((x) => x.uid === w.uid).next),
+      );
+    else if (res && op !== "pause") open("runs");
+  }
+  const full = routes.includes(view);
+  const binding = Object.hasOwn(names, view);
+  const base = binding ? "apps" : view;
+  const section =
+    view === "task"
+      ? "runs"
+      : names[view]
+        ? "apps"
+        : view === "project"
+          ? "projects"
+          : full
+            ? view
+            : "works";
+  return (
+    <Context.Provider
+      value={{
+        w,
+        s: { ...s, catalog, label },
+        open,
+        send,
+        save,
+        toast,
+        faults,
+        choose,
+        create,
+      }}
+    >
+      <div
+        className={
+          "shell " + (collapsed ? "collapsed " : "") + (full ? "full" : "")
+        }
+      >
+        <header inert={binding}>
+          <div className="brand">
+            <Logo />
+            SuperWorkflow
+          </div>
+          <u />
+          {full ? (
+            <>
+              <strong>{titles[base]}</strong>
+              <div className="spacer" />
+              {parents[view] && (
+                <button
+                  className="pageBack"
+                  onClick={() => back(parents[view])}
+                >
+                  <ArrowLeft size={16} />
+                  返回
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <Button
+                title="切换工作流列表"
+                icon={PanelLeft}
+                onClick={() => collapse(!collapsed)}
+              />
+              <button className="title" onClick={() => open("name")}>
+                {w.flow.name}
+                <Pencil size={14} />
+              </button>
+
+              <div className="spacer" />
+              <button
+                className="toggle"
+                disabled={
+                  !scheduled(w.flow) || (!w.enabled && (w.running || w.pending))
+                }
+                title={w.enabled ? "暂停调度" : "启用调度"}
+                onClick={() => run(w.enabled ? "pause" : "enable")}
+              >
+                <span className={w.enabled ? "on" : ""} />
+                {w.enabled ? "已启用" : "未启用"}
+              </button>
+              <button
+                className="primary"
+                onClick={() =>
+                  w.pending || w.running ? open("runs") : run("run")
+                }
+              >
+                <Play size={15} fill="currentColor" />
+                {w.pending ? "去审批" : w.running ? "执行中" : "立即运行"}
+              </button>
+            </>
+          )}
+        </header>
+        <aside inert={binding}>
+          {[
+            [Workflow, "工作流", "works"],
+            [LayoutGrid, "应用", "apps"],
+            [FolderGit2, "项目", "projects"],
+            [MessageSquare, "测试", "test"],
+            [History, "记录", "runs"],
+            [SquareTerminal, "SSH", "ssh"],
+            [Settings, "设置", "settings"],
+          ].map(([I, n, to]) => (
+            <button
+              key={n}
+              className={section === to ? "active" : ""}
+              onClick={() => open(to)}
+            >
+              <I size={21} />
+              {n}
+            </button>
+          ))}
+          <div className="spacer" />
+          <button
+            className={section === "check" ? "active" : ""}
+            onClick={() => open("check")}
+          >
+            <Activity size={21} />
+            自检
+          </button>
+        </aside>
+        {full ? (
+          <div className="fullPage" inert={binding}>
+            <div className={"content " + base}>
+              {view !== "runs" && <h1>{titles[base]}</h1>}
+              {base === "apps" && (
+                <p>
+                  管理服务端连接 · 已连接{" "}
+                  {
+                    Object.keys(s.apps).filter(
+                      (k) => !tools.includes(k) || s.apps[k].model,
+                    ).length
+                  }{" "}
+                  / {Object.keys(names).length}
+                </p>
+              )}
+              {view === "runs" && (
+                <select
+                  aria-label="选择工作流"
+                  value={w.uid}
+                  onChange={(e) => choose(e.target.value, "runs")}
+                >
+                  {s.works.map((x) => (
+                    <option value={x.uid} key={x.uid}>
+                      {x.flow.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {binding ? (
+                <Applications />
+              ) : (
+                <Panel key={view + w.uid} {...page} />
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {!collapsed && <WorkflowList />}
+            <ReactFlowProvider key={w.uid + collapsed}>
+              <Canvas />
+            </ReactFlowProvider>
+            <button
+              className="chip right"
+              onClick={() =>
+                open(w.pending || w.running || !w.problem ? "runs" : "check")
+              }
+            >
+              <Activity className={stateColor(w)} />
+              {status(w)}
+              <ChevronRight />
+            </button>
+          </>
+        )}
+        {view && (!full || binding) && (
+          <div
+            className={"shade " + (binding ? "bindingShade" : "")}
+            onClick={() => open(binding ? "apps" : null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={titles[view]}
+              className={
+                "panel " +
+                (binding
+                  ? "bindingModal"
+                  : view === "works"
+                    ? "collection"
+                    : "")
+              }
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="panelHead">
+                {binding && <Mark id={view} />}
+                {titles[view]}
+                <Button
+                  icon={X}
+                  title="关闭"
+                  onClick={() => open(binding ? "apps" : null)}
+                />
+              </div>
+              <Panel key={view + w.uid} {...page} />
+            </div>
+          </div>
+        )}
+        {busy && (
+          <div className="busy">
+            <LoaderCircle />
+          </div>
+        )}
+        {note && (
+          <div className="toast" role="status">
+            {note}
+          </div>
+        )}
+      </div>
+    </Context.Provider>
+  );
+}

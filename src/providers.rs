@@ -142,7 +142,7 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
                 .map_err(|e| auth_failure("Jira", e))?;
             Ok(me["displayName"].as_str().context("Jira 账户无效")?.into())
         }
-        "codex" | "opencode" => {
+        "codex" => {
             let out = timeout(
                 Duration::from_secs(8),
                 tokio::process::Command::new(kind)
@@ -167,7 +167,7 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
 }
 
 pub fn installed(kind: &str) -> bool {
-    if !matches!(kind, "codex" | "opencode") {
+    if !matches!(kind, "codex") {
         return false;
     }
     env::var_os("PATH")
@@ -186,7 +186,6 @@ pub fn installed(kind: &str) -> bool {
 fn package(kind: &str) -> Result<&'static str> {
     Ok(match kind {
         "codex" => "@openai/codex",
-        "opencode" => "opencode-ai",
         _ => bail!("不支持的编程工具"),
     })
 }
@@ -245,7 +244,6 @@ pub async fn install(kind: &str) -> Result<String> {
         Duration::from_secs(300),
         Command::new("npm")
             .args(["install", "--global", "--no-audit", "--no-fund"])
-            .args((kind == "opencode").then_some("--allow-scripts=opencode-ai"))
             .arg(package)
             .env("npm_config_update_notifier", "false")
             .stdin(Stdio::null())

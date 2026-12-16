@@ -4,3 +4,5 @@
 /.superworkflow
 .env*
 .DS_Store
+
+/storybook-static

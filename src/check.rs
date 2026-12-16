@@ -1,7 +1,5 @@
 use super::*;
 
-const AGENTS: [(&str, &str); 2] = [("codex", "Codex CLI"), ("opencode", "OpenCode")];
-
 fn item(id: &str, name: &str, ok: bool, message: &str, to: &str) -> Value {
     json!({"id":id,"name":name,"ok":ok,"message":message,"to":to})
 }
@@ -41,7 +39,13 @@ async fn issue_items(data: &Data) -> Vec<Value> {
     let jira = async {
         let binding = data.apps.get("jira")?;
         Some(match providers::probe("jira", binding, "").await {
-            Ok(account) => item("jira", "Jira", true, &format!("账号 {account} 可访问"), "jira"),
+            Ok(account) => item(
+                "jira",
+                "Jira",
+                true,
+                &format!("账号 {account} 可访问"),
+                "jira",
+            ),
             Err(error) => item("jira", "Jira", false, &error.to_string(), "jira"),
         })
     };
@@ -127,33 +131,27 @@ async fn im_items(data: &Data, online: bool) -> Vec<Value> {
 }
 
 async fn agent_items(data: &Data) -> Vec<Value> {
-    let mut items = Vec::new();
-    for (kind, name) in AGENTS {
-        let Some(binding) = data.apps.get(kind) else {
-            continue;
-        };
-        let value = match providers::probe(kind, binding, "").await {
-            Ok(info) if !binding.model.trim().is_empty() => item(
-                kind,
-                name,
-                true,
-                &format!("{info} · 模型 {}", binding.model),
-                kind,
-            ),
-            Ok(_) => item(kind, name, false, "未验证模型，请重新验证并保存", kind),
-            Err(error) => item(kind, name, false, &error.to_string(), kind),
-        };
-        items.push(value);
-    }
-    if items.is_empty() {
-        items.push(missing(
+    let (kind, name) = ("codex", "Codex CLI");
+    let Some(binding) = data.apps.get(kind) else {
+        return vec![missing(
             "missing",
             "未绑定编程工具",
-            "请绑定 Codex CLI 或 OpenCode（任选其一）并验证模型",
-            "apps",
-        ));
-    }
-    items
+            "请绑定 Codex CLI 并验证模型",
+            "codex",
+        )];
+    };
+    let value = match providers::probe(kind, binding, "").await {
+        Ok(info) if !binding.model.trim().is_empty() => item(
+            kind,
+            name,
+            true,
+            &format!("{info} · 模型 {}", binding.model),
+            kind,
+        ),
+        Ok(_) => item(kind, name, false, "未验证模型，请重新验证并保存", kind),
+        Err(error) => item(kind, name, false, &error.to_string(), kind),
+    };
+    vec![value]
 }
 
 /// Check whether the bound application suite is complete enough to run and
@@ -180,12 +178,7 @@ pub async fn suite(data: &Data, root: &Path, online: bool) -> Value {
             project,
         ),
         group("im", "消息通知", "TMM IM 用于发送卡片通知", im),
-        group(
-            "cli",
-            "编程工具",
-            "Codex CLI、OpenCode 至少绑定并验证一个",
-            agent,
-        ),
+        group("cli", "编程工具", "绑定 Codex CLI 并验证模型", agent),
     ];
     let mut errors = Vec::new();
     for group in &groups {
@@ -237,7 +230,10 @@ pub fn bug(report: &Value) -> Value {
         format!("应用自检发现 {} 项异常", errors.len())
     };
     let description = if ok {
-        report["summary"].as_str().unwrap_or("应用套件就绪").to_owned()
+        report["summary"]
+            .as_str()
+            .unwrap_or("应用套件就绪")
+            .to_owned()
     } else {
         errors.join("\n")
     };

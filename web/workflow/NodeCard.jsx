@@ -1,0 +1,254 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Clock3,
+  CircleCheck,
+  CircleAlert,
+  Ellipsis,
+} from "lucide-react";
+import { Handle, Position } from "@xyflow/react";
+import { modes } from "../app/navigation";
+import { useApp } from "../app/context";
+import { Mark } from "../shared/ui";
+import { date } from "../shared/date";
+import { specs, status } from "./model";
+import { scheduled, timer } from "./schedule";
+import { names } from "../applications/catalog";
+import { readCard } from "../cards/model";
+export function Card({ data, selected }) {
+  const { w, s, open, faults = [] } = useApp(),
+    f = w.flow,
+    n = data.node,
+    k = n.kind;
+  const [title, I, color, desc] = specs[k];
+  const errors = w.errors?.[n.id] || [];
+  const project = s.projects.find(
+    (x) => x.key === f.source + "/" + f.project && x.valid,
+  );
+  const edit = () => open("edit", n);
+  const compact = ["record", "skip"].includes(k) && !n.text;
+  const label =
+    k === "timer"
+      ? scheduled(f)
+        ? "定时触发"
+        : "手动触发"
+      : k === "issue"
+        ? names[f.source] + " 缺陷扫描"
+        : title;
+  const caption = {
+    timer: "触发器",
+    issue: "事项来源",
+    condition: "条件",
+    check: "自检",
+    approval: "审批",
+    repair: "处理",
+    send: "TMM · 22",
+    record: "输出",
+    prompt: "输出",
+    note: "步骤",
+  }[k];
+  const conn = (app) => (
+    <button
+      className={"connection nodrag " + (s.apps[app] ? "ok" : "")}
+      onClick={() => open(app)}
+    >
+      {s.apps[app] ? <CircleCheck /> : <CircleAlert />}
+      {s.apps[app] ? "已连接 " : "连接 "}
+      {names[app]}
+      {s.apps[app]?.model && (
+        <span className="modelName">{s.apps[app].model}</span>
+      )}
+      <ChevronRight />
+    </button>
+  );
+  return (
+    <section
+      className={
+        "node " +
+        (errors.length ? "invalid " : "") +
+        (faults.includes(n.id) ? "faulted " : "") +
+        (selected ? "chosen " : "") +
+        (compact ? "short " : "") +
+        k +
+        "Node"
+      }
+    >
+      {caption && (
+        <div className="caption">
+          <I />
+          {caption}
+        </div>
+      )}
+      <div className="heading">
+        {k === "issue" ? (
+          <Mark id={f.source} />
+        ) : (
+          <i className={color}>
+            <I />
+          </i>
+        )}
+        <strong>{label}</strong>
+        <button title={"设置" + label} className="icon nodrag" onClick={edit}>
+          <Ellipsis size={18} />
+        </button>
+      </div>
+      {k === "timer" ? (
+        <>
+          <button className="inset nodrag" onClick={edit}>
+            <Clock3 size={16} />
+            <span className="modelName" title={timer(f)}>
+              {timer(f)}
+            </span>
+            <ChevronDown size={15} />
+          </button>
+          <div className="foot">
+            <span className={"dot " + (w.enabled ? "green" : "")} />
+            {w.enabled
+              ? "下次 " +
+                (f.schedule
+                  ? date(w.next)
+                      .replace(/^\d+\//, "")
+                      .slice(0, -3)
+                  : date(w.next).split(" ").pop())
+              : status(w)}
+          </div>
+        </>
+      ) : k === "issue" ? (
+        <>
+          <div className="details">
+            <button
+              className="nodrag"
+              onClick={() =>
+                project || !f.project
+                  ? edit()
+                  : open("project", { source: f.source, project: f.project })
+              }
+            >
+              <span>看板项目</span>
+              {project ? (
+                s.label(project.key)
+              ) : (
+                <em>
+                  {f.project ? "绑定项目" : "选择项目"} <Plus size={13} />
+                </em>
+              )}
+            </button>
+            <button className="nodrag" onClick={edit}>
+              <span>筛选</span>
+              {f.title || "全部标题"} ·{" "}
+              {f.statuses?.length ? f.statuses.length + " 个状态" : "全部状态"}
+            </button>
+          </div>
+          <button className="nodrag eventMode" onClick={edit}>
+            {modes[f.mode]}
+            <ChevronDown size={14} />
+          </button>
+        </>
+      ) : k === "check" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text || "应用套件是否就绪？"}
+          </button>
+          <div className="branches">
+            <b>通过</b>
+            <b>异常</b>
+          </div>
+        </>
+      ) : k === "condition" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text || f.filter
+              ? "状态为 " + (n.text || f.filter)
+              : "符合处理条件？"}
+          </button>
+          <div className="branches">
+            <b>是</b>
+            <b>否</b>
+          </div>
+        </>
+      ) : (
+        !compact && (
+          <>
+            <button className="summary nodrag" onClick={edit}>
+              {k === "send"
+                ? readCard(n.text).name || "选择 TMM 会话"
+                : n.text || desc}
+            </button>
+            {k === "send" && conn("im")}
+            {k === "repair" && conn("codex")}
+            {k === "approval" && w.pending && (
+              <button
+                className="connection nodrag"
+                onClick={() => open("runs")}
+              >
+                去审批 <ChevronRight />
+              </button>
+            )}
+          </>
+        )
+      )}
+      {errors.length > 0 && (
+        <div className="errors nodrag" role="alert">
+          {errors.map(({ to, message }) => (
+            <button
+              key={message}
+              disabled={!to}
+              onClick={() =>
+                to === "edit"
+                  ? edit()
+                  : open(
+                      to,
+                      to === "project"
+                        ? { source: f.source, project: f.project }
+                        : undefined,
+                    )
+              }
+            >
+              <CircleAlert size={15} />
+              {message}
+              {to && <ChevronRight size={14} />}
+            </button>
+          ))}
+        </div>
+      )}
+      {k !== "timer" && (
+        <Handle
+          type="target"
+          position={
+            data.fold && k === "condition" ? Position.Top : Position.Left
+          }
+        />
+      )}
+      {k === "condition" || k === "check" ? (
+        <>
+          <Handle
+            type="source"
+            position={Position.Right}
+            id="yes"
+            style={{ top: 70, borderColor: "#57c8aa" }}
+          />
+          <Handle
+            type="source"
+            position={Position.Right}
+            id="no"
+            style={{
+              top: 126,
+              borderColor: k === "check" ? "#e06c75" : "#9898a3",
+            }}
+          />
+        </>
+      ) : (
+        k !== "skip" && (
+          <Handle
+            type="source"
+            position={
+              data.fold && k === "issue" ? Position.Bottom : Position.Right
+            }
+            id={k === "approval" ? "yes" : "out"}
+          />
+        )
+      )}
+    </section>
+  );
+}

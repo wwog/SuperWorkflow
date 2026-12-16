@@ -164,10 +164,7 @@ impl Graph {
                 );
             }
             if run && n.kind == "send" {
-                ensure!(
-                    context,
-                    "发送节点的每条输入路径都需要先读取缺陷或执行自检"
-                );
+                ensure!(context, "发送节点的每条输入路径都需要先读取缺陷或执行自检");
             }
             if run && matches!(n.kind.as_str(), "condition" | "approval") {
                 ensure!(
@@ -282,15 +279,8 @@ impl Data {
                     }
                 }
                 "repair" | "prompt" => {
-                    let kind = if n.kind == "repair" {
-                        &f.repair_cli
-                    } else {
-                        &f.cli
-                    };
-                    if agent_kind(kind).is_err() {
-                        add("请选择编程工具", "edit");
-                    } else if self.apps.get(kind).is_none_or(|b| b.model.is_empty()) {
-                        add("请绑定工具并验证模型", kind);
+                    if self.apps.get("codex").is_none_or(|b| b.model.is_empty()) {
+                        add("请绑定 Codex CLI 并验证模型", "codex");
                     }
                 }
                 "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),

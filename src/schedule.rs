@@ -17,7 +17,7 @@ impl Calendar {
             Self::Weekly { time, days } => {
                 ensure!(
                     !days.is_empty() && days.len() <= 7 && days.iter().all(|d| (1..=7).contains(d)),
-                    "请至少选择一个星期日期"
+                    "请选择有效的每周执行日"
                 );
                 time
             }
@@ -57,6 +57,26 @@ impl Calendar {
             }
         }
         bail!("无法计算下次执行时间")
+    }
+}
+
+impl Work {
+    /// Returns true when enabling should only arm the timer, without starting a job.
+    pub fn arm_calendar(&mut self, op: &str, at: u64) -> Result<bool> {
+        let Some(calendar) = &self.flow.schedule else {
+            return Ok(false);
+        };
+        if op == "enable" {
+            self.next = calendar.next(at)?;
+            self.enabled = true;
+            self.waiting_for_slot = true;
+            return Ok(true);
+        }
+        if op == "tick" && self.next <= at {
+            self.next = calendar.next(at)?;
+            self.waiting_for_slot = false;
+        }
+        Ok(false)
     }
 }
 
@@ -106,6 +126,28 @@ mod tests {
                 .unwrap(),
             ts(2, 29, 9)
         );
+    }
+    #[test]
+    fn calendar_enable_waits_even_with_backlog() {
+        let mut w = Work::default();
+        w.flow.minutes = 0;
+        w.flow.schedule = Some(Calendar::Daily {
+            time: "09:00".into(),
+        });
+        w.watch.queue.push_back(watch::Event {
+            id: "1".into(),
+            status: "new".into(),
+            reason: "test".into(),
+        });
+        assert!(w.arm_calendar("enable", ts(1, 1, 8)).unwrap());
+        let mut w: Work = serde_json::from_value(json!(w)).unwrap();
+        assert!(!w.due(ts(1, 1, 8)));
+        assert!(w.due(ts(1, 1, 9)));
+        assert!(!w.arm_calendar("tick", ts(1, 1, 9)).unwrap());
+        assert!(w.due(ts(1, 1, 10)));
+        w.watch.queue.clear();
+        assert_eq!(w.next, ts(1, 2, 9));
+        assert!(!w.due(ts(1, 1, 10)));
     }
     #[test]
     fn invalid_calendar() {

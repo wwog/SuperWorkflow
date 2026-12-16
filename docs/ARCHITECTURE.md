@@ -37,6 +37,7 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 | `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、编程工具修复 |
 | `src/cards.rs` | 消息模型校验、安全富文本编译、类型 22 发送、回复监听与权限校验 |
 | `src/qr.rs` | TMM 二维码登录、授权码交换、扫码绑定 |
+| `src/schedule.rs` | 按服务器本地时间计算日历触发点，供 `schedule_preview` 和调度循环共用。每周用 1 到 7 表示周一至周日，每月用 0 表示月末 |
 | `src/main.rs` | API 路由、状态持久化、调度循环、项目/目录绑定与公开状态 |
 | `web/main.jsx` | 工作流列表、画布、节点配置、项目页、会话/模板编辑器与记录页 |
 
@@ -67,7 +68,7 @@ Work    revision、enabled、next、running、pending、last、runs
 - 条件与审批存在需要的继续出口。
 - 事项来源已连接、已选绑定项目、Jira 已选事项类型、状态规则完整。
 - 涉及项目读写的节点具备有效目录。
-- 修复和提示词节点需要已绑定且配置模型的工具。修复工具由 `flow.repair_cli` 指定，旧配置默认 Codex CLI。
+- 修复和提示词节点需要已绑定且配置模型的工具。统一使用 Codex CLI。
 - 发送节点已连接 TMM、会话属于当前账号、模板可编译，交互 UID 格式有效。
 
 ## 事项归一模型
@@ -182,11 +183,11 @@ Work    revision、enabled、next、running、pending、last、runs
 ## 服务端测试页、安装与 SSH
 
 - `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
-- `install` 只接受 `codex`、`opencode`，映射到 npm 包 `@openai/codex`、`opencode-ai`，安装成功后再执行 `--version` 检测。
+- `install` 只接受 `codex`，映射到 npm 包 `@openai/codex`，安装成功后再执行 `--version` 检测。
 - `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。HttpOnly 会话固定 24 小时到期，改密后清除全部会话。
 - `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
 
-- `src/cli.rs` 负责读取本机模型、隔离验证和修复调用。绑定时重新校验可选列表，模型成功响应后服务端才保存 `apps[工具].model`。失败不会覆盖旧模型。OpenCode 使用独立的 `OPENCODE_DB`，解析 JSON 事件时同时检查错误事件和退出状态。
+- `src/cli.rs` 负责读取本机模型、隔离验证和修复调用。绑定时重新校验可选列表，模型成功响应后服务端才保存 `apps.codex.model`。失败不会覆盖旧模型。
 
 ## 项目目录与凭据
 

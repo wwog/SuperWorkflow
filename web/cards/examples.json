@@ -1,0 +1,207 @@
+{
+  "daily": {
+    "title": "缺陷日报 · 2026-12-16",
+    "nodes": [
+      {
+        "children": ["今日动态 · 1 条"],
+        "class": "sw-badge sw-info",
+        "tag": "span"
+      },
+      " ",
+      {
+        "children": ["周三　11:10:24"],
+        "tag": "small"
+      },
+      "\n",
+      {
+        "children": [],
+        "tag": "hr"
+      },
+      {
+        "children": ["示例项目　/　DEMO-1"],
+        "tag": "small"
+      },
+      {
+        "children": ["会话列表没有刷新"],
+        "tag": "h3"
+      },
+      {
+        "children": [
+          {
+            "children": ["高"],
+            "class": "sw-badge sw-warning",
+            "tag": "span"
+          },
+          "　new　·　小林"
+        ],
+        "tag": "p"
+      },
+      {
+        "children": ["https://www.tapd.cn/"],
+        "tag": "small"
+      }
+    ],
+    "center": false,
+    "theme": "brand",
+    "actions": []
+  },
+  "review": {
+    "title": "缺陷审核 · 1 条待确认",
+    "nodes": [
+      {
+        "children": ["2026-12-16 11:10:24　·　请确认是否继续处理"],
+        "tag": "small"
+      },
+      "\n",
+      {
+        "children": [],
+        "tag": "hr"
+      },
+      {
+        "children": ["一般"],
+        "class": "sw-badge sw-warning",
+        "tag": "span"
+      },
+      "　",
+      {
+        "children": ["DEMO-1"],
+        "tag": "code"
+      },
+      {
+        "children": ["会话列表没有刷新"],
+        "tag": "h3"
+      },
+      {
+        "children": ["切换标签后出现"],
+        "tag": "blockquote"
+      },
+      {
+        "children": ["负责人　小林　·　new"],
+        "tag": "p"
+      }
+    ],
+    "center": false,
+    "theme": "light",
+    "actions": [
+      {
+        "behavior": "continue",
+        "id": "confirm",
+        "label": "通过并继续",
+        "style": "success"
+      },
+      {
+        "behavior": "stop",
+        "id": "reject",
+        "label": "拒绝并结束",
+        "style": "danger"
+      }
+    ]
+  },
+  "success": {
+    "title": "系统自检",
+    "nodes": [
+      {
+        "children": [
+          {
+            "children": ["✅"],
+            "class": "sw-icon",
+            "tag": "span"
+          }
+        ],
+        "tag": "p"
+      },
+      "\n",
+      {
+        "children": ["应用自检通过"],
+        "tag": "h2"
+      },
+      "\n",
+      {
+        "children": ["看板、项目目录、TMM 和 Codex CLI 均已就绪"],
+        "tag": "p"
+      },
+      {
+        "children": [],
+        "tag": "hr"
+      },
+      {
+        "children": ["SuperWorkflow　·　2026-12-16 11:10:24"],
+        "tag": "small"
+      }
+    ],
+    "center": true,
+    "theme": "light",
+    "actions": []
+  },
+  "failure": {
+    "title": "系统自检",
+    "nodes": [
+      {
+        "children": [
+          {
+            "children": ["⚠️"],
+            "class": "sw-icon",
+            "tag": "span"
+          }
+        ],
+        "tag": "p"
+      },
+      "\n",
+      {
+        "children": ["应用自检发现 2 项异常"],
+        "tag": "h2"
+      },
+      "\n",
+      {
+        "children": ["TMM 登录已过期，请重新连接\nCodex CLI 尚未验证模型"],
+        "tag": "p"
+      },
+      {
+        "children": [],
+        "tag": "hr"
+      },
+      {
+        "children": ["SuperWorkflow　·　2026-12-16 11:10:24"],
+        "tag": "small"
+      }
+    ],
+    "center": true,
+    "theme": "light",
+    "actions": []
+  },
+  "alert": {
+    "title": "缺陷提醒 · 1 条",
+    "nodes": [
+      {
+        "children": ["2026-12-16 11:10:24　·　示例项目"],
+        "tag": "small"
+      },
+      "\n",
+      {
+        "children": [],
+        "tag": "hr"
+      },
+      {
+        "children": ["新增"],
+        "class": "sw-badge sw-danger",
+        "tag": "span"
+      },
+      "　",
+      {
+        "children": ["DEMO-1"],
+        "tag": "strong"
+      },
+      {
+        "children": ["会话列表没有刷新"],
+        "tag": "h3"
+      },
+      {
+        "children": ["小林　·　高　·　new"],
+        "tag": "p"
+      }
+    ],
+    "center": false,
+    "theme": "dark",
+    "actions": []
+  }
+}

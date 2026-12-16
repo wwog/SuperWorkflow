@@ -45,8 +45,7 @@ struct Flow {
     id: String,
     minutes: u64,
     filter: String,
-    cli: String,
-    repair_cli: String,
+    schedule: Option<schedule::Calendar>,
 }
 impl Default for Flow {
     fn default() -> Self {
@@ -62,8 +61,7 @@ impl Default for Flow {
             id: String::new(),
             minutes: 5,
             filter: String::new(),
-            cli: String::new(),
-            repair_cli: "codex".into(),
+            schedule: None,
         }
     }
 }
@@ -73,6 +71,7 @@ mod cards;
 mod check;
 mod cli;
 mod graph;
+mod schedule;
 mod watch;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
 mod qr;
@@ -90,6 +89,7 @@ struct Work {
     graph: Graph,
     enabled: bool,
     next: u64,
+    waiting_for_slot: bool,
     last: Value,
     runs: Vec<Value>,
     running: bool,
@@ -217,15 +217,13 @@ impl Data {
                 value
             })
             .collect();
-        let installed: BTreeMap<_, _> = ["codex", "opencode"]
-            .into_iter()
-            .map(|kind| (kind, providers::installed(kind)))
-            .collect();
+        let installed = json!({"codex":providers::installed("codex")});
         json!({"started":*START,"apps":apps,"projects":projects,"root":root,"works":works,"online":online,"installed":installed})
     }
     fn load(raw: Value) -> Result<Self> {
         let mut d: Data = serde_json::from_value(raw.clone())?;
         d.apps.remove("claude");
+        d.apps.remove("opencode");
         if d.device.is_empty() {
             d.device = uid();
         }
@@ -234,17 +232,25 @@ impl Data {
             w.uid = uid();
             w.graph = Graph::legacy(&raw["layout"]);
             w.graph.nodes[2].text = std::mem::take(&mut w.flow.filter);
-            if !w.flow.cli.is_empty() {
+            if raw["flow"]["cli"].as_str().is_some_and(|k| !k.is_empty()) {
                 w.graph.nodes[3].kind = "prompt".into();
             }
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
-            if w.flow.cli == "claude" {
-                w.flow.cli.clear();
-                if w.graph.has("prompt") {
-                    w.pause();
-                }
+            let old = if raw["works"][i].is_null() {
+                &raw["flow"]
+            } else {
+                &raw["works"][i]["flow"]
+            };
+            if [("repair_cli", "repair"), ("cli", "prompt")]
+                .iter()
+                .any(|(key, node)| {
+                    w.graph.has(node) && matches!(old[*key].as_str(), Some("claude" | "opencode"))
+                })
+            {
+                w.pause();
+                w.revision += 1;
             }
             for log in &mut w.runs {
                 if log.is_object() && log["taskId"].is_null() {
@@ -303,6 +309,7 @@ impl Data {
 impl Work {
     fn pause(&mut self) {
         self.enabled = false;
+        self.waiting_for_slot = false;
         self.next = 0
     }
     fn log(&mut self, mut v: Value) {
@@ -317,7 +324,8 @@ impl Work {
             && !self.running
             && self.pending.is_none()
             && (self.next <= at
-                || (!self.watch.queue.is_empty()
+                || (!self.waiting_for_slot
+                    && !self.watch.queue.is_empty()
                     && self.runs.first().is_none_or(|r| r["state"] != "error")))
     }
     fn invalidate(&mut self) -> Result<()> {
@@ -379,8 +387,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             for w in &mut d.works {
                 if (w.flow.source == k && w.graph.has("issue"))
                     || (k == "im" && w.graph.has("send"))
-                    || (k == w.flow.repair_cli && w.graph.has("repair"))
-                    || w.flow.cli == k
+                    || (k == "codex" && (w.graph.has("repair") || w.graph.has("prompt")))
                 {
                     w.invalidate()?;
                 }
@@ -416,14 +423,12 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
 
         "save" => {
             let f: Flow = serde_json::from_value(v["flow"].clone())?;
-            agent_kind(&f.repair_cli)?;
-            if !f.cli.is_empty() {
-                agent_kind(&f.cli)?;
+            if let Some(calendar) = &f.schedule {
+                ensure!(f.minutes == 0, "日历定时不能同时设置间隔");
+                calendar.next(now())?;
             }
             ensure!(
-                !f.name.trim().is_empty()
-                    && f.name.len() <= 180
-                    && [0, 1, 5, 15, 30, 60].contains(&f.minutes),
+                !f.name.trim().is_empty() && f.name.len() <= 180 && f.minutes <= 1440,
                 "工作流名称或周期无效"
             );
             ensure!(
@@ -470,11 +475,9 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 || f.mode != w.flow.mode
                 || f.actionable != w.flow.actionable
                 || f.filter != w.flow.filter
-                || f.repair_cli != w.flow.repair_cli
-                || f.cli != w.flow.cli
                 || shape(&g) != shape(&w.graph)
                 || g.edges != w.graph.edges;
-            if changed || f.minutes != w.flow.minutes {
+            if changed || f.minutes != w.flow.minutes || f.schedule != w.flow.schedule {
                 ensure!(
                     !w.running && w.pending.is_none(),
                     "运行或待审批时无法更改执行逻辑"
@@ -528,7 +531,7 @@ fn folders(root: &Path, v: &Value) -> Result<Value> {
     Ok(json!({"path":dir,"dirs":dirs,"parent":if dir!=root{dir.parent()}else{None}}))
 }
 fn agent_kind(kind: &str) -> Result<()> {
-    ensure!(matches!(kind, "codex" | "opencode"), "不支持的编程工具");
+    ensure!(kind == "codex", "不支持的编程工具");
     Ok(())
 }
 fn test_bug() -> Value {
@@ -603,7 +606,17 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             }
             return Ok(result);
         }
-        "preview" => return cards::preview(field(&v, "text")?),
+        "schedule_preview" => {
+            let calendar: schedule::Calendar = serde_json::from_value(v["schedule"].clone())?;
+            let next = calendar.next(now())?;
+            let local = chrono::DateTime::from_timestamp(next as i64, 0)
+                .context("时间无效")?
+                .with_timezone(&chrono::Local);
+            return Ok(
+                json!({"next":next,"local":local.format("%Y-%m-%d %H:%M UTC%:z").to_string()}),
+            );
+        }
+        "preview" => return cards::preview(field(&v, "text")?, v["scenario"].as_str()),
         "meta" => {
             let k = field(&v, "source")?;
             ensure!(matches!(k, "tapd" | "jira"), "未知来源");
@@ -619,9 +632,9 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let kind = field(&v, "app")?;
             agent_kind(kind)?;
             drop(s);
-            return Ok(json!({"models":cli::models(kind).await?}));
+            return Ok(json!({"models":cli::models().await?}));
         }
-        "bind" | "probe" if matches!(v["app"].as_str(), Some("opencode" | "codex")) => {
+        "bind" | "probe" if v["app"] == "codex" => {
             let kind = field(&v, "app")?;
             let old = s.data.apps.get(kind).map(|b| b.model.clone());
             let model = if v["op"] == "bind" {
@@ -631,7 +644,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             };
             drop(s);
             let info = providers::probe(kind, &Binding::default(), "").await?;
-            cli::verify(kind, &model).await?;
+            cli::verify(&model).await?;
             s = state.lock().await;
             ensure!(
                 s.data.apps.get(kind).map(|b| b.model.clone()) == old,
@@ -640,7 +653,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let mut next = s.data.clone();
             if old.as_ref() != Some(&model) {
                 for w in &mut next.works {
-                    if w.flow.repair_cli == kind && w.graph.has("repair") {
+                    if w.graph.has("repair") || w.graph.has("prompt") {
                         ensure!(
                             !w.running && w.pending.is_none(),
                             "请先结束运行或处理待审批任务"

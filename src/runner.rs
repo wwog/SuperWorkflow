@@ -58,6 +58,13 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     let im = s.im.clone();
     ensure!(!w.graph.has("send") || im.is_some(), "请重新连接 TMM");
     let mut work = w.clone();
+    if work.arm_calendar(op, now())? {
+        let mut data = s.data.clone();
+        data.works[i] = work;
+        data.persist()?;
+        s.data = data;
+        return Ok(());
+    }
     let mut job = if let Some(mut j) = work.pending.take() {
         let port = if j.card.take().is_some() {
             let label = v["label"].as_str().unwrap_or("确认");
@@ -91,7 +98,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         ensure!(w.flow.minutes > 0, "手动工作流无需启用");
         work.enabled = true;
     }
-    if matches!(op, "enable" | "tick") {
+    if work.flow.schedule.is_none() && matches!(op, "enable" | "tick") {
         work.next = now() + work.flow.minutes * 60;
     }
     if job.task_id.is_empty() {
@@ -172,10 +179,10 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         if let Some(obj) = job.bug.as_object_mut() {
             obj.remove("description");
         }
-        let tool = if w.graph.has("repair") {
-            &w.flow.repair_cli
+        let tool = if w.graph.has("repair") || w.graph.has("prompt") {
+            "codex"
         } else {
-            &w.flow.cli
+            ""
         };
         w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":tool,"model":cfg.apps.get(tool).map(|b|&b.model)}));
         if let Err(e) = s.data.persist() {
@@ -310,7 +317,11 @@ async fn execute(
                 } else if errors.is_empty() {
                     "应用自检发现异常".to_owned()
                 } else {
-                    format!("应用自检发现 {} 项异常：{}", errors.len(), errors.join("；"))
+                    format!(
+                        "应用自检发现 {} 项异常：{}",
+                        errors.len(),
+                        errors.join("；")
+                    )
                 };
                 if !n.text.trim().is_empty() {
                     j.trace.push(format!("自检备注：{}", n.text.trim()));
@@ -381,10 +392,10 @@ async fn execute(
                         "审批期间缺陷已变化，请重新运行"
                     );
                 }
-                let tool = &f.repair_cli;
+                let tool = "codex";
                 let model = &cfg.apps.get(tool).context("未绑定编程工具")?.model;
                 j.trace.push(format!("{tool} · {model}"));
-                j.output = cli::repair(tool, model, &path, &prompt(f, &j.bug, &n.text)).await?;
+                j.output = cli::repair(model, &path, &prompt(f, &j.bug, &n.text)).await?;
                 w.repaired = j.bug.clone();
                 msg = format!("{tool} 执行结束，请检查改动与测试结果");
                 "执行修复"

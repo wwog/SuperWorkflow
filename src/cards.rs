@@ -8,6 +8,7 @@ pub struct Model {
     title: String,
     html: String,
     theme: String,
+    center: bool,
     interactive: bool,
     allowed: Vec<String>,
     actions: Vec<Action>,
@@ -56,12 +57,21 @@ fn sample() -> Vec<Value> {
         json!({"id":"DEMO-1","source":"tapd","project":"示例项目","title":"会话列表没有刷新","status":"new","owner":"小林","reporter":"小周","priority":"高","severity":"一般","created":"10:30","modified":"10:32","assets":["截图.png"],"url":"https://www.tapd.cn/","description":"切换标签后出现","event":"新增"}),
     ]
 }
-pub fn preview(text: &str) -> Result<Value> {
+pub fn preview(text: &str, scenario: Option<&str>) -> Result<Value> {
     let mut m: Model = serde_json::from_str(text)?;
     let (theme, actions) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
-    let mut value = render(&m, &sample())?;
+    let examples = match scenario {
+        Some("success") => vec![check::bug(
+            &json!({"ok":true,"summary":"看板、项目目录、TMM 和 Codex CLI 均已就绪"}),
+        )],
+        Some("failure") => vec![check::bug(
+            &json!({"ok":false,"errors":["TMM 登录已过期，请重新连接","Codex CLI 尚未验证模型"]}),
+        )],
+        _ => sample(),
+    };
+    let mut value = render(&m, &examples)?;
     value["schema"] = json!("sw.html/1");
     Ok(value)
 }
@@ -135,12 +145,52 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>)> {
 }
 
 // Compile a tiny HTML subset to a tree. Values are inserted only as text leaves.
-fn interpolate(mut text: &str, bugs: &[Value], current: Option<&Value>) -> Result<String> {
+fn interpolate(
+    mut text: &str,
+    bugs: &[Value],
+    current: Option<&Value>,
+    at: &chrono::DateTime<chrono::Local>,
+) -> Result<String> {
     let mut out = String::new();
     while let Some((prefix, rest)) = text.split_once('{') {
         out.push_str(prefix);
         let (expr, tail) = rest.split_once('}').context("变量缺少右括号")?;
         text = tail;
+        match expr {
+            "date" | "time" | "datetime" | "weekday" => {
+                let pattern = match expr {
+                    "date" => "%Y-%m-%d",
+                    "time" => "%H:%M:%S",
+                    "datetime" => "%Y-%m-%d %H:%M:%S",
+                    _ => "%u",
+                };
+                if expr == "weekday" {
+                    use chrono::Datelike;
+                    out.push_str(
+                        ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                            [at.weekday().num_days_from_monday() as usize],
+                    );
+                } else {
+                    out.push_str(&at.format(pattern).to_string());
+                }
+                continue;
+            }
+            "check.icon" => {
+                out.push_str(
+                    match bugs
+                        .first()
+                        .filter(|b| b["id"] == "selfcheck")
+                        .and_then(|b| b["status"].as_str())
+                    {
+                        Some("ok") => "✅",
+                        Some("error") => "⚠️",
+                        _ => "ⓘ",
+                    },
+                );
+                continue;
+            }
+            _ => {}
+        }
         if expr == "count" {
             out.push_str(&bugs.len().to_string());
             continue;
@@ -196,6 +246,8 @@ fn interpolate(mut text: &str, bugs: &[Value], current: Option<&Value>) -> Resul
     Ok(out)
 }
 const USER_CLASSES: &[&str] = &[
+    "sw-center",
+    "sw-icon",
     "sw-title",
     "sw-body",
     "sw-actions",
@@ -242,7 +294,12 @@ fn parse_user_class(attributes: &str) -> Result<Option<String>> {
     Ok(Some(classes.join(" ")))
 }
 
-fn tree(mut html: &str, bugs: &[Value], bug: Option<&Value>) -> Result<Vec<Value>> {
+fn tree(
+    mut html: &str,
+    bugs: &[Value],
+    bug: Option<&Value>,
+    at: &chrono::DateTime<chrono::Local>,
+) -> Result<Vec<Value>> {
     let mut stack = vec![("", None, vec![])];
     while !html.is_empty() {
         let (text, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
@@ -251,7 +308,7 @@ fn tree(mut html: &str, bugs: &[Value], bug: Option<&Value>) -> Result<Vec<Value
                 .last_mut()
                 .unwrap()
                 .2
-                .push(json!(interpolate(text, bugs, bug)?));
+                .push(json!(interpolate(text, bugs, bug, at)?));
         }
         if rest.is_empty() {
             break;
@@ -378,19 +435,20 @@ fn render_with(m: &Model, bugs: &[Value], expires: u64, amid: &str) -> Result<Va
         !m.title.trim().is_empty() && !m.html.trim().is_empty() && m.html.len() < 8000,
         "请填写标题及富文本内容"
     );
+    let at = chrono::Local::now();
     let mut nodes = vec![];
     if let Some((head, items)) = m.html.split_once("{{#each bugs}}") {
         let (item, tail) = items.split_once("{{/each}}").context("缺少 {{/each}}")?;
-        nodes.extend(tree(head, bugs, None)?);
+        nodes.extend(tree(head, bugs, None, &at)?);
         for bug in bugs {
-            nodes.extend(tree(item, bugs, Some(bug))?);
+            nodes.extend(tree(item, bugs, Some(bug), &at)?);
         }
-        nodes.extend(tree(tail, bugs, None)?);
+        nodes.extend(tree(tail, bugs, None, &at)?);
     } else {
-        nodes = tree(&m.html, bugs, None)?;
+        nodes = tree(&m.html, bugs, None, &at)?;
     }
     let (theme, normalized_actions) = normalize(m)?;
-    let title = interpolate(&m.title, bugs, None)?;
+    let title = interpolate(&m.title, bugs, None, &at)?;
     let body = nodes_html(&nodes);
     let meta = if m.interactive {
         format!(
@@ -418,12 +476,15 @@ fn render_with(m: &Model, bugs: &[Value], expires: u64, amid: &str) -> Result<Va
     } else {
         String::new()
     };
+    let align = if m.center { " sw-center" } else { "" };
     let html = format!(
-        r#"<article class="sw-card sw-theme-{theme}" data-sw-vendor="superworkflow" data-sw-card="1"{meta}><h2 class="sw-title">{}</h2><div class="sw-body">{body}</div>{actions}</article>"#,
+        r#"<article class="sw-card sw-theme-{theme}{align}" data-sw-vendor="superworkflow" data-sw-card="1"{meta}><h2 class="sw-title">{}</h2><div class="sw-body">{body}</div>{actions}</article>"#,
         escape_html(&title)
     );
     ensure!(html.len() <= 24000, "卡片过长，请减少内容");
-    Ok(json!({"title":title,"nodes":nodes,"html":html}))
+    Ok(
+        json!({"title":title,"nodes":nodes,"html":html,"theme":theme,"center":m.center,"actions":normalized_actions}),
+    )
 }
 
 fn render(m: &Model, bugs: &[Value]) -> Result<Value> {
@@ -862,6 +923,25 @@ pub async fn refresh_chat_names(_: &Shared, _: &Mailbox, _: &Binding) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presets_render_through_the_send_pipeline() {
+        let presets: Value =
+            serde_json::from_str(include_str!("../web/cards/presets.json")).unwrap();
+        for (id, card) in presets.as_object().unwrap() {
+            let result = preview(&card.to_string(), Some("success")).unwrap();
+            let html = result["html"].as_str().unwrap();
+            assert!(!html.contains('{'));
+            if id == "check" {
+                assert!(html.contains("sw-center") && html.contains("✅"));
+                let failure = preview(&card.to_string(), Some("failure")).unwrap();
+                assert!(failure["html"].as_str().unwrap().contains("⚠️"));
+                assert!(failure["html"].as_str().unwrap().contains("2 项异常"));
+            }
+            if id == "review" {
+                assert_eq!(result["actions"][0]["behavior"], "continue");
+            }
+        }
+    }
     #[test]
     fn template_outputs_only_typed_text_and_elements() {
         let mut m = Model {

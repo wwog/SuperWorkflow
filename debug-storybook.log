@@ -1,0 +1,16 @@
+[11:12:57.046] [INFO] storybook v11.0.6
+[11:12:57.128] [DEBUG] Getting package.json info for /Users/user/projects/SuperWorkflow/package.json...
+[11:12:57.172] [DEBUG] Could not determine @babel/preset-env version in use. In case of runtime errors with @babel/preset-env, you may need to set the babelRemoveBugfixes feature flag in your `main.ts` file.
+[11:12:58.484] [INFO] Starting...
+[11:12:58.545] [DEBUG] Starting preview..
+[11:12:58.580] [INFO] Vite Re-optimizing dependencies because lockfile has changed
+[11:12:58.587] [DEBUG] Change detection: snapshotting Vite resolve config (restart required if vite.config.ts changes)
+[11:12:58.587] [DEBUG] Change detection: ignored 18 regex alias(es); related modules tracked as opaque-leaf.
+[11:12:58.587] [DEBUG] ChangeDetectionResolverFactory: skipped regex aliases [/^react-dom\/server$/, /^react-dom(\/.*)?$/, /^react(\/.*)?$/, /^@storybook\/global$/, /^storybook\/test$/, /^storybook\/actions$/, /^storybook\/preview-api$/, /^storybook\/internal\/channels$/, /^storybook\/internal\/client-logger$/, /^storybook\/internal\/core-events$/, /^storybook\/internal\/preview-errors$/, /^storybook\/internal\/types$/, /^storybook\/internal\/preview-api$/, /^react-dom\/server$/, /^react-dom(\/.*)?$/, /^react(\/.*)?$/, /^\/?@vite\/env/, /^\/?@vite\/client/]
+[11:12:58.593] [ERROR] Error: listen EADDRINUSE: address already in use 127.0.0.1:6006
+    at Server.setupListenHandle [as _listen2] (node:net:2391:16)
+    at listenInCluster (node:net:2500:12)
+    at node:net:2729:7
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+[11:12:58.593] [WARN] Broken build, fix the error above.
+You may need to refresh the browser.

@@ -1,0 +1,48 @@
+{
+  "daily": {
+    "name": "缺陷日报",
+    "title": "缺陷日报 · {date}",
+    "theme": "brand",
+    "center": false,
+    "interactive": false,
+    "html": "<span class='sw-badge sw-info'>今日动态 · {count} 条</span> <small>{weekday}　{time}</small>\n{{#each bugs}}<hr><small>{bug.project}　/　{bug.id}</small><h3>{bug.title}</h3><p><span class='sw-badge sw-warning'>{bug.priority}</span>　{bug.status}　·　{bug.owner}</p><small>{bug.url}</small>{{/each}}"
+  },
+  "review": {
+    "name": "缺陷审核",
+    "title": "缺陷审核 · {count} 条待确认",
+    "theme": "light",
+    "center": false,
+    "interactive": true,
+    "html": "<small>{datetime}　·　请确认是否继续处理</small>\n{{#each bugs}}<hr><span class='sw-badge sw-warning'>{bug.severity}</span>　<code>{bug.id}</code><h3>{bug.title}</h3><blockquote>{bug.description}</blockquote><p>负责人　{bug.owner}　·　{bug.status}</p>{{/each}}",
+    "actions": [
+      {
+        "id": "confirm",
+        "label": "通过并继续",
+        "style": "success",
+        "behavior": "continue"
+      },
+      {
+        "id": "reject",
+        "label": "拒绝并结束",
+        "style": "danger",
+        "behavior": "stop"
+      }
+    ]
+  },
+  "check": {
+    "name": "系统自检",
+    "title": "系统自检",
+    "theme": "light",
+    "center": true,
+    "interactive": false,
+    "html": "<p><span class='sw-icon'>{check.icon}</span></p>\n<h2>{bugs[0].title}</h2>\n<p>{bugs[0].description}</p><hr><small>SuperWorkflow　·　{datetime}</small>"
+  },
+  "alert": {
+    "name": "缺陷提醒",
+    "title": "缺陷提醒 · {count} 条",
+    "theme": "dark",
+    "center": false,
+    "interactive": false,
+    "html": "<small>{datetime}　·　{bugs[0].project}</small>\n{{#each bugs}}<hr><span class='sw-badge sw-danger'>{bug.event}</span>　<strong>{bug.id}</strong><h3>{bug.title}</h3><p>{bug.owner}　·　{bug.priority}　·　{bug.status}</p>{{/each}}"
+  }
+}
