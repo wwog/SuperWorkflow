@@ -700,46 +700,48 @@ impl Wait {
     async fn received(&self, im: &Mailbox) -> Option<(Action, String)> {
         let mut result = im.load_chat_msgs(&self.chat, 200).await.ok()?;
         result.messages.sort_by_key(|x| x.sequence);
+        let original = im.get_message(self.amid.clone()).await.ok()?.message?;
+        if original.amid != self.amid
+            || original.a_chat_id != self.chat
+            || original.msg_type % 100 != 22
+            || original.sender != im.ctx.uid
+        {
+            return None;
+        }
+        let card = envelope(&original.content)?;
+        if card["kind"] != "workflow-card"
+            || card["taskId"] != self.task_id
+            || !card["raw"].is_string()
+        {
+            return None;
+        }
         for m in result.messages {
-            if m.msg_type % 100 != 22 || m.sequence <= 0 {
+            if m.msg_type % 100 != 22 || m.sequence <= original.sequence || m.amid == self.amid {
                 continue;
             }
-            let Some(original) = result.quoted_messages.get(&m.amid) else {
-                continue;
-            };
-            if original.amid != self.amid
-                || original.a_chat_id != self.chat
-                || original.msg_type % 100 != 22
-                || original.sender != im.ctx.uid
-                || original.sequence >= m.sequence
-            {
-                continue;
-            }
-            let Some(extra) = m
+            // 旧版响应可能带原生引用；新版 22 型响应直接以 json.cardId 关联，
+            // 不依赖 TMM 对自定义消息的原生引用支持。
+            let native_reference = m
                 .extra
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            else {
-                continue;
-            };
-            if extra["act"]
-                != im_sdk_rust::core::service::model::message::message::MESSAGE_ACT_REFERENCE
-            {
-                continue;
-            }
-            let Some(card) = envelope(&original.content) else {
-                continue;
-            };
-            if card["kind"] != "workflow-card"
-                || card["taskId"] != self.task_id
-                || !card["raw"].is_string()
+                .is_some_and(|extra| {
+                    extra["act"]
+                        == im_sdk_rust::core::service::model::message::message::MESSAGE_ACT_REFERENCE
+                });
+            if native_reference
+                && !result.quoted_messages.get(&m.amid).is_some_and(|quoted| {
+                    quoted.amid == self.amid
+                        && quoted.a_chat_id == self.chat
+                        && quoted.sequence < m.sequence
+                })
             {
                 continue;
             }
             let Some(body) = envelope(&m.content) else {
                 continue;
             };
-            if let Some(action) = self.accept(&m.a_chat_id, &original.amid, &m.sender, &body) {
+            if let Some(action) = self.accept(&m.a_chat_id, &self.amid, &m.sender, &body) {
                 return Some((action, m.sender));
             }
         }

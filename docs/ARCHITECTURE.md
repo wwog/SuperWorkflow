@@ -13,7 +13,7 @@ Axum / Tokio 服务
   ├─ Store      SQLite 全量快照、增量事件、修复记录与分析查询
   ├─ Runner     单工作流执行、审批恢复、批量群报、编程工具子进程
   ├─ Boards     TAPD/Jira 项目、状态、写入与归一模型
-  └─ Cards      模板编译、TMM 22 型发送、引用回复校验
+  └─ Cards      模板编译、TMM 22 型发送、卡片响应关联校验
          │
          ├─ TAPD Open API
          ├─ Jira Cloud REST API
@@ -158,7 +158,7 @@ repair    status、output
 
 ## TMM 类型 22 协议
 
-22 型的 protobuf 字段 `CustomizeContent.raw` 仅承载字节。两端将以下业务对象编码为 UTF-8 JSON，桌面端 SDK 解码到 `message.elem.data`。原卡片的 `raw` 字段存放安全 HTML，回复通过 SDK 的原生引用关联原消息。
+22 型的 protobuf 字段 `CustomizeContent.raw` 仅承载字节。两端将以下业务对象编码为 UTF-8 JSON，桌面端 SDK 解码到 `message.elem.data`。原卡片的 `raw` 字段存放安全 HTML，响应通过 `cardId` 和 `taskId` 关联原卡片；不使用会被 TMM 拒绝的自定义消息原生引用。
 
 ```json
 {"kind":"workflow-card","taskId":"任务 UUID","raw":"<article>…</article>"}
@@ -199,18 +199,18 @@ repair    status、output
 
 服务端不信任桌面按钮状态。回复到达后，服务端读取本地 SDK 会话记录并验证：
 
-1. 回复是 22 型 `workflow-response`，`sender` 非空。
-2. 它引用的原消息由当前服务端账号发送、类型为 22、属于同一会话、顺序早于回复。
-3. 引用目标是 `workflow-card`。任务 ID、原卡片 ID、按钮文字和动作 ID 均须匹配。行为由服务端卡片配置决定。
+1. 回复是 22 型 `workflow-response`，`sender` 非空，并且发送顺序晚于原卡片。
+2. 原卡片由当前服务端账号发送、类型为 22、属于同一会话，内容是 `workflow-card`。
+3. 响应的 `taskId`、`cardId`、按钮文字和动作 ID 均须匹配。旧版本带原生引用的响应仍会验证引用目标；新版响应直接使用 `cardId` 关联，因为 TMM 当前会拒绝带原生引用的自定义 22 型消息。
 4. 卡片尚未过期，回复人转换后的 SDK 内部 UID 命中可选白名单。
 
-首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端的按钮实际会发送公开引用回复，因此移动端或其他桌面客户端也能看到操作人和决定。
+首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端发送单行 `workflow-response` 卡片，展示引用样式并包含操作人与决定。
 
 22 型扩展只新增独立渲染组件 `WorkflowCard.tsx` 和 `Notification` 的一个精确类型 22 分支。原有 23 型 `CardMessage`、主进程 IPC 通道以及 `messageSenderGroup`/`notificationGroup` 判断保持原版；不匹配 SuperWorkflow 视图协议的旧 22 型消息继续显示原来的 `Notification` 回退。
 
 ## 服务端测试页、安装与 SSH
 
-- `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
+- `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询卡片响应。测试实例不写入工作流基线或运行记录。
 - `install` 只接受 `codex`，映射到 npm 包 `@openai/codex`，安装成功后再执行 `--version` 检测。
 - `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。登录成功后分配 256 位随机 Token，通过 HttpOnly Cookie 返回；数据库 `.superworkflow/auth.db` 只保存 Token 的 SHA-256 哈希、创建时间和过期时间。会话固定 24 小时到期，服务重启后继续有效，退出登录删除当前 Token，修改密码清除全部 Token。
 - `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
