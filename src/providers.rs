@@ -172,6 +172,39 @@ fn package(kind: &str) -> Result<&'static str> {
     })
 }
 
+pub async fn local_version(kind: &str) -> Result<(semver::Version, bool)> {
+    let info = probe(kind, &Binding::default(), "").await;
+    if let Ok(output) = &info
+        && let Some(version) = output
+            .split_whitespace()
+            .find_map(|word| semver::Version::parse(word.trim_start_matches('v')).ok())
+    {
+        return Ok((version, true));
+    }
+    // npm may install the package even when its native binary is missing.
+    let name = package(kind)?;
+    let out = timeout(
+        Duration::from_secs(5),
+        Command::new("npm")
+            .args(["root", "-g"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    ensure!(out.status.success(), "无法获取 npm 目录");
+    let path = std::path::PathBuf::from(String::from_utf8(out.stdout)?.trim())
+        .join(name)
+        .join("package.json");
+    let meta: Value =
+        serde_json::from_slice(&tokio::fs::read(path).await.context("无法获取本机版本")?)?;
+    ensure!(meta["name"] == name, "软件包名称不匹配");
+    Ok((
+        semver::Version::parse(meta["version"].as_str().context("缺少版本号")?)?,
+        info.is_ok(),
+    ))
+}
+
 pub async fn latest(kind: &str) -> Result<String> {
     let out = timeout(
         Duration::from_secs(15),

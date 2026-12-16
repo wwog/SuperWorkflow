@@ -89,6 +89,7 @@ struct Work {
     last: Value,
     runs: Vec<Value>,
     running: bool,
+    active_task: Option<String>,
     pending: Option<runner::Job>,
     repaired: Value,
     revision: u64,
@@ -193,7 +194,7 @@ impl Data {
             .works
             .iter()
             .map(|w| {
-                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"next":w.next,"runs":w.runs,"queued":w.watch.queue.len(),"checked":w.watch.checked,"seen":w.watch.seen.len()});
+                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"runs":w.runs,"queued":w.watch.queue.len(),"checked":w.watch.checked,"seen":w.watch.seen.len()});
                 value["errors"] = json!(self.problems(w, root));
                 value["problem"] = json!(self.check(w, root).err().map(|e| e.to_string()));
                 if !online && w.graph.has("send"){
@@ -207,7 +208,7 @@ impl Data {
                 value["pending"] = w
                     .pending
                     .as_ref()
-                    .map(|j| json!({"id":j.id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.bug,"at":j.at}))
+                    .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.bug,"at":j.at}))
                     .unwrap_or(Value::Null);
                 value
             })
@@ -234,6 +235,22 @@ impl Data {
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
+            for log in &mut w.runs {
+                if log.is_object() && log["taskId"].is_null() {
+                    log["taskId"] = json!(uid());
+                }
+            }
+            if let Some(job) = &mut w.pending
+                && job.task_id.is_empty()
+            {
+                job.task_id = w
+                    .runs
+                    .first()
+                    .filter(|r| r["state"] == "pending")
+                    .and_then(|r| r["taskId"].as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(uid);
+            }
             if raw["works"][i]["flow"]["all"] == false {
                 w.pause();
                 w.watch = Default::default();
@@ -241,7 +258,8 @@ impl Data {
             if w.running {
                 w.running = false;
                 w.pause();
-                w.log(json!({"at":now(),"state":"error","msg":"服务重启，任务中断，请检查工作区后重试"}));
+                let task_id = w.active_task.take();
+                w.log(json!({"taskId":task_id,"at":now(),"state":"error","msg":"服务重启，任务中断，请检查工作区后重试"}));
             }
         }
         Ok(d)
@@ -276,7 +294,10 @@ impl Work {
         self.enabled = false;
         self.next = 0
     }
-    fn log(&mut self, v: Value) {
+    fn log(&mut self, mut v: Value) {
+        if v["taskId"].is_null() {
+            v["taskId"] = json!(uid());
+        }
         self.runs.insert(0, v);
         self.runs.truncate(200);
     }
@@ -535,6 +556,10 @@ fn test_json(run: &TestRun) -> Value {
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     match field(&v, "op")? {
+        "ssh_status" => {
+            drop(s);
+            return Ok(ssh::status().await);
+        }
         "chat_members" => {
             let binding = s.data.apps.get("im").cloned().context("请先连接 TMM")?;
             drop(s);
@@ -574,12 +599,13 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let kind = field(&v, "app")?;
             agent_kind(kind)?;
             drop(s);
-            let version = if v["latest"] == true {
-                providers::latest(kind).await?
-            } else {
-                providers::probe(kind, &Binding::default(), "").await?
-            };
-            return Ok(json!({"version":version}));
+            let (version, runnable) = providers::local_version(kind).await?;
+            if v["latest"] == true {
+                let latest = semver::Version::parse(&providers::latest(kind).await?)?;
+                return Ok(json!({"version":latest.to_string(),"update": latest>version}));
+            }
+            let version = version.to_string();
+            return Ok(json!({"version":version,"runnable":runnable}));
         }
         "install" => {
             let kind = field(&v, "app")?.to_owned();
@@ -617,7 +643,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(r#"{{#each bugs}}<h2 class="sw-title">SuperWorkflow · 双向通信测试</h2><p><span class="sw-badge sw-success">22 型</span> <span class="sw-badge sw-info">纯 HTML</span></p><div class="sw-quote">这张视图由服务端预先生成，支持主题、徽标、表格和安全按钮。</div><div class="sw-grid"><span>项目：{bug.project}</span><span>编号：{bug.id}</span><span>状态：{bug.status}</span><span>来源：{bug.source}</span></div><p class="sw-muted">点击下方自定义按钮，服务端将读取这次引用回复并返回动作结果。</p>{{/each}}"#);
+                .unwrap_or(r#"{{#each bugs}}<h2 class="sw-title">SuperWorkflow · 双向通信测试</h2><p><span class="sw-badge sw-success">22 型</span> <span class="sw-badge sw-info">纯 HTML</span></p><div class="sw-quote">这张视图由服务端预先生成，支持主题、徽标、表格和安全按钮。</div><div class="sw-grid"><span>项目：{bug.project}</span><span>编号：{bug.id}</span><span>状态：{bug.status}</span><span>来源：{bug.source}</span></div><p class="sw-muted">点击按钮后，服务端将接收 22 型卡片响应。</p>{{/each}}"#);
             let theme = v["theme"].as_str().unwrap_or("light");
             let actions = match &v["actions"] {
                 Value::Null => Vec::new(),
@@ -645,11 +671,12 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 .unwrap_or_else(|| chat.clone());
             drop(s);
             let bugs = vec![test_bug()];
-            let wait = cards::send(&im, model, &bugs)
+            let id = uid();
+            let wait = cards::send(&im, model, &bugs, &id)
                 .await?
                 .context("测试卡片未进入交互等待状态")?;
             let run = TestRun {
-                id: uid(),
+                id,
                 chat,
                 name,
                 amid: wait.amid().to_owned(),
@@ -670,7 +697,12 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             return Ok(json!({"test": result}));
         }
         "test_state" => {
-            let snapshot = s.tests.clone();
+            let snapshot: Vec<_> = s
+                .tests
+                .iter()
+                .filter(|run| v["id"].as_str().is_none_or(|id| run.id == id))
+                .cloned()
+                .collect();
             let im = s.im.clone();
             drop(s);
             let mut updates: Vec<TestUpdate> = vec![];
@@ -855,7 +887,9 @@ async fn main() -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
-            cleanup.lock().await.prune();
+            if let Ok(mut access) = cleanup.try_lock() {
+                access.prune();
+            }
             let mut s = worker.lock().await;
 
             let due: Vec<_> = s
@@ -916,6 +950,24 @@ mod tests {
         assert!(!d.works[0].enabled && !d.works[0].running);
         assert_eq!(d.works[0].runs[0]["state"], "error");
         assert!(d.works[1].runs.is_empty());
+    }
+    #[test]
+    fn tasks_link_pending_and_interrupted_runs() {
+        let mut data = Data::load(
+            json!({"runs":[{"state":"pending"},{"state":"hit"}],"pending":{"id":"ticket"}}),
+        )
+        .unwrap();
+        let work = &mut data.works[0];
+        let task = work.pending.take().unwrap().task_id;
+        assert_eq!(work.runs[0]["taskId"], task);
+        assert_ne!(work.runs[1]["taskId"], task);
+        work.running = true;
+        work.active_task = Some(task.clone());
+        let reloaded = Data::load(json!(data)).unwrap();
+        let work = &reloaded.works[0];
+        assert_eq!(work.runs[0]["taskId"], task);
+        assert_eq!(work.runs[1]["taskId"], task);
+        assert!(work.active_task.is_none());
     }
     #[test]
     fn per_node_issues_clear_after_binding() {

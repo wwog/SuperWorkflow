@@ -5,6 +5,7 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
+    pub task_id: String,
     pub issue: String,
     event: String,
     pub card: Option<cards::Wait>,
@@ -45,7 +46,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         } else {
             "审批已拒绝".to_owned()
         };
-        rejected.log(json!({"at":now(),"state":"skip","msg":msg,"bug":j.bug,"trace":j.trace}));
+        rejected.log(json!({"taskId":j.task_id,"at":now(),"state":"skip","msg":msg,"bug":j.bug,"trace":j.trace}));
         rejected.last = j.bug;
         let old = std::mem::replace(&mut s.data.works[i], rejected);
         if let Err(e) = s.data.persist() {
@@ -94,6 +95,10 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     if matches!(op, "enable" | "tick") {
         work.next = now() + work.flow.minutes * 60;
     }
+    if job.task_id.is_empty() {
+        job.task_id = uid();
+    }
+    work.active_task = Some(job.task_id.clone());
     work.running = true;
     let mut data = s.data.clone();
     data.works[i] = work.clone();
@@ -128,6 +133,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             return;
         };
         w.running = false;
+        w.active_task = None;
         w.repaired = work.repaired;
         w.watch = work.watch;
         let (status, msg) = match result {
@@ -167,7 +173,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         if let Some(obj) = job.bug.as_object_mut() {
             obj.remove("description");
         }
-        w.log(json!({"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":w.flow.cli}));
+        w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":w.flow.cli}));
         if let Err(e) = s.data.persist() {
             eprintln!("保存运行记录失败 {e}");
         }
@@ -263,13 +269,13 @@ async fn execute(
                     svc.data.persist()?;
                 }
                 j.sent = true;
-                j.card = cards::send(im, model, &j.bugs).await?;
+                j.card = cards::send(im, model, &j.bugs, &j.task_id).await?;
                 msg = format!("已发送 {} 条缺陷到 TMM", j.bugs.len());
                 j.trace.push(msg.clone());
                 if j.card.is_some() {
                     j.id = uid();
                     j.at = now();
-                    j.message = "等待 TMM 引用回复，24 小时后自动拒绝".into();
+                    j.message = "等待 TMM 卡片响应，24 小时后自动拒绝".into();
                     return Ok(("pending", j.message.clone()));
                 }
                 "发送卡片"

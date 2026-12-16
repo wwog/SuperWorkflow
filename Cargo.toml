@@ -5,6 +5,7 @@ edition="2024"
 
 [dependencies]
 ring = "0.17"
+semver = "1"
 portable-pty = "0.9"
 axum="0.8"
 tokio={version="1",features=["full"]}
@@ -15,12 +16,11 @@ anyhow="1"
 chrono="0.4"
 uuid={version="1",features=["v4"]}
 base64="0.22"
-error={path="../imsdk-v3/rust/crates/error", optional=true}
 im-sdk-rust={path="../imsdk-v3/rust",default-features=false,optional=true}
 
 [features]
 default=["mailbox"]
-mailbox=["dep:im-sdk-rust","dep:error"]
+mailbox=["dep:im-sdk-rust"]
 
 [profile.dev]
 debug=0

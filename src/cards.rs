@@ -24,6 +24,7 @@ pub struct Action {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Wait {
+    task_id: String,
     chat: String,
     account: String,
     allowed: Vec<String>,
@@ -595,21 +596,32 @@ pub async fn refresh_chat_names(state: &Shared, im: &Mailbox, binding: &Binding)
     }
 }
 
-#[cfg(feature = "mailbox")]
-struct Custom(String);
-#[cfg(feature = "mailbox")]
-impl im_sdk_rust::core::service::model::message::content::MessageContent for Custom {
-    fn get_msg_type(&self) -> i32 {
-        22
-    }
-    fn serialize(&self) -> std::result::Result<String, error::Error> {
-        Ok(self.0.clone())
-    }
+#[cfg(any(feature = "mailbox", test))]
+fn card_payload(html: &str, task_id: &str) -> Vec<u8> {
+    json!({"kind":"workflow-card","raw":html,"taskId":task_id})
+        .to_string()
+        .into_bytes()
 }
+
+#[cfg(any(feature = "mailbox", test))]
+fn envelope(content: &str) -> Option<Value> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let body: Value = serde_json::from_str(content).ok()?;
+    if body.get("kind").is_some() {
+        return Some(body);
+    }
+    let raw = match &body["raw"] {
+        Value::String(encoded) => STANDARD.decode(encoded).ok()?,
+        Value::Array(_) => serde_json::from_value::<Vec<u8>>(body["raw"].clone()).ok()?,
+        _ => return None,
+    };
+    serde_json::from_slice(&raw).ok()
+}
+
 #[cfg(feature = "mailbox")]
-pub async fn send(im: &Mailbox, m: Model, bugs: &[Value]) -> Result<Option<Wait>> {
+pub async fn send(im: &Mailbox, m: Model, bugs: &[Value], task_id: &str) -> Result<Option<Wait>> {
     use im_sdk_rust::core::service::model::message::send::{
-        SEND_EVENT_FAILED, SEND_EVENT_SUCCEEDED, SendParams, send_msg,
+        SEND_EVENT_FAILED, SEND_EVENT_SUCCEEDED,
     };
     ensure!(
         im.get_chat(&m.chat).await.is_some(),
@@ -620,18 +632,12 @@ pub async fn send(im: &Mailbox, m: Model, bugs: &[Value]) -> Result<Option<Wait>
     let (_, actions) = normalize(&m)?;
     let view = render_with(&m, bugs, expires, &amid)?;
     let html = view["html"].as_str().context("富文本视图生成失败")?;
-    let content = Box::new(Custom(json!({"raw": html.as_bytes()}).to_string()));
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    send_msg(
-        im.ctx.clone(),
-        SendParams {
-            amid: amid.clone(),
-            a_chat_id: m.chat.clone(),
-            content,
-            extra: None,
-            action: None,
-            sender: None,
-        },
+    im.send_custom_msg(
+        amid.clone(),
+        m.chat.clone(),
+        card_payload(html, task_id),
+        None,
         Some(Arc::new(move |code, _| {
             if matches!(code, SEND_EVENT_SUCCEEDED | SEND_EVENT_FAILED) {
                 let _ = tx.try_send(code);
@@ -648,6 +654,7 @@ pub async fn send(im: &Mailbox, m: Model, bugs: &[Value]) -> Result<Option<Wait>
         "未收到发送成功回执，请检查会话，已暂停调度"
     );
     Ok(m.interactive.then_some(Wait {
+        task_id: task_id.to_owned(),
         amid,
         expires,
         chat: m.chat,
@@ -677,7 +684,7 @@ impl Wait {
     }
 
     #[cfg(any(feature = "mailbox", test))]
-    fn accept(&self, chat: &str, quoted: &str, sender: &str, text: &str) -> Option<Action> {
+    fn accept(&self, chat: &str, quoted: &str, sender: &str, body: &Value) -> Option<Action> {
         if self.expires <= now()
             || chat != self.chat
             || quoted != self.amid
@@ -686,23 +693,17 @@ impl Wait {
         {
             return None;
         }
-        let new_marker = format!(" · SW/{}/", self.amid);
-        if let Some((label, id)) = text.split_once(&new_marker) {
-            return self
-                .actions
-                .iter()
-                .find(|action| action.id == id && action.label == label)
-                .cloned();
+        let data = &body["json"];
+        if body["kind"] != "workflow-response"
+            || data["cardId"] != self.amid
+            || data["taskId"] != self.task_id
+            || self.task_id.is_empty()
+        {
+            return None;
         }
-        let label = text.strip_suffix(&format!(" · SW/{}", self.amid))?;
-        let id = match label {
-            "确认" => "confirm",
-            "拒绝" => "reject",
-            _ => return None,
-        };
         self.actions
             .iter()
-            .find(|action| action.id == id && action.label == label)
+            .find(|action| data["action"] == action.id && data["label"] == action.label)
             .cloned()
     }
     #[cfg(feature = "mailbox")]
@@ -710,28 +711,45 @@ impl Wait {
         let mut result = im.load_chat_msgs(&self.chat, 200).await.ok()?;
         result.messages.sort_by_key(|x| x.sequence);
         for m in result.messages {
-            if m.msg_type % 100 != 1 || m.sequence <= 0 {
+            if m.msg_type % 100 != 22 || m.sequence <= 0 {
                 continue;
             }
             let Some(original) = result.quoted_messages.get(&m.amid) else {
                 continue;
             };
-            if original.a_chat_id != self.chat
+            if original.amid != self.amid
+                || original.a_chat_id != self.chat
                 || original.msg_type % 100 != 22
                 || original.sender != im.ctx.uid
                 || original.sequence >= m.sequence
             {
                 continue;
             }
-            let Ok(body) = serde_json::from_str::<Value>(&m.content) else {
+            let Some(extra) = m
+                .extra
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            else {
                 continue;
             };
-            if let Some(action) = self.accept(
-                &m.a_chat_id,
-                &original.amid,
-                &m.sender,
-                body["text"].as_str().unwrap_or_default(),
-            ) {
+            if extra["act"]
+                != im_sdk_rust::core::service::model::message::message::MESSAGE_ACT_REFERENCE
+            {
+                continue;
+            }
+            let Some(card) = envelope(&original.content) else {
+                continue;
+            };
+            if card["kind"] != "workflow-card"
+                || card["taskId"] != self.task_id
+                || !card["raw"].is_string()
+            {
+                continue;
+            }
+            let Some(body) = envelope(&m.content) else {
+                continue;
+            };
+            if let Some(action) = self.accept(&m.a_chat_id, &original.amid, &m.sender, &body) {
                 return Some((action, m.sender));
             }
         }
@@ -800,7 +818,7 @@ pub async fn chats(_: &Mailbox, _: &str) -> Result<Value> {
     bail!("未启用 IM")
 }
 #[cfg(not(feature = "mailbox"))]
-pub async fn send(_: &Mailbox, _: Model, _: &[Value]) -> Result<Option<Wait>> {
+pub async fn send(_: &Mailbox, _: Model, _: &[Value], _: &str) -> Result<Option<Wait>> {
     bail!("未启用 IM")
 }
 #[cfg(not(feature = "mailbox"))]
@@ -845,9 +863,25 @@ mod tests {
             assert!(render(&m, &bugs).is_err());
         }
     }
+    #[cfg(feature = "mailbox")]
+    #[test]
+    fn sdk_preserves_custom_card_envelope() {
+        use im_sdk_rust::core::service::model::message::content::MessageContent;
+        let content = im_sdk_rust::proto::CustomizeContent {
+            raw: card_payload("<h2>任务就绪</h2>", "id"),
+        };
+        assert_eq!(content.get_msg_type(), 22);
+        let decoded = envelope(&MessageContent::serialize(&content).unwrap()).unwrap();
+        assert_eq!(
+            decoded,
+            json!({"kind":"workflow-card","raw":"<h2>任务就绪</h2>","taskId":"id"})
+        );
+        assert!(envelope(r#"{"raw":[255]}"#).is_none());
+    }
     #[test]
     fn verify_sender_quote_chat_and_lifetime() {
         let mut wait = Wait {
+            task_id: "task1".into(),
             amid: "card1".into(),
             chat: "group1".into(),
             allowed: vec!["u1".into(), "u3".into()],
@@ -868,35 +902,36 @@ mod tests {
                 },
             ],
         };
-        let text = "确认 · SW/card1";
+        let card =
+            envelope(&json!({"raw":card_payload("<article/>","task1")}).to_string()).unwrap();
         assert_eq!(
-            wait.accept("group1", "card1", "u1", text).map(|a| a.id),
-            Some("confirm".into())
+            card,
+            json!({"kind":"workflow-card","raw":"<article/>","taskId":"task1"})
         );
-        assert_eq!(
-            wait.accept("group1", "card1", "u1", "拒绝 · SW/card1")
-                .map(|a| a.id),
-            Some("reject".into())
-        );
-        assert_eq!(
-            wait.accept("group1", "card1", "u1", "确认 · SW/card1/confirm")
-                .map(|a| a.behavior),
-            Some("continue".into())
-        );
-        assert_eq!(
-            wait.accept("group1", "card1", "u1", "错误标签 · SW/card1/confirm"),
-            None
-        );
-        assert!(wait.accept("group1", "card1", "u3", text).is_some());
-        assert_eq!(wait.accept("group1", "card1", "u2", text), None);
-        assert_eq!(wait.accept("group2", "card1", "u1", text), None);
-        assert_eq!(wait.accept("group1", "card2", "u1", text), None);
-        assert_eq!(
-            wait.accept("group1", "card1", "u1", "确认 · SW/card2"),
-            None
-        );
+        let reply = json!({"kind":"workflow-response","json":{"taskId":"task1","cardId":"card1","action":"confirm","label":"确认"}});
+        let raw = json!({"raw":reply.to_string().as_bytes()}).to_string();
+        let response = envelope(&raw).unwrap();
+        let accept = |body: &Value| wait.accept("group1", "card1", "u1", body);
+        assert_eq!(accept(&response).unwrap().behavior, "continue");
+        assert!(accept(&json!({"text":"确认 · SW/card1/confirm"})).is_none());
+        assert!(accept(&card).is_none());
+        for key in ["label", "taskId", "cardId", "action"] {
+            let mut invalid = reply.clone();
+            invalid["json"][key] = json!("bad");
+            assert!(accept(&invalid).is_none());
+        }
+        let mut stop = reply.clone();
+        stop["json"]["action"] = json!("reject");
+        stop["json"]["label"] = json!("拒绝");
+        assert_eq!(accept(&stop).unwrap().behavior, "stop");
+        stop["kind"] = json!("other");
+        assert!(accept(&stop).is_none());
+        assert!(wait.accept("group1", "card1", "u3", &response).is_some());
+        assert!(wait.accept("group1", "card1", "u2", &response).is_none());
+        assert!(wait.accept("group2", "card1", "u1", &response).is_none());
+        assert!(wait.accept("group1", "card2", "u1", &response).is_none());
         wait.expires = now();
-        assert_eq!(wait.accept("group1", "card1", "u1", text), None);
+        assert!(wait.accept("group1", "card1", "u1", &response).is_none());
     }
     #[tokio::test]
     async fn single_chat_members_require_current_account() {

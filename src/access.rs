@@ -208,7 +208,14 @@ mod tests {
             failures: 0,
             retry: 0,
         };
-        for op in ["state", "folders", "ssh_open", "ssh_input", "password"] {
+        for op in [
+            "state",
+            "folders",
+            "ssh_status",
+            "ssh_open",
+            "ssh_input",
+            "password",
+        ] {
             assert_eq!(
                 gate.handle("", &json!({"op":op}))
                     .unwrap()

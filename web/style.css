@@ -1840,3 +1840,47 @@ aside button {
     height: calc(100dvh - 310px);
   }
 }
+.taskLink {
+  margin-top: 12px;
+  color: var(--purple);
+  font-size: 13px;
+}
+.taskSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+.taskSummary strong {
+  font-size: 17px;
+}
+.taskSummary small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+}
+.taskSummary b {
+  flex: none;
+  font-size: 13px;
+}
+.task article {
+  overflow-wrap: anywhere;
+}
+.task article li {
+  line-height: 1.9;
+  color: #c3c2cd;
+}
+.task article pre {
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.sshSteps {
+  padding-left: 20px;
+  line-height: 1.8;
+  color: #d2d1da;
+}
+.sshSteps li + li {
+  margin-top: 8px;
+}

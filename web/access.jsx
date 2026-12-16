@@ -234,14 +234,67 @@ export function Ssh() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const live = useRef(true);
-  useEffect(
-    () => () => {
+  const [status, setStatus] = useState(null);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    live.current = true;
+    return () => {
       live.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
+  useEffect(() => {
+    if (session) return;
+    let active = true;
+    setStatus(null);
+    setError("");
+    request({ op: "ssh_status" })
+      .then((result) => {
+        if (active) setStatus(result);
+      })
+      .catch((e) => {
+        if (active) setStatus({ available: false, reason: e.message });
+      });
+    return () => {
+      active = false;
+    };
+  }, [session, revision]);
   if (session)
     return <Console session={session} disconnect={() => setSession(null)} />;
+  if (!status?.available)
+    return (
+      <section className="security">
+        <h3>本机 · 127.0.0.1</h3>
+        <div role="status">
+          {status ? (
+            <>
+              <b className="warn">SSH 暂不可用</b>
+              <p>{status.reason}</p>
+            </>
+          ) : (
+            <p>正在检查本机 22 端口…</p>
+          )}
+        </div>
+        {status && (
+          <>
+            <h4>在 macOS 上开启远程登录</h4>
+            <ol className="sshSteps">
+              <li>打开「系统设置」→「通用」→「共享」。</li>
+              <li>
+                点击「远程登录」旁的信息按钮，选择「仅这些用户」，添加需要登录的本机账号。
+              </li>
+              <li>打开「远程登录」，按系统提示授权，然后返回此页重新检测。</li>
+            </ol>
+            <p>
+              开启后，网络中的其他设备也可能尝试连接这台 Mac。SuperWorkflow
+              不会自动修改系统设置。
+            </p>
+            <button className="wide" onClick={() => refresh((n) => n + 1)}>
+              重新检测
+            </button>
+          </>
+        )}
+      </section>
+    );
   return (
     <form
       className="security"
@@ -253,6 +306,9 @@ export function Ssh() {
         setBusy(true);
         setError("");
         try {
+          const check = await request({ op: "ssh_status" });
+          if (!live.current) return;
+          if (!check.available) return setStatus(check);
           const { id } = await request({ op: "ssh_open", user, password });
           if (!live.current) return close(id);
           setSession({ id, user });

@@ -859,6 +859,7 @@ const titles = {
   apps: "应用连接",
   projects: "项目绑定",
   runs: "运行记录",
+  task: "任务运行日志",
   check: "运行自检",
   test: "双向通信测试",
   ssh: "SSH",
@@ -882,6 +883,7 @@ const routes = [
   "projects",
   "project",
   "runs",
+  "task",
   "check",
   "test",
   "ssh",
@@ -1762,20 +1764,23 @@ function WorkflowList() {
 function versionNumber(text) {
   return text?.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || "";
 }
-function Version({ app, installed, info }) {
+function Version({ app, installed, info, onStatus }) {
   const [version, set] = useState("");
   useEffect(() => {
     let live = true;
     if (installed)
       request({ op: "version", app })
         .then((r) => {
-          if (live) set(versionNumber(r.version));
+          if (live) {
+            set(versionNumber(r.version));
+            onStatus?.(r.runnable);
+          }
         })
         .catch(() => {});
     return () => {
       live = false;
     };
-  }, [installed, info, app]);
+  }, [installed, info, app, onStatus]);
   return (
     <small>{installed ? version || versionNumber(info) || "—" : "—"}</small>
   );
@@ -1783,12 +1788,13 @@ function Version({ app, installed, info }) {
 function Tool({ app, installing, install, bind }) {
   const { s, toast } = useApp();
   const installed = s.installed[app];
-  const [latest, setLatest] = useState("");
+  const [latest, setLatest] = useState(null);
+  const [runnable, setRunnable] = useState(null);
   const [checking, check] = useState(false);
   async function lookup() {
     check(true);
     try {
-      setLatest((await request({ op: "version", app, latest: true })).version);
+      setLatest(await request({ op: "version", app, latest: true }));
     } catch (e) {
       toast(e.message);
     } finally {
@@ -1800,26 +1806,39 @@ function Tool({ app, installing, install, bind }) {
       <div className="versionRow">
         本机版本
         {installed ? (
-          <Version app={app} installed info={s.apps[app]?.info} />
+          <Version
+            app={app}
+            installed
+            info={s.apps[app]?.info}
+            onStatus={setRunnable}
+          />
         ) : (
           <small>未安装</small>
         )}
       </div>
       {installed && (
         <div className="versionRow">
-          最新稳定版<small>{latest}</small>
+          最新稳定版
+          <small>
+            {latest?.version} {latest && !latest.update && "· 无需更新"}
+          </small>
           <button disabled={checking} onClick={lookup}>
             <RefreshCw size={15} />
             {checking ? "检查中…" : "检查更新"}
           </button>
         </div>
       )}
+      {runnable === false && (
+        <p className="danger">
+          已检测到 npm 包，但工具无法运行。请检查本机安装后重新验证。
+        </p>
+      )}
       {installed && (
         <button className="primary" onClick={bind}>
           {s.apps[app] ? "重新验证" : "绑定工具"}
         </button>
       )}
-      {(!installed || latest) && (
+      {(!installed || latest?.update) && (
         <button
           className={installed ? "wide" : "primary"}
           disabled={installing}
@@ -1828,7 +1847,7 @@ function Tool({ app, installing, install, bind }) {
           {installing
             ? "安装中…"
             : installed
-              ? "安装稳定版 " + latest
+              ? "更新至 " + latest.version + (s.apps[app] ? "" : " 并绑定")
               : "安装并绑定"}
         </button>
       )}
@@ -1920,7 +1939,7 @@ function EventHead() {
 }
 
 const testCardHtml =
-  '{{#each bugs}}<h2 class="sw-title">SuperWorkflow · 双向通信测试</h2><p><span class="sw-badge sw-success">22 型</span> <span class="sw-badge sw-info">纯 HTML</span></p><div class="sw-quote">这张视图由服务端预先生成，支持主题、徽标、表格和安全按钮。</div><div class="sw-grid"><span>项目：{bug.project}</span><span>编号：{bug.id}</span><span>状态：{bug.status}</span><span>来源：{bug.source}</span></div><p class="sw-muted">点击下方自定义按钮，服务端将读取这次引用回复并返回动作结果。</p>{{/each}}';
+  '{{#each bugs}}<h2 class="sw-title">SuperWorkflow · 双向通信测试</h2><p><span class="sw-badge sw-success">22 型</span> <span class="sw-badge sw-info">纯 HTML</span></p><div class="sw-quote">这张视图由服务端预先生成，支持主题、徽标、表格和安全按钮。</div><div class="sw-grid"><span>项目：{bug.project}</span><span>编号：{bug.id}</span><span>状态：{bug.status}</span><span>来源：{bug.source}</span></div><p class="sw-muted">点击按钮后，服务端将接收 22 型卡片响应。</p>{{/each}}';
 function CommunicationTest() {
   const { s, open, toast } = useApp();
   const [list, setList] = useState({}),
@@ -2034,9 +2053,9 @@ function CommunicationTest() {
       <section className="testGuide">
         <b>22 型 · CustomizeContent.raw</b>
         <p>
-          服务端先把模板编译成纯 HTML，再把 HTML 的 UTF-8 字节放入 22
-          型消息。TMM 桌面端会安全解析
-          HTML，并把按钮点击转换成公开引用回复。此页只用于联调。
+          服务端通过 22 型 workflow-card
+          发送卡片。点击按钮后，桌面端会引用原卡片发送 22 型
+          workflow-response，可点击回复查看任务日志。
         </p>
       </section>
       {!s.online && (
@@ -2254,6 +2273,9 @@ function CommunicationTest() {
               }
             </b>
             <strong>{run.name}</strong>
+            <button className="taskLink" onClick={() => open("task", run.id)}>
+              查看任务日志 <ArrowRight size={14} />
+            </button>
             <small>
               {date(run.created)} · AMID {run.amid}
             </small>
@@ -2309,8 +2331,10 @@ function Panel({ view, s, open, send, selected }) {
   const installAgent = async () => {
     setInstalling(true);
     try {
-      if (await send({ op: "install", app: view }))
+      if (await send({ op: "install", app: view })) {
+        open("apps");
         toast(names[view] + " 已在服务端安装并绑定");
+      }
     } finally {
       setInstalling(false);
     }
@@ -2879,6 +2903,7 @@ function Panel({ view, s, open, send, selected }) {
         </button>
       </>
     );
+  if (view === "task") return <TaskDetails key={selected} id={selected} />;
   if (view === "runs")
     return (
       <>
@@ -2948,6 +2973,14 @@ function Panel({ view, s, open, send, selected }) {
               </p>
             )}
             <small>{r.trace?.join(" → ")}</small>
+            {r.taskId && (
+              <button
+                className="taskLink"
+                onClick={() => open("task", r.taskId)}
+              >
+                查看任务日志 <ArrowRight size={14} />
+              </button>
+            )}
             {r.prompt && (
               <>
                 <pre>{r.prompt}</pre>
@@ -2969,14 +3002,162 @@ function Panel({ view, s, open, send, selected }) {
       </>
     );
 }
+function readPage() {
+  const hash = location.hash.slice(1);
+  if (hash.startsWith("task/"))
+    return { view: "task", selected: hash.slice(5) };
+  return { view: routes.includes(hash) && hash !== "task" ? hash : null };
+}
+const taskStates = {
+  pending: "等待操作",
+  hit: "执行成功",
+  skip: "已结束",
+  error: "执行失败",
+};
+function TaskDetails({ id }) {
+  const { s, choose, open } = useApp();
+  const work =
+    id &&
+    s.works.find(
+      (x) =>
+        x.activeTask === id ||
+        x.pending?.taskId === id ||
+        x.runs.some((r) => r.taskId === id),
+    );
+  const [test, setTest] = useState();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (work || !id) return;
+    let live = true,
+      timer;
+    async function refresh() {
+      try {
+        const { tests } = await request({ op: "test_state", id });
+        if (!live) return;
+        const item = tests.find((x) => x.id === id);
+        setTest(item || null);
+        setError("");
+        if (item?.status === "waiting") timer = setTimeout(refresh, 2000);
+      } catch (e) {
+        if (live) setError(e.message);
+      }
+    }
+    refresh();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [id, !!work]);
+  if (!work && !test)
+    return (
+      <div className="empty">
+        {error ||
+          (test === undefined && id
+            ? "正在读取任务…"
+            : "未找到此任务。请确认已打开对应的 SuperWorkflow 服务，或检查记录是否已清除。")}
+      </div>
+    );
+  const entries = work ? work.runs.filter((r) => r.taskId === id) : [];
+  const current = entries[0];
+  const pending = work?.pending?.taskId === id ? work.pending : null;
+  const problem = work ? work.problem : !s.online ? "TMM 未连接" : null;
+  const state = work
+    ? work.activeTask === id
+      ? "执行中"
+      : pending
+        ? pending.card
+          ? "等待卡片响应"
+          : "等待审批"
+        : taskStates[current?.state] || "已结束"
+    : {
+        waiting: "等待卡片响应",
+        confirmed: "已收到继续动作",
+        rejected: "已收到结束动作",
+        expired: "已过期",
+      }[test.status];
+  return (
+    <>
+      <div className="taskSummary">
+        <div>
+          <strong>{work?.flow.name || "双向通信测试"}</strong>
+          <small>任务编号 · {id}</small>
+        </div>
+        <b className={problem ? "warn" : "success"}>
+          {work ? "工作流" : "TMM"}
+          {problem ? "未就绪" : "已就绪"}
+        </b>
+      </div>
+      {problem && <p className="warn">{problem}</p>}
+      <h3>{state}</h3>
+      <p>
+        {work
+          ? pending?.bug?.title || current?.bug?.title || current?.msg
+          : test.name}
+      </p>
+      {error && <p className="danger">{error}</p>}
+      <h4>运行时间线</h4>
+      {work ? (
+        <>
+          {work.activeTask === id && (
+            <article>正在执行，日志将自动刷新…</article>
+          )}
+          {entries.map((entry, i) => (
+            <article key={i}>
+              <small>
+                {date(entry.at)} · {entry.kind || "操作"} ·{" "}
+                {taskStates[entry.state]}
+              </small>
+              <h3>{entry.msg}</h3>
+              {entry.trace?.length > 0 && (
+                <ol>
+                  {entry.trace.map((step, n) => (
+                    <li key={n}>{step}</li>
+                  ))}
+                </ol>
+              )}
+              {entry.prompt && (
+                <details>
+                  <summary>提示词</summary>
+                  <pre>{entry.prompt}</pre>
+                </details>
+              )}
+              {entry.output && <pre>{entry.output}</pre>}
+            </article>
+          ))}
+          <button className="wide" onClick={() => choose(work.uid, "runs")}>
+            查看该工作流的全部记录
+          </button>
+        </>
+      ) : (
+        <>
+          {test.replied_at && (
+            <article>
+              <small>
+                {date(test.replied_at)} · {test.actor}
+              </small>
+              <h3>
+                {test.decision} · {test.action}
+              </h3>
+            </article>
+          )}
+          <article>
+            <small>{date(test.created)}</small>
+            <h3>测试卡片已发送</h3>
+            <small>AMID · {test.amid}</small>
+          </article>
+          <button className="wide" onClick={() => open("test")}>
+            返回双向通信测试
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
 function App() {
   const [s, set] = useState(),
     [id, select] = useState(localStorage.workflow),
-    [page, show] = useState({
-      view: routes.includes(location.hash.slice(1))
-        ? location.hash.slice(1)
-        : null,
-    }),
+    [page, show] = useState(readPage),
     [collapsed, collapse] = useState(false),
     [note, say] = useState(""),
     [busy, wait] = useState(false),
@@ -3003,7 +3184,8 @@ function App() {
   function open(view, selected) {
     if (view === "works") view = null;
     if (routes.includes(view) || !view) {
-      const hash = "#" + (view || "works");
+      const hash =
+        view === "task" ? "#task/" + selected : "#" + (view || "works");
       if (location.hash !== hash) history.pushState({}, "", hash);
     }
     show({ view, selected });
@@ -3045,12 +3227,7 @@ function App() {
   useEffect(() => {
     send({ op: "state" });
     const t = setInterval(() => send({ op: "state" }), 2500);
-    const nav = () =>
-      show({
-        view: routes.includes(location.hash.slice(1))
-          ? location.hash.slice(1)
-          : null,
-      });
+    const nav = () => show(readPage());
     window.addEventListener("popstate", nav);
     const esc = (e) => {
       if (
@@ -3143,13 +3320,16 @@ function App() {
   const full = routes.includes(view);
   const binding = Object.hasOwn(names, view);
   const base = binding ? "apps" : view;
-  const section = names[view]
-    ? "apps"
-    : view === "project"
-      ? "projects"
-      : full
-        ? view
-        : "works";
+  const section =
+    view === "task"
+      ? "runs"
+      : names[view]
+        ? "apps"
+        : view === "project"
+          ? "projects"
+          : full
+            ? view
+            : "works";
   return (
     <Context.Provider
       value={{
@@ -3169,7 +3349,7 @@ function App() {
           "shell " + (collapsed ? "collapsed " : "") + (full ? "full" : "")
         }
       >
-        <header>
+        <header inert={binding}>
           <div className="brand">
             <Logo />
             SuperWorkflow
@@ -3220,7 +3400,7 @@ function App() {
             </>
           )}
         </header>
-        <aside>
+        <aside inert={binding}>
           {[
             [Workflow, "工作流", "works"],
             [LayoutGrid, "应用", "apps"],
@@ -3246,7 +3426,7 @@ function App() {
           </button>
         </aside>
         {full ? (
-          <div className="fullPage">
+          <div className="fullPage" inert={binding}>
             <div className={"content " + base}>
               {view !== "runs" && <h1>{titles[base]}</h1>}
               {base === "apps" && (

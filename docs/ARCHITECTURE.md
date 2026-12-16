@@ -6,7 +6,7 @@ SuperWorkflow 是运行在开发机上的单用户控制面，监听回环地址
 
 ```text
 React 页面
-  │ POST /api  (Host + X-Workflow)
+  │ POST /api  (Host + X-Workflow + 会话 Cookie)
   ▼
 Axum / Tokio 服务
   ├─ Graph      草稿校验、节点与分支约束
@@ -129,15 +129,14 @@ Work    revision、enabled、next、running、pending、last、runs
 
 ## TMM 类型 22 协议
 
-经核对回退后的 `imsdk-v3`：`vendor/protobuf/content.proto` 中 `MessageType::CUSTOM = 22`，`CustomizeContent` 只有一个 `bytes raw = 1`。服务端实现 `MessageContent`，`get_msg_type()` 返回 `22`，发送给 SDK 的 content 为：
+22 型的 protobuf 字段 `CustomizeContent.raw` 仅承载字节。两端将以下业务对象编码为 UTF-8 JSON，桌面端 SDK 解码到 `message.elem.data`。原卡片的 `raw` 字段存放安全 HTML，回复通过 SDK 的原生引用关联原消息。
 
 ```json
-{
-  "raw": [60, 97, 114, 116, 105, 99, 108, 101, 32, 99, 108, 97, 115, 115, 61, 34, 115, 119, 45, 99, 97, 114, 100, 34, 62]
-}
+{"kind":"workflow-card","taskId":"任务 UUID","raw":"<article>…</article>"}
+{"kind":"workflow-response","json":{"taskId":"任务 UUID","cardId":"原卡片 UUID","title":"任务标题","action":"ack","label":"已读"}}
 ```
 
-`raw` 是服务端准备好的完整 HTML 的 UTF-8 字节数组。SDK 收到后 `decode_content_bin` 会把 protobuf 的 `CustomizeContent` 解码为同样的 `{"raw":[...]}`，桌面端再按 UTF-8 解成 HTML。服务端生成的视图结构如下：
+任务 ID 跨审批和恢复保持不变。桌面端用本机固定地址 `http://127.0.0.1:4317/#task/<taskId>` 打开受登录保护的日志页。卡片 HTML 结构如下。
 
 ```html
 <article class="sw-card sw-theme-dark" data-sw-vendor="superworkflow" data-sw-card="1"
@@ -165,26 +164,27 @@ Work    revision、enabled、next、running、pending、last、runs
 - 用户样式类限定为 `sw-muted`、`sw-success`、`sw-warning`、`sw-danger`、`sw-info`、`sw-badge`、`sw-code`、`sw-quote`、`sw-grid`、`sw-row`、`sw-kv`、`sw-divider`、`sw-title`、`sw-body`、`sw-actions`。服务端还控制主题类和按钮样式类。
 - 变量值只作为字符串叶节点插入；桌面端 React 以文本渲染，不存在 HTML 注入。
 - HTML 长度上限 24 KiB，模板标签深度上限 14；桌面端还会限制总编码长度，并按标签和属性白名单重新构建 React 元素。
-- 桌面端只在原始消息就是当前会话中由服务端发送、未转发、UUID 合法时才展示交互按钮，按钮显示还受 `allowed` 与过期时间限制。
+- 桌面端只在卡片声明的会话和消息编号与原消息匹配、未转发且 UUID 合法时才启用交互按钮，按钮显示还受 `allowed` 与过期时间限制。
 - 根节点必须同时带 `data-sw-vendor="superworkflow"` 与 `data-sw-card="1"`。其他业务发送的类型 22 不会匹配，仍显示原版 `Notification`。
 - 动作最多 4 个，ID 唯一并限定为小写字母、数字、下划线和连字符，显示文字最多 20 字符，样式和行为均来自固定枚举。
 
 服务端不信任桌面按钮状态。回复到达后，服务端读取本地 SDK 会话记录并验证：
 
-1. 回复是文本消息，`sender` 非空。
+1. 回复是 22 型 `workflow-response`，`sender` 非空。
 2. 它引用的原消息由当前服务端账号发送、类型为 22、属于同一会话、顺序早于回复。
-3. 文本为 `<按钮文字> · SW/<amid>/<action-id>`，且 `amid`、按钮文字与动作 ID 对应卡片配置；旧格式 `确认 · SW/<amid>`、`拒绝 · SW/<amid>` 仍兼容默认按钮。
+3. 引用目标是 `workflow-card`。任务 ID、原卡片 ID、按钮文字和动作 ID 均须匹配。行为由服务端卡片配置决定。
 4. 卡片尚未过期，回复人转换后的 SDK 内部 UID 命中可选白名单。
 
 首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端的按钮实际会发送公开引用回复，因此移动端或其他桌面客户端也能看到操作人和决定。
 
 22 型扩展只新增独立渲染组件 `WorkflowCard.tsx` 和 `Notification` 的一个精确类型 22 分支。原有 23 型 `CardMessage`、主进程 IPC 通道以及 `messageSenderGroup`/`notificationGroup` 判断保持原版；不匹配 SuperWorkflow 视图协议的旧 22 型消息继续显示原来的 `Notification` 回退。
 
-## 服务端测试页、安装与 TTY
+## 服务端测试页、安装与 SSH
 
-- `test_send` 在内存中创建测试实例，通过同一 22 型纯 HTML 通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
+- `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
 - `install` 只接受 `codex`、`claude`、`opencode`，映射到 npm 包 `@openai/codex`、`@anthropic-ai/claude-code`、`opencode-ai`，安装成功后再执行 `--version` 检测。
-- `tty_open` 通过服务端 `/usr/bin/script` 分配伪终端并启动登录 shell，`tty_input` 写入命令，`tty_poll` 增量读取输出，`tty_close` 结束会话。浏览器通过 `/tty?agent=<工具>` 独立页面访问该服务端终端。
+- `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。HttpOnly 会话固定 24 小时到期，改密后清除全部会话。
+- `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
 
 ## 项目目录与凭据
 

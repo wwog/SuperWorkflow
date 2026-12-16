@@ -6,6 +6,20 @@ use std::{
     thread,
 };
 
+pub async fn status() -> Value {
+    let probe = tokio::net::TcpStream::connect(("127.0.0.1", 22));
+    match tokio::time::timeout(Duration::from_secs(2), probe).await {
+        Ok(Ok(_)) => json!({"available":true}),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            json!({"available":false,"reason":"本机 22 端口拒绝连接，远程登录可能尚未开启。"})
+        }
+        Ok(Err(e)) => json!({"available":false,"reason":format!("无法连接本机 22 端口，{e}")}),
+        Err(_) => {
+            json!({"available":false,"reason":"本机 22 端口连接超时，请检查 SSH 服务和防火墙设置。"})
+        }
+    }
+}
+
 pub struct Connection {
     pub id: String,
     pub last: u64,
