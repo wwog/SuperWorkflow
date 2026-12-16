@@ -11,7 +11,7 @@ React 页面
 Axum / Tokio 服务
   ├─ Graph      草稿校验、节点与分支约束
   ├─ Watch      分页快照、新增/状态回流判定、独立事件队列
-  ├─ Runner     单工作流执行、审批恢复、批量群报、Codex 子进程
+  ├─ Runner     单工作流执行、审批恢复、批量群报、编程工具子进程
   ├─ Boards     TAPD/Jira 项目、状态、写入与归一模型
   └─ Cards      模板编译、TMM 22 型发送、引用回复校验
          │
@@ -34,7 +34,7 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 | `src/boards.rs` | 看板列表、状态元数据、分页扫描、附件名归一、状态写回 |
 | `src/watch.rs` | 基线、标题/状态筛选、仅新增/仅回流/两者、独立事件队列 |
 | `src/graph.rs` | 节点白名单、唯一入口、端口、无环、输入来源和红框问题列表 |
-| `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、Codex 修复 |
+| `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、编程工具修复 |
 | `src/cards.rs` | 消息模型校验、安全富文本编译、类型 22 发送、回复监听与权限校验 |
 | `src/qr.rs` | TMM 二维码登录、授权码交换、扫码绑定 |
 | `src/main.rs` | API 路由、状态持久化、调度循环、项目/目录绑定与公开状态 |
@@ -67,7 +67,7 @@ Work    revision、enabled、next、running、pending、last、runs
 - 条件与审批存在需要的继续出口。
 - 事项来源已连接、已选绑定项目、Jira 已选事项类型、状态规则完整。
 - 涉及项目读写的节点具备有效目录。
-- 修复节点已连接 Codex，提示词节点已选已连接工具。
+- 修复和提示词节点需要已绑定且配置模型的工具。修复工具由 `flow.repair_cli` 指定，旧配置默认 Codex CLI。
 - 发送节点已连接 TMM、会话属于当前账号、模板可编译，交互 UID 格式有效。
 
 ## 事项归一模型
@@ -182,9 +182,11 @@ Work    revision、enabled、next、running、pending、last、runs
 ## 服务端测试页、安装与 SSH
 
 - `test_send` 在内存中创建测试实例，通过同一 22 型卡片通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
-- `install` 只接受 `codex`、`claude`、`opencode`，映射到 npm 包 `@openai/codex`、`@anthropic-ai/claude-code`、`opencode-ai`，安装成功后再执行 `--version` 检测。
+- `install` 只接受 `codex`、`opencode`，映射到 npm 包 `@openai/codex`、`opencode-ai`，安装成功后再执行 `--version` 检测。
 - `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。HttpOnly 会话固定 24 小时到期，改密后清除全部会话。
 - `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
+
+- `src/cli.rs` 负责读取本机模型、隔离验证和修复调用。绑定时重新校验可选列表，模型成功响应后服务端才保存 `apps[工具].model`。失败不会覆盖旧模型。OpenCode 使用独立的 `OPENCODE_DB`，解析 JSON 事件时同时检查错误事件和退出状态。
 
 ## 项目目录与凭据
 

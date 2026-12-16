@@ -90,6 +90,7 @@ impl Graph {
                         | "send"
                         | "issue"
                         | "condition"
+                        | "check"
                         | "approval"
                         | "transition"
                         | "repair"
@@ -120,7 +121,7 @@ impl Graph {
             );
             ensure!(
                 match n.kind.as_str() {
-                    "condition" => matches!(e.port.as_str(), "yes" | "no"),
+                    "condition" | "check" => matches!(e.port.as_str(), "yes" | "no"),
                     "approval" => e.port == "yes",
                     "skip" => false,
                     _ => e.port == "out",
@@ -145,19 +146,27 @@ impl Graph {
         }
         let mut seen = 0;
         let mut sourced = BTreeMap::new();
+        let mut contextual = BTreeMap::new();
         while let Some(id) = pending.pop() {
             seen += 1;
             let n = self.node(id)?;
             let input = sourced.get(id).copied().unwrap_or(false);
+            let context = contextual.get(id).copied().unwrap_or(false);
             if run
                 && matches!(
                     n.kind.as_str(),
-                    "condition" | "transition" | "repair" | "prompt" | "send"
+                    "condition" | "transition" | "repair" | "prompt"
                 )
             {
                 ensure!(
                     input,
-                    "判断、发送、提示词与修复节点的每条输入路径都需要先读取缺陷"
+                    "判断、流转、提示词与修复节点的每条输入路径都需要先读取缺陷"
+                );
+            }
+            if run && n.kind == "send" {
+                ensure!(
+                    context,
+                    "发送节点的每条输入路径都需要先读取缺陷或执行自检"
                 );
             }
             if run && matches!(n.kind.as_str(), "condition" | "approval") {
@@ -172,6 +181,11 @@ impl Graph {
                     .entry(&e.target)
                     .and_modify(|x| *x &= ok)
                     .or_insert(ok);
+                let has_context = context || matches!(n.kind.as_str(), "issue" | "check");
+                contextual
+                    .entry(&e.target)
+                    .and_modify(|x| *x &= has_context)
+                    .or_insert(has_context);
                 let count = indegree.get_mut(&e.target).unwrap();
                 *count -= 1;
                 if *count == 0 {
@@ -192,6 +206,7 @@ impl Data {
         let mut issues = BTreeMap::new();
         let mut reached = HashSet::new();
         let mut sourced = HashSet::new();
+        let mut contextual = HashSet::new();
         for _ in 0..g.nodes.len() {
             for n in &g.nodes {
                 let inputs: Vec<_> = g.edges.iter().filter(|e| e.target == n.id).collect();
@@ -204,6 +219,12 @@ impl Data {
                             && inputs.iter().all(|e| sourced.contains(&e.source)))
                     {
                         sourced.insert(n.id.clone());
+                    }
+                    if matches!(n.kind.as_str(), "issue" | "check")
+                        || (!inputs.is_empty()
+                            && inputs.iter().all(|e| contextual.contains(&e.source)))
+                    {
+                        contextual.insert(n.id.clone());
                     }
                 }
             }
@@ -222,7 +243,7 @@ impl Data {
                 );
             } else if matches!(
                 n.kind.as_str(),
-                "condition" | "transition" | "repair" | "prompt" | "send"
+                "condition" | "transition" | "repair" | "prompt"
             ) && !sourced.contains(&n.id)
             {
                 add("请先连接缺陷扫描节点", "");
@@ -249,6 +270,9 @@ impl Data {
                     }
                 }
                 "send" => {
+                    if !contextual.contains(&n.id) {
+                        add("请先连接缺陷扫描或自检节点", "");
+                    }
                     if let Some(b) = self.apps.get("im") {
                         if let Err(e) = cards::model(&n.text, &b.account) {
                             add(&e.to_string(), "edit");
@@ -257,10 +281,18 @@ impl Data {
                         add("未连接 TMM，去连接", "im");
                     }
                 }
-                "repair" if !self.apps.contains_key("codex") => {
-                    add("未连接 Codex CLI，去连接", "codex")
+                "repair" | "prompt" => {
+                    let kind = if n.kind == "repair" {
+                        &f.repair_cli
+                    } else {
+                        &f.cli
+                    };
+                    if agent_kind(kind).is_err() {
+                        add("请选择编程工具", "edit");
+                    } else if self.apps.get(kind).is_none_or(|b| b.model.is_empty()) {
+                        add("请绑定工具并验证模型", kind);
+                    }
                 }
-                "prompt" if !self.apps.contains_key(&f.cli) => add("请选择已绑定的工具", "edit"),
                 "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),
                 "note" if n.text.trim().is_empty() => add("请填写备注内容", "edit"),
                 _ => {}
@@ -341,6 +373,36 @@ mod tests {
             issues["i"]
                 .iter()
                 .any(|v| v["message"].as_str().unwrap_or("").contains("目录"))
+        );
+    }
+
+    #[test]
+    fn check_node_can_feed_send_without_issue_scan() {
+        let g: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0,"text":""},
+                {"id":"c","kind":"check","x":0,"y":0,"text":""},
+                {"id":"s","kind":"send","x":0,"y":0,"text":"{}"}
+            ],
+            "edges": [
+                {"source":"t","target":"c","port":"out"},
+                {"source":"c","target":"s","port":"no"}
+            ]
+        }))
+        .unwrap();
+        g.validate(true).unwrap();
+        let work = Work {
+            graph: g,
+            ..Default::default()
+        };
+        let data = Data::default();
+        let issues = data.problems(&work, Path::new("."));
+        assert!(!issues.contains_key("t"));
+        assert!(!issues.contains_key("c"));
+        assert!(
+            issues["s"]
+                .iter()
+                .any(|v| v["message"].as_str().unwrap_or("").contains("TMM"))
         );
     }
 }

@@ -46,6 +46,7 @@ struct Flow {
     minutes: u64,
     filter: String,
     cli: String,
+    repair_cli: String,
 }
 impl Default for Flow {
     fn default() -> Self {
@@ -62,12 +63,15 @@ impl Default for Flow {
             minutes: 5,
             filter: String::new(),
             cli: String::new(),
+            repair_cli: "codex".into(),
         }
     }
 }
 
 mod boards;
 mod cards;
+mod check;
+mod cli;
 mod graph;
 mod watch;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
@@ -181,7 +185,7 @@ impl Data {
         Ok(())
     }
     fn public(&self, root: &Path, online: bool) -> Value {
-        let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
+        let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"model":b.model,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
         let projects = self
             .projects
             .iter()
@@ -213,7 +217,7 @@ impl Data {
                 value
             })
             .collect();
-        let installed: BTreeMap<_, _> = ["codex", "claude", "opencode"]
+        let installed: BTreeMap<_, _> = ["codex", "opencode"]
             .into_iter()
             .map(|kind| (kind, providers::installed(kind)))
             .collect();
@@ -221,6 +225,7 @@ impl Data {
     }
     fn load(raw: Value) -> Result<Self> {
         let mut d: Data = serde_json::from_value(raw.clone())?;
+        d.apps.remove("claude");
         if d.device.is_empty() {
             d.device = uid();
         }
@@ -235,6 +240,12 @@ impl Data {
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
+            if w.flow.cli == "claude" {
+                w.flow.cli.clear();
+                if w.graph.has("prompt") {
+                    w.pause();
+                }
+            }
             for log in &mut w.runs {
                 if log.is_object() && log["taskId"].is_null() {
                     log["taskId"] = json!(uid());
@@ -368,7 +379,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             for w in &mut d.works {
                 if (w.flow.source == k && w.graph.has("issue"))
                     || (k == "im" && w.graph.has("send"))
-                    || (k == "codex" && w.graph.has("repair"))
+                    || (k == w.flow.repair_cli && w.graph.has("repair"))
                     || w.flow.cli == k
                 {
                     w.invalidate()?;
@@ -405,6 +416,10 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
 
         "save" => {
             let f: Flow = serde_json::from_value(v["flow"].clone())?;
+            agent_kind(&f.repair_cli)?;
+            if !f.cli.is_empty() {
+                agent_kind(&f.cli)?;
+            }
             ensure!(
                 !f.name.trim().is_empty()
                     && f.name.len() <= 180
@@ -455,6 +470,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 || f.mode != w.flow.mode
                 || f.actionable != w.flow.actionable
                 || f.filter != w.flow.filter
+                || f.repair_cli != w.flow.repair_cli
                 || f.cli != w.flow.cli
                 || shape(&g) != shape(&w.graph)
                 || g.edges != w.graph.edges;
@@ -512,10 +528,7 @@ fn folders(root: &Path, v: &Value) -> Result<Value> {
     Ok(json!({"path":dir,"dirs":dirs,"parent":if dir!=root{dir.parent()}else{None}}))
 }
 fn agent_kind(kind: &str) -> Result<()> {
-    ensure!(
-        matches!(kind, "codex" | "claude" | "opencode"),
-        "不支持的编程工具"
-    );
+    ensure!(matches!(kind, "codex" | "opencode"), "不支持的编程工具");
     Ok(())
 }
 fn test_bug() -> Value {
@@ -556,6 +569,13 @@ fn test_json(run: &TestRun) -> Value {
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     match field(&v, "op")? {
+        "selfcheck" => {
+            let data = s.data.clone();
+            let root = s.root.clone();
+            let online = s.im.is_some();
+            drop(s);
+            return Ok(check::suite(&data, &root, online).await);
+        }
         "ssh_status" => {
             drop(s);
             return Ok(ssh::status().await);
@@ -595,6 +615,52 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             return boards::meta(k, &b, field(&v, "project")?).await;
         }
         "folders" => return folders(&s.root, &v),
+        "models" => {
+            let kind = field(&v, "app")?;
+            agent_kind(kind)?;
+            drop(s);
+            return Ok(json!({"models":cli::models(kind).await?}));
+        }
+        "bind" | "probe" if matches!(v["app"].as_str(), Some("opencode" | "codex")) => {
+            let kind = field(&v, "app")?;
+            let old = s.data.apps.get(kind).map(|b| b.model.clone());
+            let model = if v["op"] == "bind" {
+                field(&v["binding"], "model")?.to_owned()
+            } else {
+                old.clone().context("未绑定工具")?
+            };
+            drop(s);
+            let info = providers::probe(kind, &Binding::default(), "").await?;
+            cli::verify(kind, &model).await?;
+            s = state.lock().await;
+            ensure!(
+                s.data.apps.get(kind).map(|b| b.model.clone()) == old,
+                "工具配置已更改，请刷新后重试"
+            );
+            let mut next = s.data.clone();
+            if old.as_ref() != Some(&model) {
+                for w in &mut next.works {
+                    if w.flow.repair_cli == kind && w.graph.has("repair") {
+                        ensure!(
+                            !w.running && w.pending.is_none(),
+                            "请先结束运行或处理待审批任务"
+                        );
+                        w.pause();
+                        w.revision += 1;
+                    }
+                }
+            }
+            next.apps.insert(
+                kind.into(),
+                Binding {
+                    info,
+                    model,
+                    ..Default::default()
+                },
+            );
+            next.persist()?;
+            s.data = next;
+        }
         "version" => {
             let kind = field(&v, "app")?;
             agent_kind(kind)?;
@@ -614,14 +680,10 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let _log = providers::install(&kind).await?;
             let info = providers::probe(&kind, &Binding::default(), "").await?;
             s = state.lock().await;
-            s.data.apps.insert(
-                kind.clone(),
-                Binding {
-                    info: format!("{info} · 服务端已安装"),
-                    ..Default::default()
-                },
-            );
-            s.data.persist()?;
+            if let Some(binding) = s.data.apps.get_mut(&kind) {
+                binding.info = info;
+                s.data.persist()?;
+            }
         }
         "test_send" => {
             let binding = s.data.apps.get("im").cloned().context("请先连接 TMM")?;

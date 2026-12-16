@@ -480,6 +480,41 @@ fn group_request(
         .header("token", &binding.api_token)
 }
 
+pub async fn probe_tmm_token(binding: &Binding) -> Result<()> {
+    ensure!(
+        !binding.api_token.trim().is_empty(),
+        "缺少 TMM 访问令牌，请重新扫码连接"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let response = group_request(&client, binding, "getGroups")
+        .json(&json!({"ids":[]}))
+        .send()
+        .await
+        .context("无法访问 TMM 服务")?;
+    let status = response.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        bail!(
+            "TMM 访问令牌已过期或无效（{}），请重新扫码连接",
+            status.as_u16()
+        );
+    }
+    ensure!(status.is_success(), "TMM 服务返回 {}", status.as_u16());
+    let body: Value = response.json().await.context("TMM 返回格式异常")?;
+    ensure!(
+        matches!(body["code"].as_i64(), Some(0 | 200)),
+        "TMM 访问令牌已失效，请重新扫码连接{}",
+        body["msg"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("：{s}"))
+            .unwrap_or_default()
+    );
+    Ok(())
+}
+
 pub async fn members(binding: &Binding, chat: &str) -> Result<Value> {
     if let Some(pair) = chat.strip_prefix("s_") {
         let (a, b) = pair.split_once('_').context("单聊编号无效")?;

@@ -8,6 +8,7 @@ use tokio::time::timeout;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Binding {
+    pub model: String,
     pub url: String,
     pub account: String,
     pub secret: String,
@@ -103,6 +104,17 @@ pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result
         )
     }
 }
+fn auth_failure(name: &str, error: anyhow::Error) -> anyhow::Error {
+    let message = error.to_string();
+    if let Some(code) = ["401", "403"]
+        .into_iter()
+        .find(|code| message.contains(code))
+    {
+        anyhow::anyhow!("{name} 凭据已过期或无权访问（{code}），请重新绑定")
+    } else {
+        error
+    }
+}
 pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
     match kind {
         "tapd" => {
@@ -111,18 +123,26 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
                 ("limit", "1"),
                 ("fields", "id"),
             ]))
-            .await?;
+            .await
+            .map_err(|e| auth_failure("TAPD", e))?;
+            let detail = body["info"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("：{s}"))
+                .unwrap_or_default();
             ensure!(
                 body["status"] == 1 || body["status"] == "1",
-                "TAPD 鉴权失败，请检查账号和项目权限"
+                "TAPD 凭据已过期或无效，请重新绑定{detail}"
             );
             Ok(format!("项目 {project} 可访问"))
         }
         "jira" => {
-            let me = fetch(request(format!("{}/rest/api/2/myself", https(&b.url)?), b)?).await?;
+            let me = fetch(request(format!("{}/rest/api/2/myself", https(&b.url)?), b)?)
+                .await
+                .map_err(|e| auth_failure("Jira", e))?;
             Ok(me["displayName"].as_str().context("Jira 账户无效")?.into())
         }
-        "codex" | "claude" | "opencode" => {
+        "codex" | "opencode" => {
             let out = timeout(
                 Duration::from_secs(8),
                 tokio::process::Command::new(kind)
@@ -147,7 +167,7 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
 }
 
 pub fn installed(kind: &str) -> bool {
-    if !matches!(kind, "codex" | "claude" | "opencode") {
+    if !matches!(kind, "codex" | "opencode") {
         return false;
     }
     env::var_os("PATH")
@@ -166,7 +186,6 @@ pub fn installed(kind: &str) -> bool {
 fn package(kind: &str) -> Result<&'static str> {
     Ok(match kind {
         "codex" => "@openai/codex",
-        "claude" => "@anthropic-ai/claude-code",
         "opencode" => "opencode-ai",
         _ => bail!("不支持的编程工具"),
     })
@@ -225,7 +244,9 @@ pub async fn install(kind: &str) -> Result<String> {
     let output = timeout(
         Duration::from_secs(300),
         Command::new("npm")
-            .args(["install", "--global", "--no-audit", "--no-fund", package])
+            .args(["install", "--global", "--no-audit", "--no-fund"])
+            .args((kind == "opencode").then_some("--allow-scripts=opencode-ai"))
+            .arg(package)
             .env("npm_config_update_notifier", "false")
             .stdin(Stdio::null())
             .kill_on_drop(true)

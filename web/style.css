@@ -269,8 +269,20 @@ i svg {
   background: #1b4039;
   color: #60debd;
 }
-.claude {
-  color: coral;
+.opencode {
+  background: #253344;
+  color: #96ccfa;
+}
+.modelName {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.appTile .modelName {
+  color: var(--purple);
+  font-size: 12px;
 }
 .icon {
   width: 32px;
@@ -536,6 +548,30 @@ article,
 .grow {
   display: block;
   text-align: left;
+}
+.row:has(> .grow) {
+  position: relative;
+  transition:
+    background 0.16s,
+    border-color 0.16s;
+}
+.row > .grow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 13px;
+  z-index: 1;
+}
+.row:has(> .grow:hover) {
+  background: #29292f;
+  border-color: #44444f;
+}
+.row > .grow:hover {
+  background: transparent;
+}
+.row:has(> .grow) > button:not(.grow) {
+  position: relative;
+  z-index: 2;
 }
 .row > svg {
   width: 17px;
@@ -1247,7 +1283,7 @@ main {
   border-color: #746799;
   background: transparent;
 }
-.returnCanvas {
+.pageBack {
   font-size: 13px;
   color: #c6b7ff;
 }
@@ -1883,4 +1919,139 @@ aside button {
 }
 .sshSteps li + li {
   margin-top: 8px;
+}
+.selfCheckProblem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border: 1px solid #5c4a2e;
+  border-radius: 12px;
+  background: #2b251c;
+  color: #f0cf9d;
+}
+.selfCheckProblem > div {
+  flex: 1;
+  min-width: 0;
+}
+.selfCheckProblem strong {
+  display: block;
+  font-size: 13px;
+}
+.selfCheckProblem p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #d9bc8b;
+}
+.selfCheckProblem button {
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid #6b5737;
+  color: #f0cf9d;
+  font-size: 12px;
+}
+.selfCheckSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  margin: 16px 0;
+  border: 1px solid #34494a;
+  border-radius: 13px;
+  background: #1d2a2a;
+}
+.selfCheckSummary.bad {
+  border-color: #553b3b;
+  background: #2a1e1e;
+}
+.selfCheckSummary strong {
+  display: block;
+  font-size: 16px;
+}
+.selfCheckSummary.ok strong {
+  color: #6fe0bb;
+}
+.selfCheckSummary.bad strong {
+  color: #ff9d9d;
+}
+.selfCheckSummary small {
+  color: #b9b8c4;
+}
+.selfCheckSummary button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 7px 11px;
+  border: 1px solid #3d3d48;
+  color: #c9c8d3;
+  font-size: 12px;
+}
+.selfCheckErrors {
+  margin: 0 0 16px;
+  padding: 12px 16px 12px 32px;
+  border: 1px solid #4b3535;
+  border-radius: 11px;
+  background: #261c1c;
+  color: #f0b4b4;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.checkGroup {
+  margin-bottom: 18px;
+}
+.checkGroupHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: 0 0 8px 2px;
+}
+.checkGroupHead strong {
+  font-size: 14px;
+}
+.checkGroupHead small {
+  color: #8f8f9c;
+  font-size: 12px;
+  margin: 0 0 0 auto;
+}
+.checkGroupHead b.ok {
+  color: #6fe0bb;
+  background: #1c4037;
+}
+.checkGroupHead b.bad {
+  color: #ff9d9d;
+  background: #4b2727;
+}
+.content .row.checkItem {
+  margin-bottom: 8px;
+  padding: 13px 16px;
+  gap: 12px;
+}
+.content .row.checkItem > div {
+  flex: 1;
+  min-width: 0;
+}
+.checkItem.ok svg:first-child {
+  color: #62d9b0;
+}
+.checkItem.bad {
+  border-color: #4c3737;
+}
+.checkItem.bad svg:first-child {
+  color: #ff9191;
+}
+.checkItem > svg:last-child {
+  color: #7f7f8d;
+}
+.checkItem small {
+  color: #a8a7b4;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.checkNode .branches b:last-child {
+  color: #ff9d9d;
+  background: #4a2525;
 }

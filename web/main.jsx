@@ -36,6 +36,7 @@ import {
   Map as MapIcon,
   Unplug,
   ArrowRight,
+  ArrowLeft,
   Folder,
   Ellipsis,
   LoaderCircle,
@@ -66,9 +67,9 @@ const names = {
   jira: "Jira",
   im: "TMM IM",
   codex: "Codex CLI",
-  claude: "Claude Code",
   opencode: "OpenCode",
 };
+const tools = ["codex", "opencode"];
 const timer = (m) =>
   m === 0
     ? "手动触发"
@@ -131,8 +132,9 @@ const specs = {
   timer: ["触发器", CalendarClock, "orange", "按周期或手动运行"],
   issue: ["缺陷扫描", Box, "tapd", "读取 TAPD 或 Jira 事项"],
   condition: ["变更判断", Split, "purple", "按状态和变更分支"],
+  check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
   approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
-  repair: ["Codex 修复", SquareTerminal, "purple", "在绑定目录中修改代码"],
+  repair: ["代码修复", SquareTerminal, "purple", "在绑定目录中修改代码"],
   prompt: ["修复提示词", FileCheck2, "purple", "生成可复制的提示词"],
   note: ["备注", StickyNote, "orange", "将说明写入运行记录"],
   transition: ["状态流转", ArrowRightLeft, "mint", "更新看板状态"],
@@ -173,6 +175,7 @@ const initial = {
   project: "",
   filter: "",
   cli: "",
+  repair_cli: "codex",
 };
 function template(type) {
   const [name, , kinds] = templates[type];
@@ -255,6 +258,7 @@ function Card({ data, selected }) {
     timer: "触发器",
     issue: "事项来源",
     condition: "条件",
+    check: "自检",
     approval: "审批",
     repair: "处理",
     send: "TMM · 22",
@@ -270,6 +274,9 @@ function Card({ data, selected }) {
       {s.apps[app] ? <CircleCheck /> : <CircleAlert />}
       {s.apps[app] ? "已连接 " : "连接 "}
       {names[app]}
+      {s.apps[app]?.model && (
+        <span className="modelName">{s.apps[app].model}</span>
+      )}
       <ChevronRight />
     </button>
   );
@@ -347,6 +354,16 @@ function Card({ data, selected }) {
             <ChevronDown size={14} />
           </button>
         </>
+      ) : k === "check" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text || "应用套件是否就绪？"}
+          </button>
+          <div className="branches">
+            <b>通过</b>
+            <b>异常</b>
+          </div>
+        </>
       ) : k === "condition" ? (
         <>
           <button className="rule nodrag" onClick={edit}>
@@ -368,7 +385,7 @@ function Card({ data, selected }) {
                 : n.text || desc}
             </button>
             {k === "send" && conn("im")}
-            {k === "repair" && project && s.apps.codex && conn("codex")}
+            {k === "repair" && conn(f.repair_cli)}
             {k === "approval" && w.pending && (
               <button
                 className="connection nodrag"
@@ -412,7 +429,7 @@ function Card({ data, selected }) {
           }
         />
       )}
-      {k === "condition" ? (
+      {k === "condition" || k === "check" ? (
         <>
           <Handle
             type="source"
@@ -424,7 +441,10 @@ function Card({ data, selected }) {
             type="source"
             position={Position.Right}
             id="no"
-            style={{ top: 126, borderColor: "#9898a3" }}
+            style={{
+              top: 126,
+              borderColor: k === "check" ? "#e06c75" : "#9898a3",
+            }}
           />
         </>
       ) : (
@@ -495,7 +515,9 @@ function Canvas() {
           e.port === "yes"
             ? "#56c9ad"
             : e.port === "no"
-              ? "#8a8b99"
+              ? g.nodes.find((n) => n.id === e.source)?.kind === "check"
+                ? "#d97b7b"
+                : "#8a8b99"
               : "#a38af8",
         strokeWidth: 2.1,
       },
@@ -618,6 +640,7 @@ function Canvas() {
                 timer: "#b08243",
                 issue: "#578cd6",
                 condition: "#907ad3",
+                check: "#c08a48",
                 record: "#4aa68b",
                 repair: "#907ad3",
               })[n.data.node.kind] || "#676974"
@@ -890,6 +913,10 @@ const routes = [
   "settings",
   ...Object.keys(names),
 ];
+const parents = {
+  project: "projects",
+  task: "runs",
+};
 function useMeta(source, project) {
   const [meta, set] = useState({});
   useEffect(() => {
@@ -1776,7 +1803,9 @@ function Version({ app, installed, info, onStatus }) {
             onStatus?.(r.runnable);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (live) onStatus?.(false);
+        });
     return () => {
       live = false;
     };
@@ -1788,9 +1817,32 @@ function Version({ app, installed, info, onStatus }) {
 function Tool({ app, installing, install, bind }) {
   const { s, toast } = useApp();
   const installed = s.installed[app];
+  const saved = s.apps[app]?.model || "";
+  const [model, select] = useState(saved);
+  const [models, setModels] = useState([]);
+  const [error, fail] = useState("");
   const [latest, setLatest] = useState(null);
-  const [runnable, setRunnable] = useState(null);
   const [checking, check] = useState(false);
+  const [runnable, setRunnable] = useState(null);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    if (!runnable) return;
+    let live = true;
+    setModels([]);
+    fail("");
+    request({ op: "models", app })
+      .then(({ models }) => {
+        if (!live) return;
+        setModels(models);
+        select((old) => (models.includes(old) ? old : ""));
+      })
+      .catch((e) => {
+        if (live) fail(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [app, runnable, revision]);
   async function lookup() {
     check(true);
     try {
@@ -1807,6 +1859,7 @@ function Tool({ app, installing, install, bind }) {
         本机版本
         {installed ? (
           <Version
+            key={revision}
             app={app}
             installed
             info={s.apps[app]?.info}
@@ -1829,26 +1882,85 @@ function Tool({ app, installing, install, bind }) {
         </div>
       )}
       {runnable === false && (
-        <p className="danger">
-          已检测到 npm 包，但工具无法运行。请检查本机安装后重新验证。
-        </p>
+        <p className="danger">工具启动失败，请修复安装后重试。</p>
       )}
-      {installed && (
-        <button className="primary" onClick={bind}>
-          {s.apps[app] ? "重新验证" : "绑定工具"}
-        </button>
+      {runnable && (
+        <>
+          <div className="versionRow">
+            工作流模型
+            <button onClick={() => refresh((n) => n + 1)}>
+              <RefreshCw size={15} />
+              刷新模型
+            </button>
+          </div>
+          <select
+            aria-label="工作流模型"
+            value={model}
+            disabled={!models.length}
+            onChange={(e) => {
+              fail("");
+              select(e.target.value);
+            }}
+          >
+            <option value="" disabled>
+              {models.length
+                ? "选择模型"
+                : error
+                  ? "无法读取模型"
+                  : "正在读取模型…"}
+            </option>
+            {models.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </select>
+          {error && <p className="danger">{error}</p>}
+          {saved && models.length > 0 && !models.includes(saved) && (
+            <p className="warn">
+              已保存的模型 {saved} 不在当前列表中，请重新选择。
+            </p>
+          )}
+          <p>
+            验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存到服务端，供使用此工具的工作流调用。
+          </p>
+          {s.works.some(
+            (w) => w.enabled && has(w, "repair") && w.flow.repair_cli === app,
+          ) &&
+            model !== saved && (
+              <p className="warn">切换模型会暂停使用此工具的修复工作流。</p>
+            )}
+          <button
+            className="primary"
+            disabled={!models.includes(model)}
+            onClick={() => {
+              fail("");
+              bind(model, fail);
+            }}
+          >
+            {model && model === saved ? "重新验证模型" : "验证并保存模型"}
+          </button>
+        </>
       )}
-      {(!installed || latest?.update) && (
+      {(!installed || runnable === false || latest?.update) && (
         <button
-          className={installed ? "wide" : "primary"}
+          className={runnable ? "wide" : "primary"}
           disabled={installing}
-          onClick={install}
+          onClick={async () => {
+            if (await install()) {
+              setRunnable(null);
+              setLatest(null);
+              refresh((n) => n + 1);
+            }
+          }}
         >
           {installing
             ? "安装中…"
-            : installed
-              ? "更新至 " + latest.version + (s.apps[app] ? "" : " 并绑定")
-              : "安装并绑定"}
+            : !installed
+              ? "安装工具"
+              : runnable === false
+                ? "修复安装"
+                : "更新至 " + latest.version}
         </button>
       )}
     </>
@@ -1861,35 +1973,44 @@ function Applications() {
       {[
         ["事项来源", "tapd", "jira"],
         ["消息收件箱", "im"],
-        ["编程工具", "codex", "opencode", "claude"],
+        ["编程工具", ...tools],
       ].map(([group, ...keys]) => (
         <section key={group}>
           <h3>{group}</h3>
           <div className="appGrid">
             {keys.map((k) => {
               const a = s.apps[k],
-                connected = a && (k !== "im" || s.online),
-                installed =
-                  ["codex", "claude", "opencode"].includes(k) &&
-                  s.installed?.[k];
+                connected = tools.includes(k)
+                  ? a?.model && s.installed[k]
+                  : a && (k !== "im" || s.online),
+                installed = tools.includes(k) && s.installed?.[k];
               return (
                 <button className="appTile" key={k} onClick={() => open(k)}>
                   <Mark id={k} />
                   <div>
                     <strong>{names[k]}</strong>
-                    {["codex", "opencode", "claude"].includes(k) ? (
-                      <Version app={k} installed={installed} info={a?.info} />
+                    {tools.includes(k) ? (
+                      <>
+                        <Version app={k} installed={installed} info={a?.info} />
+                        {a?.model && (
+                          <small className="modelName" title={a.model}>
+                            {a.model}
+                          </small>
+                        )}
+                      </>
                     ) : (
                       <small>{a?.info || "未绑定"}</small>
                     )}
                   </div>
-                  <span className={connected || installed ? "success" : ""}>
+                  <span className={connected ? "success" : installed ? "warn" : ""}>
                     {connected
                       ? "已连接"
                       : a
-                        ? "待恢复"
+                        ? tools.includes(k)
+                          ? "待验证"
+                          : "待恢复"
                         : installed
-                          ? "已安装"
+                          ? "待验证"
                           : "未连接"}
                   </span>
                   <ChevronRight size={16} />
@@ -2302,11 +2423,113 @@ function CommunicationTest() {
     </>
   );
 }
+function SelfCheck() {
+  const { s, w, open } = useApp();
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await request({ op: "selfcheck" }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const label = (item) =>
+    item.kind === "project" && item.key ? s.label(item.key) : item.name;
+
+  return (
+    <>
+      <p>
+        检查应用套件是否满足运行：事项来源、项目目录、消息通知、编程工具至少各绑定一项，并验证已绑定项是否仍然可用。
+      </p>
+      {w.problem && (
+        <div className="selfCheckProblem">
+          <CircleAlert size={18} />
+          <div>
+            <strong>当前工作流还有配置问题</strong>
+            <p>{w.problem}</p>
+          </div>
+          <button type="button" onClick={() => open(null)}>
+            去画布修复
+          </button>
+        </div>
+      )}
+      {error && <p className="danger">{error}</p>}
+      {busy && !report && <p>正在验证应用套件…</p>}
+      {report && (
+        <>
+          <div className={"selfCheckSummary " + (report.ok ? "ok" : "bad")}>
+            <div>
+              <strong>{report.ok ? "应用套件就绪" : "应用套件存在异常"}</strong>
+              <small>{report.summary}</small>
+            </div>
+            <button type="button" disabled={busy} onClick={refresh}>
+              <RefreshCw size={15} />
+              {busy ? "检测中…" : "重新检测"}
+            </button>
+          </div>
+          {!report.ok && report.errors?.length > 0 && (
+            <ul className="selfCheckErrors">
+              {report.errors.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+          )}
+          {report.groups.map((group) => (
+            <section className="checkGroup" key={group.id}>
+              <div className="checkGroupHead">
+                <strong>{group.name}</strong>
+                <b className={group.ok ? "ok" : "bad"}>
+                  {group.ok ? "就绪" : "异常"}
+                </b>
+                <small>{group.hint}</small>
+              </div>
+              {group.items.map((item) => (
+                <button
+                  type="button"
+                  className={"row checkItem " + (item.ok ? "ok" : "bad")}
+                  key={item.id}
+                  disabled={!item.to}
+                  onClick={() => item.to && open(item.to)}
+                >
+                  {item.ok ? (
+                    <CircleCheck className="success" />
+                  ) : (
+                    <CircleAlert className="danger" />
+                  )}
+                  <div>
+                    {label(item)}
+                    <small>{item.message}</small>
+                  </div>
+                  {item.to && <ChevronRight />}
+                </button>
+              ))}
+            </section>
+          ))}
+        </>
+      )}
+      <button className="wide" onClick={() => open(null)}>
+        返回画布
+      </button>
+    </>
+  );
+}
 function Panel({ view, s, open, send, selected }) {
   const { w, save, toast, choose, create } = useApp(),
     f = w.flow,
     a = s.apps[view],
-    isCli = ["opencode", "codex", "claude"].includes(view);
+    isCli = tools.includes(view);
   const [draft, set] = useState({
       ...f,
       ...(view === "project" ? selected || { project: "" } : {}),
@@ -2332,8 +2555,8 @@ function Panel({ view, s, open, send, selected }) {
     setInstalling(true);
     try {
       if (await send({ op: "install", app: view })) {
-        open("apps");
-        toast(names[view] + " 已在服务端安装并绑定");
+        toast(names[view] + " 已安装，请验证模型");
+        return true;
       }
     } finally {
       setInstalling(false);
@@ -2389,9 +2612,14 @@ function Panel({ view, s, open, send, selected }) {
             app={view}
             installing={installing}
             install={installAgent}
-            bind={() =>
-              act({ op: a ? "probe" : "bind", app: view, binding: {} }, "apps")
-            }
+            bind={async (model, fail) => {
+              if (
+                await send({ op: "bind", app: view, binding: { model } }, fail)
+              ) {
+                open("apps");
+                toast("模型已验证并保存 · " + model);
+              }
+            }}
           />
         ) : view === "im" ? (
           <QR />
@@ -2760,6 +2988,24 @@ function Panel({ view, s, open, send, selected }) {
                 </button>
                 {draft.project && <BoardFields draft={draft} set={set} />}
               </>
+            ) : k === "check" ? (
+              <>
+                <p>
+                  检查应用套件是否满足运行：事项来源、项目目录、消息通知、编程工具至少各绑定一项，并实际验证凭据与连通性。
+                </p>
+                <p>
+                  通过走「通过」分支；存在缺失或验证失败走「异常」分支，可连接「发送卡片」向
+                  TMM 发送自检结果。
+                </p>
+                <label>
+                  节点备注（可选）
+                  <textarea
+                    value={text}
+                    placeholder="显示在自检节点上的说明"
+                    onChange={(e) => write(e.target.value)}
+                  />
+                </label>
+              </>
             ) : k === "send" ? (
               <SendEditor text={text} write={write} />
             ) : k === "transition" ? (
@@ -2774,18 +3020,25 @@ function Panel({ view, s, open, send, selected }) {
               <p>执行至此时结束当前分支。</p>
             ) : (
               <>
-                {k === "prompt" && (
+                {["prompt", "repair"].includes(k) && (
                   <label>
                     编程工具
                     <select
                       required
-                      value={draft.cli}
-                      onChange={(e) => edit("cli", e.target.value)}
+                      value={k === "repair" ? draft.repair_cli : draft.cli}
+                      onChange={(e) =>
+                        edit(
+                          k === "repair" ? "repair_cli" : "cli",
+                          e.target.value,
+                        )
+                      }
                     >
-                      <option value="">请选择</option>
-                      {["codex", "claude", "opencode"].map((id) => (
-                        <option disabled={!s.apps[id]} key={id} value={id}>
-                          {names[id]}
+                      <option value="" disabled>
+                        请选择
+                      </option>
+                      {tools.map((id) => (
+                        <option key={id} value={id}>
+                          {names[id]} · {s.apps[id]?.model || "待配置"}
                         </option>
                       ))}
                     </select>
@@ -2794,8 +3047,8 @@ function Panel({ view, s, open, send, selected }) {
                 {k === "repair" && (
                   <>
                     <p>
-                      直接在绑定目录内运行 Codex
-                      CLI。相同缺陷版本只执行一次。需要人工确认时，在上游插入审批节点。
+                      直接在绑定目录内运行 {names[draft.repair_cli]}
+                      。相同缺陷版本只执行一次。需要人工确认时，在上游插入审批节点。
                     </p>
                     <p>
                       {s.projects.find(
@@ -2809,13 +3062,13 @@ function Panel({ view, s, open, send, selected }) {
                     >
                       管理目录绑定
                     </button>
-                    {!s.apps.codex && (
+                    {!s.apps[draft.repair_cli]?.model && (
                       <button
                         type="button"
                         className="back"
-                        onClick={() => open("codex")}
+                        onClick={() => open(draft.repair_cli)}
                       >
-                        连接 Codex CLI
+                        配置 {names[draft.repair_cli]} 模型
                       </button>
                     )}
                   </>
@@ -2846,63 +3099,7 @@ function Panel({ view, s, open, send, selected }) {
       </>
     );
   }
-  if (view === "check")
-    return (
-      <>
-        <p>{w.problem || "节点与绑定检查通过，运行时将验证外部接口。"}</p>
-        {has(w, "issue") && (
-          <>
-            {item(
-              <Mark id={f.source} />,
-              names[f.source],
-              s.apps[f.source]?.info || "去连接事项来源",
-              f.source,
-              s.apps[f.source],
-            )}
-            {item(
-              <i className="purple">
-                <Folder />
-              </i>,
-              s.label(f.source + "/" + f.project),
-              s.projects.find(
-                (x) => x.key === f.source + "/" + f.project && x.valid,
-              )?.path || "选择服务端目录",
-              "project",
-              s.projects.some(
-                (x) => x.key === f.source + "/" + f.project && x.valid,
-              ),
-            )}
-          </>
-        )}
-        {has(w, "repair") &&
-          item(
-            <Mark id="codex" />,
-            "Codex CLI",
-            s.apps.codex?.info || "去连接",
-            "codex",
-            s.apps.codex,
-          )}
-        {has(w, "prompt") &&
-          item(
-            <SquareTerminal />,
-            "提示词工具",
-            names[f.cli] || "请配置节点",
-            "apps",
-            s.apps[f.cli],
-          )}
-        {has(w, "send") &&
-          item(
-            <Mark id="im" />,
-            "TMM IM",
-            s.online ? "已连接 · 发送节点将使用所选会话" : "重新扫码连接 TMM",
-            "im",
-            s.online,
-          )}
-        <button className="wide" onClick={() => open(null)}>
-          返回画布
-        </button>
-      </>
-    );
+  if (view === "check") return <SelfCheck />;
   if (view === "task") return <TaskDetails key={selected} id={selected} />;
   if (view === "runs")
     return (
@@ -2928,7 +3125,9 @@ function Panel({ view, s, open, send, selected }) {
                   ?.path
               }
             </p>
-            {has(w, "repair") && <p>通过后可能直接调用 Codex 修改此目录。</p>}
+            {has(w, "repair") && (
+              <p>通过后可能直接调用 {names[f.repair_cli]} 修改此目录。</p>
+            )}
             {!w.pending.card && (
               <button
                 className="primary"
@@ -2995,6 +3194,11 @@ function Panel({ view, s, open, send, selected }) {
                   复制提示词
                 </button>
               </>
+            )}
+            {r.model && (
+              <small>
+                {names[r.cli]} · {r.model}
+              </small>
             )}
             {r.output && <pre>{r.output}</pre>}
           </article>
@@ -3186,9 +3390,14 @@ function App() {
     if (routes.includes(view) || !view) {
       const hash =
         view === "task" ? "#task/" + selected : "#" + (view || "works");
-      if (location.hash !== hash) history.pushState({}, "", hash);
+      if (location.hash !== hash)
+        history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
     }
     show({ view, selected });
+  }
+  function back(fallback) {
+    if (history.state?.sw) history.back();
+    else open(fallback);
   }
   function choose(id, to) {
     localStorage.workflow = id;
@@ -3206,7 +3415,7 @@ function App() {
     clearTimeout(faultTimer.current);
     faultTimer.current = setTimeout(() => setFaults([]), 5000);
   }
-  async function send(v) {
+  async function send(v, onError) {
     const quiet = v.op === "state";
     if (quiet && lock.current) return;
     lock.current++;
@@ -3217,7 +3426,7 @@ function App() {
       if (!quiet || turn === sequence.current) set(data);
       return data;
     } catch (e) {
-      toast(e.message);
+      (onError || toast)(e.message);
       return false;
     } finally {
       lock.current--;
@@ -3234,8 +3443,11 @@ function App() {
         e.key === "Escape" &&
         !document.querySelector("dialog[open]") &&
         location.hash !== "#ssh"
-      )
-        open(Object.hasOwn(names, location.hash.slice(1)) ? "apps" : null);
+      ) {
+        const hash = location.hash.slice(1);
+        if (parents[hash]) back(parents[hash]);
+        else open(Object.hasOwn(names, hash) ? "apps" : null);
+      }
     };
     window.addEventListener("keydown", esc);
     return () => {
@@ -3305,7 +3517,11 @@ function App() {
       );
       if (
         !confirm(
-          "此工作流可调用 Codex CLI 直接修改 " +
+          "此工作流可调用 " +
+            names[w.flow.repair_cli] +
+            " · " +
+            s.apps[w.flow.repair_cli]?.model +
+            " 直接修改 " +
             p.path +
             " 中的代码。" +
             (op === "enable" ? "定时运行会在后续命中时继续处理。" : "") +
@@ -3359,10 +3575,15 @@ function App() {
             <>
               <strong>{titles[base]}</strong>
               <div className="spacer" />
-              <button className="returnCanvas" onClick={() => open(null)}>
-                返回画布
-                <ArrowRight size={16} />
-              </button>
+              {parents[view] && (
+                <button
+                  className="pageBack"
+                  onClick={() => back(parents[view])}
+                >
+                  <ArrowLeft size={16} />
+                  返回
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -3420,7 +3641,10 @@ function App() {
             </button>
           ))}
           <div className="spacer" />
-          <button onClick={() => open("check")}>
+          <button
+            className={section === "check" ? "active" : ""}
+            onClick={() => open("check")}
+          >
             <Activity size={21} />
             自检
           </button>
@@ -3430,7 +3654,15 @@ function App() {
             <div className={"content " + base}>
               {view !== "runs" && <h1>{titles[base]}</h1>}
               {base === "apps" && (
-                <p>管理服务端连接 · 已连接 {Object.keys(s.apps).length} / 6</p>
+                <p>
+                  管理服务端连接 · 已连接{" "}
+                  {
+                    Object.keys(s.apps).filter(
+                      (k) => !tools.includes(k) || s.apps[k].model,
+                    ).length
+                  }{" "}
+                  / 5
+                </p>
               )}
               {view === "runs" && (
                 <select

@@ -104,6 +104,7 @@ pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value
         }
         .into(),
         info: "扫码已确认".into(),
+        ..Default::default()
     };
     #[cfg(feature = "mailbox")]
     if let Some(im) = s.im.take() {

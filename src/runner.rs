@@ -1,6 +1,4 @@
 use super::*;
-use std::process::Stdio;
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +13,7 @@ pub struct Job {
     pub at: u64,
     pub message: String,
     pub bug: Value,
+    pub check: Value,
     cursor: Option<String>,
     trace: Vec<String>,
     prompt: String,
@@ -173,7 +172,12 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         if let Some(obj) = job.bug.as_object_mut() {
             obj.remove("description");
         }
-        w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":w.flow.cli}));
+        let tool = if w.graph.has("repair") {
+            &w.flow.repair_cli
+        } else {
+            &w.flow.cli
+        };
+        w.log(json!({"taskId":job.task_id,"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":tool,"model":cfg.apps.get(tool).map(|b|&b.model)}));
         if let Err(e) = s.data.persist() {
             eprintln!("保存运行记录失败 {e}");
         }
@@ -243,11 +247,15 @@ async fn execute(
             }
             "send" => {
                 let model = cards::model(&n.text, &cfg.apps["im"].account)?;
+                let from_check = j.bugs.is_empty() && !j.check.is_null();
                 if j.bugs.is_empty() {
-                    return Ok(("skip", "无匹配缺陷".into()));
+                    if j.check.is_null() {
+                        return Ok(("skip", "无匹配缺陷".into()));
+                    }
+                    j.bugs = vec![check::bug(&j.check)];
                 }
                 let (im, shared) = mailbox.context("请重新连接 TMM")?;
-                if f.source == "tapd" && n.text.contains(".assets}") {
+                if !j.issue.is_empty() && f.source == "tapd" && n.text.contains(".assets}") {
                     for bug in &mut j.bugs {
                         bug["assets"] =
                             boards::assets(&cfg.apps["tapd"], &f.project, field(bug, "id")?)
@@ -270,7 +278,11 @@ async fn execute(
                 }
                 j.sent = true;
                 j.card = cards::send(im, model, &j.bugs, &j.task_id).await?;
-                msg = format!("已发送 {} 条缺陷到 TMM", j.bugs.len());
+                msg = if from_check {
+                    format!("已发送自检结果到 TMM（{} 条）", j.bugs.len())
+                } else {
+                    format!("已发送 {} 条缺陷到 TMM", j.bugs.len())
+                };
                 j.trace.push(msg.clone());
                 if j.card.is_some() {
                     j.id = uid();
@@ -279,6 +291,38 @@ async fn execute(
                     return Ok(("pending", j.message.clone()));
                 }
                 "发送卡片"
+            }
+            "check" => {
+                let report = check::suite(cfg, root, mailbox.is_some()).await;
+                let ok = report["ok"] == true;
+                let errors: Vec<_> = report["errors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let summary = if ok {
+                    report["summary"]
+                        .as_str()
+                        .unwrap_or("应用套件就绪")
+                        .to_owned()
+                } else if errors.is_empty() {
+                    "应用自检发现异常".to_owned()
+                } else {
+                    format!("应用自检发现 {} 项异常：{}", errors.len(), errors.join("；"))
+                };
+                if !n.text.trim().is_empty() {
+                    j.trace.push(format!("自检备注：{}", n.text.trim()));
+                }
+                j.trace.push(summary.clone());
+                j.check = report;
+                port = if ok { "yes" } else { "no" };
+                msg = summary;
+                if !ok && w.graph.next(&id, "no").is_none() {
+                    return Ok(("skip", msg));
+                }
+                if ok { "自检通过" } else { "自检异常" }
             }
             "condition" => {
                 let filter = if n.text.is_empty() {
@@ -337,10 +381,13 @@ async fn execute(
                         "审批期间缺陷已变化，请重新运行"
                     );
                 }
-                j.output = repair("codex", &path, &prompt(f, &j.bug, &n.text)).await?;
+                let tool = &f.repair_cli;
+                let model = &cfg.apps.get(tool).context("未绑定编程工具")?.model;
+                j.trace.push(format!("{tool} · {model}"));
+                j.output = cli::repair(tool, model, &path, &prompt(f, &j.bug, &n.text)).await?;
                 w.repaired = j.bug.clone();
-                msg = "Codex 执行结束，请检查改动与测试结果".into();
-                "Codex CLI"
+                msg = format!("{tool} 执行结束，请检查改动与测试结果");
+                "执行修复"
             }
             "transition" => {
                 cfg.bound(f, root)?;
@@ -382,70 +429,9 @@ fn prompt(f: &Flow, bug: &Value, text: &str) -> String {
         f.source, f.project, f.id
     )
 }
-async fn repair(program: &str, path: &str, input: &str) -> Result<String> {
-    let mut child = Command::new(program)
-        .current_dir(path)
-        .args([
-            "exec",
-            "--ephemeral",
-            "--sandbox",
-            "workspace-write",
-            "--cd",
-            path,
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("请安装并绑定 Codex CLI")?;
-    let mut stdin = child.stdin.take().context("无法打开 Codex 输入")?;
-    let output = timeout(Duration::from_secs(1200), async move {
-        stdin.write_all(input.as_bytes()).await?;
-        drop(stdin);
-        child.wait_with_output().await
-    })
-    .await
-    .context("修复超时，请检查工作区")??;
-    ensure!(
-        output.status.success(),
-        "Codex 退出异常 {}，请检查 CLI 登录、项目权限和 Git 仓库",
-        output.status
-    );
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .chars()
-        .take(8000)
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[tokio::test]
-    async fn cli_receives_bound_path_and_untrusted_text_on_stdin() {
-        let path = env::temp_dir().join(uid());
-        fs::create_dir(&path).unwrap();
-        let cli = path.join("test-cli");
-        fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\"\ncat\n").unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        let dir = path.canonicalize().unwrap();
-        let dir = dir.to_str().unwrap();
-        let result = repair(cli.to_str().unwrap(), dir, "test $(echo 42)")
-            .await
-            .unwrap();
-        assert_eq!(
-            result,
-            format!(
-                "{dir}\nexec\n--ephemeral\n--sandbox\nworkspace-write\n--cd\n{dir}\n-\ntest $(echo 42)"
-            )
-        );
-        fs::remove_file(cli).unwrap();
-        fs::remove_dir(path).unwrap();
-    }
-
     #[tokio::test]
     async fn condition_skip_then_approval_round_trip() {
         let mut w = Work {
@@ -515,5 +501,46 @@ mod tests {
                 .0,
             "skip"
         );
+    }
+
+    #[tokio::test]
+    async fn check_node_branches_on_suite_result() {
+        let graph = Graph {
+            nodes: vec![
+                serde_json::from_value(json!({"id":"t","kind":"timer","x":0,"y":0,"text":""}))
+                    .unwrap(),
+                serde_json::from_value(json!({"id":"c","kind":"check","x":0,"y":0,"text":""}))
+                    .unwrap(),
+                serde_json::from_value(json!({"id":"r","kind":"record","x":0,"y":0,"text":""}))
+                    .unwrap(),
+            ],
+            edges: vec![
+                graph::Edge {
+                    source: "t".into(),
+                    target: "c".into(),
+                    port: "out".into(),
+                },
+                graph::Edge {
+                    source: "c".into(),
+                    target: "r".into(),
+                    port: "no".into(),
+                },
+            ],
+        };
+        let mut w = Work {
+            graph,
+            ..Default::default()
+        };
+        w.graph.validate(true).unwrap();
+        let mut job = Job {
+            cursor: Some("t".into()),
+            ..Default::default()
+        };
+        let result = execute(&mut w, &Data::default(), Path::new("."), &mut job, None)
+            .await
+            .unwrap();
+        assert_eq!(result.0, "hit");
+        assert_eq!(job.check["ok"], false);
+        assert_eq!(job.trace.last().unwrap(), "记录结果");
     }
 }

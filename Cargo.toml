@@ -4,6 +4,7 @@ version="0.1.0"
 edition="2024"
 
 [dependencies]
+tempfile="3"
 ring = "0.17"
 semver = "1"
 portable-pty = "0.9"
