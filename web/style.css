@@ -88,7 +88,7 @@ u {
   flex: 1;
 }
 header,
-aside {
+.shell > aside {
   position: fixed;
   background: #17171a;
   z-index: 2;
@@ -153,7 +153,7 @@ header {
 .toggle .on:before {
   margin-left: auto;
 }
-aside {
+.shell > aside {
   inset: var(--bar) auto 0 0;
   width: var(--side);
   border-right: 1px solid var(--line);
@@ -162,7 +162,7 @@ aside {
   flex-direction: column;
   gap: 11px;
 }
-aside button {
+.shell > aside button {
   height: 58px;
   flex-direction: column;
   gap: 5px;
@@ -170,7 +170,7 @@ aside button {
   font-size: 12px;
   border-radius: 11px;
 }
-aside button.active {
+.shell > aside button.active {
   background: #302940;
   color: #b299ff;
 }
@@ -784,7 +784,7 @@ pre {
     padding: 0 10px;
     font-size: 12px;
   }
-  aside {
+  .shell > aside {
     inset: auto 0 0;
     width: auto;
     height: 66px;
@@ -792,10 +792,10 @@ pre {
     justify-content: space-evenly;
     padding: 3px;
   }
-  aside button {
+  .shell > aside button {
     width: 52px;
   }
-  aside .spacer {
+  .shell > aside .spacer {
     display: none;
   }
   main {
@@ -2364,17 +2364,17 @@ main {
   padding: 12px;
   overflow: hidden;
 }
-aside {
+.shell > aside {
   overflow: auto;
 }
-aside button {
+.shell > aside button {
   flex: none;
 }
 @media (max-width: 650px) {
-  aside {
+  .shell > aside {
     gap: 1px;
   }
-  aside button {
+  .shell > aside button {
     width: 12%;
     font-size: 11px;
   }
@@ -4038,15 +4038,38 @@ aside button {
 }
 
 .historyTree {
+  position: relative;
   display: grid;
-  gap: 6px;
+  gap: 8px;
+  padding-left: 12px;
+}
+
+.historyTree::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: #30313d;
 }
 
 .historyBranch {
+  position: relative;
   overflow: hidden;
   border: 1px solid #30313a;
   border-radius: 10px;
   background: #1e1f25;
+}
+
+.historyBranch::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: -9px;
+  width: 8px;
+  height: 1px;
+  background: #30313d;
 }
 
 .historyBranch.active {
@@ -4183,23 +4206,52 @@ aside button {
 .historyBranchBody {
   display: grid;
   gap: 8px;
-  padding: 8px 9px 9px 15px;
+  padding: 8px 9px 10px 14px;
   border-top: 1px solid #2f3039;
 }
 
 .historyTreeSteps {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  padding-left: 16px;
+}
+
+.historyTreeSteps::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 10px;
+  left: 5px;
+  width: 1px;
+  background: #343542;
+}
+
+.historyTreeNode {
+  position: relative;
   display: grid;
   gap: 1px;
+}
+
+.historyTreeNode::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: -11px;
+  width: 10px;
+  height: 1px;
+  background: #343542;
 }
 
 .historyTreeStep {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  padding: 5px 4px 5px 0;
+  min-height: 28px;
+  padding: 4px 5px;
   border-radius: 6px;
   background: transparent;
   text-align: left;
@@ -4209,27 +4261,11 @@ aside button {
   background: #ffffff08;
 }
 
-.treeRail {
-  position: absolute;
-  top: -6px;
-  bottom: -7px;
-  left: 3px;
-  width: 1px;
-  background: #34353f;
-}
-
-.historyTreeStep:first-child .treeRail {
-  top: 9px;
-}
-
-.historyTreeStep:last-child .treeRail {
-  bottom: 50%;
-}
-
 .historyTreeStep .stepDot {
   position: relative;
   z-index: 1;
-  margin-top: 4px;
+  flex: none;
+  margin-top: 0;
 }
 
 .historyStepText {
@@ -4250,7 +4286,7 @@ aside button {
   margin: 0;
   overflow: hidden;
   color: #9290a3;
-  font-size: 10.5px;
+  font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4281,9 +4317,52 @@ aside button {
   color: #ff999e;
 }
 
+.historyStepChildren {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  margin-left: 10px;
+  padding: 2px 0 4px 11px;
+  border-left: 1px solid #30313f;
+}
+
+.historyTreeChild {
+  position: relative;
+  padding: 2px 4px;
+  color: #aaa7ba;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.historyTreeChild::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  left: -11px;
+  width: 9px;
+  height: 1px;
+  background: #30313f;
+}
+
+.historyTreeChildText {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.historyStepIssues {
+  display: grid;
+  gap: 4px;
+  padding-left: 2px;
+}
+
+.historyStepIssues .historyIssueRow {
+  margin-left: 4px;
+}
+
 .historyIssueSection {
   display: grid;
   gap: 4px;
+  margin-left: 10px;
   padding-top: 8px;
   border-top: 1px dashed #33343d;
 }
@@ -4347,41 +4426,6 @@ aside button {
   padding: 16px 8px;
   color: #9694a8;
   font-size: 12px;
-}
-
-.historyArchives {
-  margin-top: 2px;
-}
-
-.historyDock .archiveSection {
-  margin-top: 4px;
-  padding-top: 10px;
-}
-
-.historyDock .archiveSection > summary {
-  font-size: 12px;
-}
-
-.historyDock .archiveSection > p {
-  margin: 4px 0 8px;
-  font-size: 11px;
-}
-
-.historyDock .archiveHead {
-  gap: 8px;
-  padding: 9px;
-}
-
-.historyDock .archiveName strong {
-  font-size: 11.5px;
-}
-
-.historyDock .archiveAction {
-  display: none;
-}
-
-.historyDock .archiveBody {
-  padding: 0 9px 9px;
 }
 
 .hoverTip {
@@ -4774,6 +4818,152 @@ aside button {
   width: min(760px, 90vw);
 }
 
+/* Settings layout */
+.content.settings {
+  max-width: 1080px;
+}
+
+.settingsLayout {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+  margin-top: 22px;
+}
+
+.settingsNav {
+  position: sticky;
+  top: 24px;
+  display: grid;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid #33343f;
+  border-radius: 14px;
+  background: #1b1c21;
+}
+
+.settingsNav button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 10px;
+  background: transparent;
+  color: #aaa8b9;
+  text-align: left;
+}
+
+.settingsNav button:hover {
+  background: #24242c;
+  color: #fff;
+}
+
+.settingsNav button.active {
+  background: #302a42;
+  color: #d9ccff;
+}
+
+.settingsNav button > svg {
+  flex: none;
+  color: inherit;
+}
+
+.settingsNav button > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.settingsNav button strong {
+  color: inherit;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.settingsNav button small {
+  margin: 0;
+  overflow: hidden;
+  color: #8f8d9e;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settingsNav button.active small {
+  color: #b5a8db;
+}
+
+.settingsCount {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #4b4168;
+  color: #e1d6ff;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.settingsPane {
+  min-width: 0;
+  padding: 22px 24px 26px;
+  border: 1px solid #33343f;
+  border-radius: 14px;
+  background: #1b1c21;
+}
+
+.settingsPaneHead {
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #30303a;
+}
+
+.settingsPaneHead h2 {
+  margin: 0 0 6px;
+  color: #f0edf7;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.settingsPaneHead p {
+  margin: 0;
+  color: #9997a8;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.settingsPane .security {
+  max-width: none;
+  margin: 0;
+}
+
+.settingsPane .security form > label:first-child {
+  margin-top: 0;
+}
+
+.settingsPane .security .wide {
+  margin-top: 14px;
+}
+
+.settingsPane .archiveList {
+  margin-top: 0;
+}
+
+.archiveEmbedded {
+  display: block;
+}
+
+.archiveEmpty {
+  padding: 34px 16px;
+  border: 1px dashed #343541;
+  border-radius: 10px;
+  color: #8f8d9e;
+  font-size: 12.5px;
+  text-align: center;
+}
+
 @media (max-width: 900px) {
   .historyDock {
     width: 284px;
@@ -4784,6 +4974,21 @@ aside button {
     padding: 0 9px;
     gap: 0;
     font-size: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .settingsLayout {
+    grid-template-columns: 1fr;
+  }
+
+  .settingsNav {
+    position: static;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .settingsNav button small {
+    display: none;
   }
 }
 

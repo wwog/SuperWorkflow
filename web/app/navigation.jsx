@@ -47,6 +47,8 @@ export function readPage() {
     return { view: "history", selected: hash.slice(8) };
   if (hash.startsWith("task/"))
     return { view: "history", selected: hash.slice(5) };
+  if (hash.startsWith("settings/"))
+    return { view: "settings", selected: hash.slice(9) };
   if (hash === "history" || hash === "runs") return { view: "history" };
   if (hash === "project") return { view: "projects" };
   return {

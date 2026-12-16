@@ -14,7 +14,8 @@ export function Panel({ view, selected }) {
   if (view === "agents") return <Agents />;
   if (view === "agent") return <Agent key={selected} id={selected} />;
   if (view === "approvals") return <Approvals />;
-  if (view === "settings") return <Security toast={toast} />;
+  if (view === "settings")
+    return <Security toast={toast} selected={selected} />;
   if (view === "ssh") return <Ssh />;
   if (view === "apps") return <Applications />;
   if (view === "check") return <SelfCheck />;

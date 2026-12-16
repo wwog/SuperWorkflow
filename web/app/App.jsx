@@ -32,7 +32,6 @@ import { names, tools } from "../applications/catalog";
 import { Applications } from "../applications/Applications";
 import { Panel } from "./Panel";
 import { useRuntime, Inbox, Badge } from "../runtime/Runtime";
-import { Archives } from "../runs/Archives";
 export function App() {
   const runtime = useRuntime();
   const agentCount = runtime.data?.projects.reduce(
@@ -74,7 +73,9 @@ export function App() {
           ? "#history" + (selected ? "/" + selected : "")
           : view === "agent"
             ? "#agent/" + selected
-            : "#" + (view || "works");
+            : view === "settings" && selected
+              ? "#settings/" + selected
+              : "#" + (view || "works");
       if (location.hash !== hash)
         history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
     }
@@ -446,8 +447,19 @@ export function App() {
               <main className="emptyMain">
                 {view === "history" ? (
                   <div className="emptyWorkspace historyEmptyPage">
+                    <span className="emptyIcon">
+                      <History size={24} />
+                    </span>
                     <h2>执行历史</h2>
-                    <Archives />
+                    <p>选择工作流后可查看其执行历史。已归档的工作流请在设置中查看。</p>
+                    {s.archives?.length > 0 && (
+                      <button
+                        className="wide"
+                        onClick={() => open("settings", "archives")}
+                      >
+                        前往设置查看归档（{s.archives.length}）
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="emptyWorkspace">
@@ -463,7 +475,7 @@ export function App() {
                     {s.archives?.length > 0 && (
                       <button
                         className="wide"
-                        onClick={() => open("history")}
+                        onClick={() => open("settings", "archives")}
                       >
                         查看已归档记录（{s.archives.length}）
                       </button>

@@ -15,7 +15,6 @@ import {
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
 import { useCanvas } from "../workflow/canvasContext";
-import { Archives } from "./Archives";
 
 export const historyStates = {
   hit: "已完成",
@@ -402,6 +401,7 @@ function HistoryIssueRow({ issue, onIssue }) {
 
 function HistoryBranch({
   item,
+  index,
   active,
   detail,
   onSelect,
@@ -424,6 +424,17 @@ function HistoryBranch({
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
   const state = latest?.state || item.state;
   const title = latest?.bug?.title || item.title || item.msg;
+  const listedIssues = new Set();
+  for (const step of steps) {
+    if (step.kind !== "issue") continue;
+    const stepIssues = stepSummary(step).issues;
+    for (const issue of stepIssues.length ? stepIssues : fullIssues) {
+      listedIssues.add(issue.id);
+    }
+  }
+  const remainingIssues = fullIssues.filter(
+    (issue) => !listedIssues.has(issue.id),
+  );
   return (
     <article className={"historyBranch " + (active ? "active" : "")}>
       <button
@@ -435,7 +446,8 @@ function HistoryBranch({
         <span className={`historyNodeDot ${state || ""}`} />
         <span className="historyBranchMain">
           <small className="historyBranchTime">
-            {shortTime(item.triggerAt)} · {triggerLabel(item)}
+            分支 {index + 1} · {shortTime(item.triggerAt)} ·{" "}
+            {triggerLabel(item)}
           </small>
           <strong>{oneLine(title, 30)}</strong>
           <span className="historyBranchMeta">
@@ -462,34 +474,68 @@ function HistoryBranch({
             <div className="historyTreeSteps">
               {steps.map((step, index) => {
                 const summary = stepSummary(step);
+                const stepIssues =
+                  step.kind === "issue"
+                    ? summary.issues.length
+                      ? summary.issues
+                      : fullIssues
+                    : [];
+                const route = summary.branch
+                  ? `${summary.branch}${step.nextNodeName ? ` → ${step.nextNodeName}` : " → 结束"}`
+                  : summary.status === "skip" || summary.status === "error"
+                    ? "流程已中止"
+                    : "";
                 return (
-                  <button
-                    type="button"
-                    className="historyTreeStep"
+                  <div
+                    className="historyTreeNode"
                     key={`${step.nodeId || "node"}-${index}`}
-                    onClick={() => onFocusNode(step.nodeId)}
-                    title="在画板中定位节点"
                   >
-                    <span className="treeRail" />
-                    <span className={`stepDot ${summary.status}`} />
-                    <span className="historyStepText">
-                      <strong>{step.name || step.kind || "节点"}</strong>
-                      <small>{summary.text}</small>
-                    </span>
-                    <span className={`historyStepTag ${summary.status}`}>
-                      {summary.branch || stepStates[summary.status]}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      className="historyTreeStep"
+                      onClick={() => onFocusNode(step.nodeId)}
+                      title="在画板中定位节点"
+                    >
+                      <span className={`stepDot ${summary.status}`} />
+                      <span className="historyStepText">
+                        <strong>{step.name || step.kind || "节点"}</strong>
+                        {route && <small>{route}</small>}
+                      </span>
+                      <span className={`historyStepTag ${summary.status}`}>
+                        {stepStates[summary.status] ||
+                          summary.status ||
+                          "已执行"}
+                      </span>
+                    </button>
+                    <div className="historyStepChildren">
+                      <div className="historyTreeChild">
+                        <span className="historyTreeChildText">
+                          {summary.text}
+                        </span>
+                      </div>
+                      {stepIssues.length > 0 && (
+                        <div className="historyStepIssues">
+                          {stepIssues.map((issue) => (
+                            <HistoryIssueRow
+                              key={issue.id}
+                              issue={issue}
+                              onIssue={onIssue}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
             </div>
           ) : (
             <div className="historyEmptyLine">正在读取节点步骤…</div>
           )}
-          {fullIssues.length > 0 && (
+          {remainingIssues.length > 0 && (
             <div className="historyIssueSection">
-              <small>关联缺陷 · {fullIssues.length}</small>
-              {fullIssues.map((issue) => (
+              <small>关联缺陷 · {remainingIssues.length}</small>
+              {remainingIssues.map((issue) => (
                 <HistoryIssueRow
                   key={issue.id}
                   issue={issue}
@@ -516,7 +562,7 @@ export function HistoryDock({
   onClose,
   onRefresh,
 }) {
-  const { w, s, send } = useApp();
+  const { w, send } = useApp();
   const [collapsed, setCollapsed] = useState(false);
   const [acting, setActing] = useState(false);
   const items = data?.items || [];
@@ -532,7 +578,7 @@ export function HistoryDock({
   }
 
   return (
-    <aside className={"historyDock " + (collapsed ? "collapsed" : "")}>
+    <section className={"historyDock " + (collapsed ? "collapsed" : "")}>
       <div className="historyDockHead">
         <span className="historyDockIcon">
           <History size={16} />
@@ -613,10 +659,11 @@ export function HistoryDock({
             </div>
           )}
           <div className="historyTree">
-            {items.map((item) => (
+            {items.map((item, index) => (
               <HistoryBranch
                 key={item.taskId}
                 item={item}
+                index={index}
                 active={item.taskId === selectedId}
                 detail={detail}
                 onSelect={onSelect}
@@ -625,14 +672,9 @@ export function HistoryDock({
               />
             ))}
           </div>
-          {!!s.archives?.length && (
-            <div className="historyArchives">
-              <Archives collapsible />
-            </div>
-          )}
         </div>
       )}
-    </aside>
+    </section>
   );
 }
 

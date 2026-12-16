@@ -78,13 +78,18 @@ function ArchivedRuns({ detail }) {
   );
 }
 
-export function Archives({ collapsible = false }) {
+export function Archives({ collapsible = false, embedded = false }) {
   const { s } = useApp();
   const [openId, setOpenId] = useState("");
   const [details, setDetails] = useState({});
   const archives = s.archives || [];
   if (!archives.length) {
-    return collapsible ? null : <div className="empty">暂无归档记录</div>;
+    if (collapsible) return null;
+    return embedded ? (
+      <div className="archiveEmpty">暂无已归档工作流</div>
+    ) : (
+      <div className="empty">暂无归档记录</div>
+    );
   }
 
   async function toggle(id) {
@@ -152,6 +157,7 @@ export function Archives({ collapsible = false }) {
       </details>
     );
   }
+  if (embedded) return <div className="archiveEmbedded">{list}</div>;
   return (
     <section className="archiveSection open">
       <h2>已归档工作流</h2>
