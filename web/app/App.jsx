@@ -86,10 +86,10 @@ export function App() {
     if (history.state?.sw) history.back();
     else open(fallback);
   }
-  function choose(id, to) {
+  function choose(id, to, selected) {
     localStorage.workflow = id;
     select(id);
-    open(to);
+    open(to, selected);
   }
   function toast(msg) {
     say(msg);
@@ -145,15 +145,6 @@ export function App() {
       window.removeEventListener("keydown", esc);
     };
   }, []);
-  useEffect(() => {
-    if (view === "history" && w) {
-      const at = Math.max(
-        Number(localStorage.getItem("read-" + w.uid) || 0),
-        w.latestRun?.at || 0,
-      );
-      localStorage.setItem("read-" + w.uid, String(at));
-    }
-  }, [view, w?.uid, w?.latestRun?.at]);
   const previous = useRef(null);
   useEffect(() => {
     if (!s) return;
@@ -194,8 +185,10 @@ export function App() {
       highlightErrors();
       return;
     }
+    const skipConfirm = op === "run" && w.enabled;
     if (
       op !== "pause" &&
+      !skipConfirm &&
       has(w, "send") &&
       !w.problem &&
       !confirm("匹配缺陷时将向所选真实 TMM 会话发送卡片，确认执行？")
@@ -203,11 +196,12 @@ export function App() {
       return;
     if (
       op !== "pause" &&
+      !skipConfirm &&
       has(w, "transition") &&
       !confirm("该流程将按节点配置修改真实看板状态，确认运行？")
     )
       return;
-    if (op !== "pause" && has(w, "repair")) {
+    if (op !== "pause" && !skipConfirm && has(w, "repair")) {
       const p = s.projects.find(
         (x) => x.key === w.flow.source + "/" + w.flow.project,
       );

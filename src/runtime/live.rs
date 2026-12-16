@@ -84,6 +84,328 @@ impl Runtime {
             )
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollback_with_policy(
+        &self,
+        source: &str,
+        project: &str,
+        repo: &str,
+        subject: &str,
+        title: &str,
+        prompt: &str,
+        policy: AgentPolicy,
+        model: &str,
+        effort: &str,
+        rollback: Value,
+    ) -> Result<String> {
+        let project_key = key(source, project)?;
+        let branch = workspace::target(Path::new(repo))?;
+        let mut work = Work {
+            uid: format!("manual/rollback/{}/{}", project_key, uid()),
+            revision: 1,
+            ..Default::default()
+        };
+        work.flow.name = format!("Agent 撤回 · {title}");
+        work.flow.source = source.to_owned();
+        work.flow.project = project.to_owned();
+        let version = rollback["originalRunId"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(subject)
+            .to_owned();
+        let input = json!({
+            "repo": repo,
+            "branch": branch,
+            "prompt": prompt,
+            "model": model,
+            "effort": effort,
+            "approval": false,
+            "bug": Value::Null,
+            "agentPolicy": policy,
+            "rollback": rollback,
+        });
+        self.write(|tx| {
+            let original_run_id = rollback["originalRunId"].as_str().unwrap_or_default();
+            let active: i64 = tx.query_row(
+                "SELECT count(*) FROM agent_runs WHERE outcome IS NULL
+                 AND json_extract(plan,'$.input.rollback.issueId')=?1
+                 AND json_extract(plan,'$.input.rollback.source')=?2
+                 AND json_extract(plan,'$.input.rollback.project')=?3",
+                params![subject, source, project],
+                |row| row.get(0),
+            )?;
+            ensure!(active == 0, "该事项已有进行中的 Agent 撤回任务");
+            let succeeded: i64 = tx.query_row(
+                "SELECT count(*) FROM agent_runs WHERE outcome='succeeded'
+                 AND json_extract(plan,'$.input.rollback.issueId')=?1
+                 AND json_extract(plan,'$.input.rollback.originalRunId')=?2",
+                params![subject, original_run_id],
+                |row| row.get(0),
+            )?;
+            ensure!(succeeded == 0, "该修复已完成 Agent 撤回");
+            enqueue(
+                tx,
+                Input {
+                    work: &work,
+                    project: &project_key,
+                    subject_type: "rollback",
+                    subject,
+                    version: &version,
+                    snapshot: input,
+                    scenario: Scenario::Codex,
+                    provider: "codex:local",
+                },
+                time(),
+            )?
+            .context("队列已满，保留事项稍后重试")
+        })
+    }
+
+    pub fn task_snapshot(&self, run_id: &str) -> Result<Option<Value>> {
+        let db = self.db()?;
+        let row = db
+            .query_row(
+                "SELECT r.id,r.project,r.workflow,r.subject,r.plan,r.phase,r.outcome,coalesce(r.code,''),
+                        r.created,r.started,r.ended,coalesce(r.response,''),
+                        coalesce(j.stage,''),j.workspace,j.candidate,j.integration,
+                        coalesce(j.merged,0),coalesce(j.cleaned,0),coalesce(j.error,'')
+                 FROM agent_runs r LEFT JOIN agent_jobs j ON j.run=r.id WHERE r.id=?1",
+                [run_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, i64>(8)?,
+                        row.get::<_, Option<i64>>(9)?,
+                        row.get::<_, Option<i64>>(10)?,
+                        row.get::<_, String>(11)?,
+                        row.get::<_, String>(12)?,
+                        row.get::<_, Option<String>>(13)?,
+                        row.get::<_, Option<String>>(14)?,
+                        row.get::<_, Option<String>>(15)?,
+                        row.get::<_, i64>(16)?,
+                        row.get::<_, i64>(17)?,
+                        row.get::<_, String>(18)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            project,
+            workflow,
+            subject,
+            plan_raw,
+            phase,
+            outcome,
+            code,
+            created,
+            started,
+            ended,
+            response,
+            stage,
+            workspace_raw,
+            candidate_raw,
+            integration_raw,
+            merged_raw,
+            cleaned_raw,
+            error,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let mut latest_outbox = BTreeMap::new();
+        let mut stmt = db.prepare(
+            "SELECT kind,detail FROM outbox WHERE run=?1 AND seq IN (
+                SELECT MAX(seq) FROM outbox WHERE run=?1 AND kind IN (
+                    'prepare_worktree','git.candidate','merge.intent','merge','verify','git.cleanup'
+                ) GROUP BY kind
+             )",
+        )?;
+        let mut rows = stmt.query([&id])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let detail: String = row.get(1)?;
+            latest_outbox.insert(
+                kind,
+                serde_json::from_str::<Value>(&detail)
+                    .unwrap_or_else(|_| Value::String(detail.clone())),
+            );
+        }
+        drop(rows);
+        drop(stmt);
+        drop(db);
+
+        let plan: Value = serde_json::from_str(&plan_raw)?;
+        let mut workspace: Option<Value> = workspace_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        if workspace.is_none() {
+            workspace = latest_outbox.get("prepare_worktree").cloned();
+        }
+        let candidate = candidate_raw
+            .or_else(|| {
+                latest_outbox
+                    .get("git.candidate")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let mut integration: Option<Value> = integration_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        if integration.is_none()
+            && let Some(merge) = latest_outbox.get("merge")
+        {
+            let intent = latest_outbox
+                .get("merge.intent")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let verify = latest_outbox
+                .get("verify")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let parents = merge["parents"].as_array();
+            let expected = intent["expected"]
+                .as_str()
+                .or_else(|| {
+                    parents
+                        .and_then(|items| items.first())
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("");
+            let merged_candidate = parents
+                .and_then(|items| items.get(1))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            integration = Some(json!({
+                "target": intent["target"],
+                "expected": expected,
+                "candidate": merged_candidate,
+                "commit": merge["commit"],
+                "tree": verify["tree"],
+                "stat": verify["stat"],
+                "diff": verify["diff"],
+                "checks": verify["checks"],
+            }));
+        }
+        let merge = integration.as_ref().map(|value| {
+            json!({
+                "target": value["target"],
+                "expected": value["expected"],
+                "candidate": value["candidate"],
+                "commit": value["commit"],
+                "tree": value["tree"],
+                "stat": value["stat"],
+                "checks": value["checks"],
+            })
+        });
+        let merged = merged_raw != 0 || latest_outbox.contains_key("merge");
+        let cleaned = cleaned_raw != 0
+            || latest_outbox
+                .get("git.cleanup")
+                .and_then(|value| value["removed"].as_bool())
+                .unwrap_or(false);
+        Ok(Some(json!({
+            "id": id,
+            "project": project,
+            "workflow": workflow,
+            "subject": subject,
+            "phase": phase,
+            "outcome": outcome,
+            "code": code,
+            "stage": stage,
+            "error": error,
+            "created": created,
+            "started": started,
+            "ended": ended,
+            "response": response,
+            "model": plan.pointer("/input/model"),
+            "effort": plan.pointer("/input/effort"),
+            "repo": plan.pointer("/input/repo"),
+            "workspace": workspace,
+            "candidate": candidate,
+            "integration": integration,
+            "merge": merge,
+            "merged": merged,
+            "cleaned": cleaned,
+            "rollback": plan.pointer("/input/rollback").cloned().unwrap_or(Value::Null),
+        })))
+    }
+
+    pub fn rollback_tasks(
+        &self,
+        source: &str,
+        project: &str,
+        issue_id: &str,
+    ) -> Result<Vec<Value>> {
+        let ids = {
+            let db = self.db()?;
+            let mut stmt = db.prepare(
+                "SELECT id FROM agent_runs
+                 WHERE json_extract(plan,'$.input.rollback.issueId')=?1
+                   AND json_extract(plan,'$.input.rollback.source')=?2
+                   AND json_extract(plan,'$.input.rollback.project')=?3
+                 ORDER BY seq DESC LIMIT 20",
+            )?;
+            let rows = stmt.query_map(params![issue_id, source, project], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut tasks = Vec::new();
+        for id in ids {
+            if let Some(task) = self.task_snapshot(&id)? {
+                tasks.push(task);
+            }
+        }
+        Ok(tasks)
+    }
+
+    pub fn rollback_state(&self, original_run_id: &str) -> Result<Value> {
+        let db = self.db()?;
+        let row = db
+            .query_row(
+                "SELECT id,phase,outcome FROM agent_runs
+                 WHERE json_extract(plan,'$.input.rollback.originalRunId')=?
+                 ORDER BY seq DESC LIMIT 1",
+                [original_run_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match row {
+            None => json!({"status":"none"}),
+            Some((id, phase, outcome)) => {
+                let status = match outcome.as_deref() {
+                    Some("succeeded") => "succeeded",
+                    Some("failed") => "failed",
+                    Some("cancelled") => "cancelled",
+                    _ if phase == "finished" => "finished",
+                    _ => "running",
+                };
+                json!({
+                    "runId": id,
+                    "phase": phase,
+                    "outcome": outcome,
+                    "status": status,
+                })
+            }
+        })
+    }
+
     pub fn finished_workflow_waits(&self) -> Result<Vec<FinishedWait>> {
         let db = self.db()?;
         let mut stmt = db.prepare(

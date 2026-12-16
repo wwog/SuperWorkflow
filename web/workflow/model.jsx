@@ -14,7 +14,7 @@ import {
   StickyNote,
 } from "lucide-react";
 import { scheduled } from "./schedule";
-import { defaultCard } from "../cards/model";
+import { defaultCard, presetContent } from "../cards/model";
 export const specs = {
   timer: ["触发器", CalendarClock, "orange", "按周期或手动运行"],
   issue: [
@@ -58,9 +58,20 @@ export const templates = {
     ["timer", "issue", "condition", "repair", "record", "skip"],
   ],
   review: [
-    "审批工作流",
+    "自动处理工作流",
     UserCheck,
-    ["timer", "issue", "condition", "approval", "skip", "repair"],
+    [
+      "timer",
+      "issue",
+      "send",
+      "transition",
+      "repair",
+      "transition",
+      "record",
+      "send",
+      "record",
+    ],
+    "审批卡片 → 状态流转 → Agent 开发 → 完成/失败通知",
   ],
 };
 export const uid = () => crypto.randomUUID();
@@ -80,6 +91,7 @@ const initial = {
   schedule: null,
 };
 export function template(type) {
+  if (type === "review") return reviewTemplate();
   const [name, , kinds] = templates[type];
   const nodes = kinds.map((kind, i) => ({
     kind,
@@ -110,6 +122,116 @@ export function template(type) {
       minutes: type === "digest" ? 5 : type === "scan" ? 1 : 0,
     },
     graph: { nodes, edges },
+  };
+}
+
+function reviewTemplate() {
+  const cardBase = {
+    chat: "",
+    account: "",
+    name: "",
+    allowed: [],
+    blacklist: [],
+  };
+  const approvalCard = {
+    ...cardBase,
+    ...presetContent("repair"),
+  };
+  const failureCard = {
+    ...cardBase,
+    title: "自动修复失败 · {issue.id}",
+    theme: "light",
+    center: false,
+    interactive: false,
+    preset: "alert",
+    actions: [],
+    html: "<small>{runtime.datetime} · {workflow.project}</small><hr><span class='sw-badge sw-danger'>自动修复失败</span><h3>{issue.id} {issue.title}</h3><p>负责人：{issue.owner}　·　状态：{issue.status}</p><blockquote>{repair.output}</blockquote><p class='sw-muted'>请检查错误原因后重新处理该缺陷。</p>",
+  };
+  const timer = { id: uid(), kind: "timer", x: 0, y: 110, text: "" };
+  const issue = { id: uid(), kind: "issue", x: 300, y: 70, text: "" };
+  const notify = {
+    id: uid(),
+    kind: "send",
+    x: 640,
+    y: 70,
+    text: JSON.stringify(approvalCard),
+  };
+  const start = {
+    id: uid(),
+    kind: "transition",
+    x: 980,
+    y: 70,
+    text: "in_progress",
+  };
+  const repair = {
+    id: uid(),
+    kind: "repair",
+    x: 1320,
+    y: 60,
+    text: "修复后运行相关测试并验证结果，直接合并到当前分支。",
+  };
+  const resolved = {
+    id: uid(),
+    kind: "transition",
+    x: 1660,
+    y: -60,
+    text: "resolved",
+  };
+  const done = {
+    id: uid(),
+    kind: "record",
+    x: 2000,
+    y: -60,
+    text: "## 自动修复完成\n\n缺陷：{issue.id} {issue.title}\n\n{repair.output}",
+  };
+  const failedNotify = {
+    id: uid(),
+    kind: "send",
+    x: 1660,
+    y: 140,
+    text: JSON.stringify(failureCard),
+  };
+  const failed = {
+    id: uid(),
+    kind: "record",
+    x: 2000,
+    y: 140,
+    text: "## 自动修复失败\n\n缺陷：{issue.id} {issue.title}\n\n{repair.output}",
+  };
+  const edge = (source, port, target) => ({
+    source: source.id,
+    target: target.id,
+    port,
+  });
+  return {
+    flow: {
+      ...initial,
+      name: "自动处理工作流",
+      minutes: 60,
+    },
+    graph: {
+      nodes: [
+        timer,
+        issue,
+        notify,
+        start,
+        repair,
+        resolved,
+        done,
+        failedNotify,
+        failed,
+      ],
+      edges: [
+        edge(timer, "out", issue),
+        edge(issue, "out", notify),
+        edge(notify, "out", start),
+        edge(start, "out", repair),
+        edge(repair, "yes", resolved),
+        edge(resolved, "out", done),
+        edge(repair, "no", failedNotify),
+        edge(failedNotify, "out", failed),
+      ],
+    },
   };
 }
 export const has = (w, k) => w.graph.nodes.some((n) => n.kind === k);

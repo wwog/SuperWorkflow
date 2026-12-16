@@ -8,6 +8,7 @@ import {
   FileText,
   History,
   LoaderCircle,
+  MessageSquare,
   Paperclip,
   RefreshCw,
   X,
@@ -15,6 +16,25 @@ import {
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
 import { useCanvas } from "../workflow/canvasContext";
+
+const AGENT_RUN_ID =
+  /Agent\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+function agentRunId(step) {
+  if (step?.kind !== "repair") return "";
+  const direct = step.output?.repair?.runId || step.input?.repair?.runId;
+  if (direct) return direct;
+  for (const value of [
+    step.output?.repair?.output,
+    step.input?.repair?.output,
+    step.message,
+  ]) {
+    if (typeof value !== "string") continue;
+    const match = value.match(AGENT_RUN_ID);
+    if (match) return match[1];
+  }
+  return "";
+}
 
 export const historyStates = {
   hit: "已完成",
@@ -56,6 +76,19 @@ export function plainText(value) {
     /&(amp|lt|gt|quot|apos|#39);/g,
     (_, key) => entityMap[key] || `&${key};`,
   );
+}
+
+export function plainDescription(value) {
+  const withoutTags = String(value ?? "")
+    .replace(/<\s*br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]*>/g, "");
+  return plainText(withoutTags)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function oneLine(value, max = 96) {
@@ -273,8 +306,10 @@ export function HoverTip({ content, children, className = "" }) {
 }
 
 function StepTip({ step }) {
+  const { openAgentStream } = useCanvas();
   const summary = stepSummary(step);
   const repair = step?.output?.repair;
+  const runId = agentRunId(step);
   const issues = summary.issues;
   const status = step?.status || "success";
   return (
@@ -317,6 +352,16 @@ function StepTip({ step }) {
             </div>
           ))}
         </div>
+      )}
+      {runId && (
+        <button
+          type="button"
+          className="tipAction"
+          onClick={() => openAgentStream?.(runId)}
+        >
+          <MessageSquare size={13} />
+          查看 Agent 消息流
+        </button>
       )}
       <DeltaFields delta={step?.delta} />
       <small className="tipTime">
@@ -769,7 +814,7 @@ export function IssueDrawer({ issue, onClose }) {
   }, [issue, onClose]);
   if (!issue) return null;
   const assets = Array.isArray(issue.assets) ? issue.assets : [];
-  const description = plainText(issue.description || "").trim();
+  const description = plainDescription(issue.description || "");
   return createPortal(
     <>
       <div className="issueDrawerShade" onClick={onClose} />

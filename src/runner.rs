@@ -26,6 +26,8 @@ pub struct Job {
     #[serde(default)]
     repair_status: String,
     #[serde(default)]
+    agent_run_id: String,
+    #[serde(default)]
     dispatch: Option<AgentDispatch>,
 }
 impl Job {
@@ -51,6 +53,9 @@ impl Job {
             status,
             &self.output,
         );
+        if !self.agent_run_id.is_empty() {
+            self.data["repair"]["runId"] = json!(self.agent_run_id);
+        }
     }
 }
 
@@ -1032,6 +1037,7 @@ async fn execute_node(
                 &model,
                 &effort,
             )?;
+            j.agent_run_id = id.clone();
             j.trace.push(format!("Agent {id} · {model} · {effort}"));
             *msg = format!("已提交 Agent 队列 · {id}");
             j.output = format!("Agent {id} 已入队，等待隔离工作区执行");

@@ -30,15 +30,41 @@ aside button,
   box-shadow: 0 12px 40px #0008;
   border: 1px solid var(--line-soft);
 }
-.rtPopover > button {
+.rtPopover .rtBar {
+  margin: 0 0 8px;
+  gap: 6px;
+}
+.rtPopover .rtBar button {
+  padding: 5px 8px;
+  gap: 5px;
+  font-size: 12px;
+}
+.rtNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 0;
+}
+.rtNoticeMain {
   display: block;
-  width: 100%;
-  padding: 12px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
   text-align: left;
   overflow-wrap: anywhere;
 }
-.rtPopover .unread {
+.rtNotice.unread .rtNoticeMain {
   color: var(--purple);
+}
+.rtNoticeClear {
+  width: 28px;
+  height: 28px;
+  margin-top: 4px;
+  flex: none;
+  color: var(--dim);
+}
+.rtNoticeClear:hover {
+  color: #ff9696;
 }
 .content.agents,
 .content.agent,

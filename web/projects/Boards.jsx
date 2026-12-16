@@ -175,18 +175,31 @@ export function BoardFields({
         </label>
         <label>
           更改处理人（可选）
-          <input
-            value={owner}
-            placeholder={
-              d.source === "jira"
-                ? "Jira 账号 ID（accountId），留空不修改"
-                : "TAPD 用户名（current_owner），留空不修改"
-            }
+          <select
+            value={owner || ""}
             onChange={(e) => writeOwner?.(e.target.value)}
-          />
+          >
+            <option value="">不修改处理人</option>
+            {(meta.users || []).map((user) => (
+              <option key={user.id} value={user.id}>
+                {user.label}
+                {user.id !== user.label ? " · " + user.id : ""}
+              </option>
+            ))}
+            {owner &&
+              !(meta.users || []).some((user) => user.id === owner) && (
+                <option value={owner}>{owner}（当前配置）</option>
+              )}
+          </select>
         </label>
         <small className="fieldHint">
-          填写后会在流转状态时一并更新处理人；留空则只修改状态。
+          {meta.usersError
+            ? "无法读取项目成员：" + meta.usersError
+            : meta.users === undefined
+              ? "正在读取项目成员…"
+              : meta.users.length
+                ? "从当前项目成员中选择；留空则只修改状态。"
+                : "当前项目没有可用成员，留空则只修改状态。"}
         </small>
         {text && meta.links && (
           <p>

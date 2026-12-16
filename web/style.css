@@ -2875,7 +2875,7 @@ main {
 }
 .issueToolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 180px auto;
+  grid-template-columns: minmax(0, 1fr) 150px minmax(190px, 260px) auto;
   gap: 10px;
   align-items: center;
   margin-bottom: 14px;
@@ -2904,85 +2904,27 @@ main {
   color: #9b9aa8;
   white-space: nowrap;
 }
-.issueRunBar {
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  border: 1px solid #3b3950;
-  border-radius: 12px;
-  background: #202127;
-}
-.issueRunFooter {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 46%);
-  align-items: center;
-  gap: 10px 18px;
-  margin: 18px 0 0;
-}
-.issueRunFooter > div:first-child {
-  margin-bottom: 0;
-}
-.issueRunFooter .issueHint {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-.issueRunBar > div:first-child {
-  display: grid;
-  gap: 2px;
-  margin-bottom: 10px;
-}
-.issueRunBar strong {
-  color: #e1deeb;
-  font-size: 13px;
-}
-.issueRunBar small {
-  color: #9291a0;
-  font-size: 12px;
-}
-.issueRunControls {
+.issueWorkflowPick {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
+  min-width: 0;
 }
-.issueRunControls select {
-  flex: 1;
+.issueWorkflowPick select {
+  width: 100%;
   min-width: 0;
   margin: 0;
 }
-.issueRunControls .primary {
-  width: auto;
-  height: 38px;
+.issueNewWorkflow {
+  flex: none;
+  height: 34px;
   margin: 0;
-  padding: 0 18px;
-}
-.issueMode {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-.issueMode span {
-  color: #858493;
-  font-size: 11px;
-}
-.issueMode b {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: #302b43;
-  color: #cec0f3;
-  font-size: 11px;
-  font-weight: 500;
-}
-.issueHint {
-  margin: 10px 0 0;
-  color: #9c9aa8;
-  font-size: 12px;
-}
-.issueHint button {
-  margin-left: 8px;
+  padding: 0 10px;
+  border: 1px solid #4b416a;
+  border-radius: 7px;
+  background: #2e2940;
   color: #b6a5ee;
   font-size: 12px;
-  text-decoration: underline;
 }
 .issueTable {
   max-height: clamp(240px, calc(100vh - 620px), 540px);
@@ -2999,8 +2941,8 @@ main {
 .issueTableHead,
 .issueRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 130px 170px 34px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 108px 142px minmax(286px, auto);
+  gap: 10px;
   align-items: center;
 }
 .issueTableHead {
@@ -3038,6 +2980,22 @@ main {
   min-width: 0;
   text-align: left;
 }
+.issueTitleButton {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.issueTitleButton:hover strong {
+  color: #fff;
+  text-decoration: underline;
+  text-decoration-color: #6f6689;
+  text-underline-offset: 3px;
+}
 .issueTitle strong {
   overflow: hidden;
   color: #e4e1ec;
@@ -3064,13 +3022,52 @@ main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.issuePick {
-  display: flex;
-  justify-content: flex-end;
-  color: #aaa7b8;
+.issueActionsHead {
+  text-align: right;
 }
-.issueRow.picked .issuePick {
-  color: #d6c8ff;
+.issueActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.issueActions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #3c3d49;
+  border-radius: 7px;
+  background: #24252c;
+  color: #c9c6d6;
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.issueActions button:hover:not(:disabled) {
+  border-color: #57516e;
+  background: #302c40;
+  color: #eee8ff;
+}
+.issueActions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.issueActions .issueActionRun {
+  border-color: #53476f;
+  background: #2d2840;
+  color: #d8cbff;
+}
+.issueActions .issueActionRollback {
+  border-color: #5c4b3c;
+  color: #e7c498;
+}
+.issueActions .issueActionRollback:hover:not(:disabled) {
+  border-color: #7a624b;
+  background: #352e28;
+  color: #ffe0b8;
 }
 .issueLoading,
 .issueEmpty {
@@ -3142,30 +3139,32 @@ main {
     flex-direction: column;
   }
   .issueToolbar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) 140px;
+  }
+  .issueSearch {
+    grid-column: 1 / -1;
+  }
+  .issueWorkflowPick {
+    grid-column: 1 / -1;
   }
   .issueTableHead {
     display: none;
   }
   .issueRow {
-    grid-template-columns: minmax(0, 1fr) 34px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
-  .issueRow > span:nth-child(2),
+  .issueRow > span:nth-child(2) {
+    justify-self: start;
+  }
   .issueRow > small {
     display: none;
   }
+  .issueActions {
+    justify-content: flex-start;
+  }
   .pageControls {
     margin-left: 0;
-  }
-  .issueRunControls {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .issueRunFooter {
-    grid-template-columns: 1fr;
-  }
-  .issueRunControls .primary {
-    width: 100%;
   }
 }
 
@@ -4618,6 +4617,25 @@ main {
   font-size: 10.5px;
 }
 
+.tipAction {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  border: 1px solid #52456f;
+  border-radius: 7px;
+  background: #2e2841;
+  color: #d9cbff;
+  font-size: 11.5px;
+}
+
+.tipAction:hover {
+  background: #3a3152;
+  color: #f0e8ff;
+}
+
 .issueDrawerShade {
   position: fixed;
   z-index: 11;
@@ -4638,6 +4656,10 @@ main {
   background: #1b1b20;
   box-shadow: -24px 0 60px #0007;
   color: #e4e1ec;
+}
+
+.issueDrawer.issueTaskDrawer {
+  width: min(620px, 100vw);
 }
 
 .issueDrawerHead {
@@ -4838,6 +4860,349 @@ main {
 .issueOpenButton:hover {
   background: #3a3250;
   color: #f1e9ff;
+}
+
+.taskTypeTag {
+  background: #27354b !important;
+  color: #8dc6ff !important;
+}
+
+.issueTaskLoading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  color: #9795a6;
+  font-size: 12px;
+}
+
+.issueSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.issueInlineButton {
+  flex: none;
+  padding: 5px 9px;
+  border: 1px solid #4b4367;
+  border-radius: 7px;
+  background: #29243c;
+  color: #d2c4fb;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.issueInlineButton:hover:not(:disabled) {
+  border-color: #685d91;
+  background: #342e4d;
+  color: #f0e8ff;
+}
+
+.issueInlineButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.issueInlineButton.issueInlineDanger {
+  border-color: #5b4636;
+  background: #322920;
+  color: #efc79c;
+}
+
+.issueTaskMeta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  padding: 12px;
+  border: 1px solid #363743;
+  border-radius: 11px;
+  background: #202128;
+}
+
+.issueTaskMetaItem {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.issueTaskMetaItem small {
+  margin: 0;
+  color: #8e8c9f;
+  font-size: 11px;
+}
+
+.issueTaskMetaItem strong {
+  color: #dedbe8;
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.issueTaskMetaItem code {
+  color: #d7cff0;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.issueTaskError {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #59353b;
+  border-radius: 8px;
+  background: #2e1f23;
+  color: #f0a3aa;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.issueGitFacts {
+  display: grid;
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid #363743;
+  border-radius: 11px;
+  background: #31323c;
+}
+
+.issueGitFact {
+  display: grid;
+  grid-template-columns: minmax(120px, 170px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 9px 11px;
+  background: #1d1e24;
+}
+
+.issueGitFact small {
+  margin: 0;
+  color: #8e8c9f;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.issueGitFact code {
+  color: #d3cbe8;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.issueTaskDiff {
+  max-height: 150px;
+  margin: 0;
+  padding: 11px;
+  overflow: auto;
+  border: 1px solid #33343f;
+  border-radius: 9px;
+  background: #18191e;
+  color: #b9b6c8;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.issueTaskChecks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.issueTaskChecks span {
+  padding: 3px 7px;
+  border: 1px solid #333b47;
+  border-radius: 6px;
+  background: #1f252d;
+  color: #9dc9d7;
+  font-size: 10.5px;
+}
+
+.issueTaskEmpty {
+  margin: 0;
+  color: #8e8c9f;
+  font-size: 12px;
+}
+
+.issueRollbackList,
+.issueHistoryList {
+  display: grid;
+  gap: 8px;
+}
+
+.issueRollbackItem {
+  padding: 10px 11px;
+  border: 1px solid #393a46;
+  border-radius: 10px;
+  background: #202128;
+}
+
+.issueRollbackItem.succeeded {
+  border-color: #2d5448;
+  background: #1c2724;
+}
+
+.issueRollbackItem.failed {
+  border-color: #5a3338;
+  background: #2b1f22;
+}
+
+.issueRollbackHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.issueRollbackHead code {
+  color: #c6c2d8;
+  font-size: 11px;
+}
+
+.issueRollbackHead small {
+  margin: 0 0 0 auto;
+  color: #8e8c9f;
+  font-size: 10.5px;
+}
+
+.issueRollbackState {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #2d2e38;
+  color: #bfbccb;
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.issueRollbackState.succeeded,
+.issueRollbackState.hit {
+  background: #1f4037;
+  color: #76ddbd;
+}
+
+.issueRollbackState.running,
+.issueRollbackState.pending,
+.issueRollbackState.pending_agent {
+  background: #443820;
+  color: #eac47f;
+}
+
+.issueRollbackState.failed,
+.issueRollbackState.error {
+  background: #4a252a;
+  color: #ff9aa1;
+}
+
+.issueRollbackItem p {
+  max-height: 120px;
+  margin: 8px 0 0;
+  overflow: auto;
+  color: #c0bdd0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.issueHistoryItem {
+  display: grid;
+  gap: 7px;
+  padding: 10px 11px;
+  border: 1px solid #363742;
+  border-radius: 10px;
+  background: #1e1f25;
+}
+
+.issueHistoryHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.issueHistoryHead strong {
+  color: #dedbe8;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.issueHistoryHead small {
+  margin: 0 0 0 auto;
+  color: #8d8b9d;
+  font-size: 10.5px;
+}
+
+.issueHistoryMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: #9290a2;
+  font-size: 11px;
+}
+
+.issueHistoryOpen {
+  justify-self: start;
+  padding: 4px 8px;
+  border: 1px solid #45405b;
+  border-radius: 6px;
+  background: #28243a;
+  color: #cabaf5;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.issueHistoryOpen:hover:not(:disabled) {
+  border-color: #665b8d;
+  background: #332d4b;
+  color: #f0e7ff;
+}
+
+.issueHistoryOpen:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.issueRepairList {
+  display: grid;
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid #363743;
+  border-radius: 10px;
+  background: #31323c;
+}
+
+.issueRepairItem {
+  display: grid;
+  grid-template-columns: 54px minmax(90px, auto) minmax(120px, 1fr) auto;
+  gap: 9px;
+  align-items: center;
+  padding: 8px 10px;
+  background: #1f2026;
+  font-size: 11px;
+}
+
+.issueRepairItem span {
+  color: #b8a6ea;
+}
+
+.issueRepairItem code {
+  color: #c9c5d9;
+  overflow-wrap: anywhere;
+}
+
+.issueRepairItem small {
+  margin: 0;
+  color: #8e8c9f;
+}
+
+.issueRepairItem em {
+  color: #9fa7ba;
+  font-style: normal;
 }
 
 .projectBindingForm {
@@ -5065,5 +5430,18 @@ main {
   .issueDrawer {
     width: 100vw;
     padding: 18px 16px 28px;
+  }
+  .issueGitFact {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .issueTaskMeta {
+    grid-template-columns: 1fr;
+  }
+  .issueRepairItem {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .issueRepairItem small {
+    grid-column: 2 / -1;
   }
 }

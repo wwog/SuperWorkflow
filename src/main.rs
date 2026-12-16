@@ -732,6 +732,214 @@ fn test_json(run: &TestRun) -> Value {
         "replied_at": run.replied_at
     })
 }
+
+fn task_without_diff(task: Option<Value>) -> Value {
+    let Some(mut task) = task else {
+        return Value::Null;
+    };
+    if let Some(integration) = task.get_mut("integration").and_then(Value::as_object_mut) {
+        integration.remove("diff");
+    }
+    task
+}
+
+fn workflow_ref(s: &Service, uid: &str) -> Value {
+    s.data
+        .works
+        .iter()
+        .find(|work| work.uid == uid)
+        .map(|work| {
+            json!({
+                "uid": work.uid,
+                "name": work.flow.name,
+                "available": true,
+                "running": work.running,
+                "enabled": work.enabled,
+            })
+        })
+        .unwrap_or_else(|| {
+            json!({
+                "uid": uid,
+                "name": "已归档或已删除工作流",
+                "available": false,
+                "running": false,
+                "enabled": false,
+            })
+        })
+}
+
+fn issue_task_view(
+    s: &Service,
+    source: &str,
+    project: &str,
+    issue_id: &str,
+) -> Result<Value> {
+    let issue = s
+        .store
+        .get_issue(source, project, issue_id)?
+        .context("项目中没有找到该事项")?;
+    let repairs = s.store.repairs_for_issue(source, project, issue_id)?;
+    let mut history = s.store.issue_history(source, project, issue_id)?;
+    if let Some(items) = history["items"].as_array_mut() {
+        for item in items {
+            let reference = workflow_ref(s, item["workflowUid"].as_str().unwrap_or_default());
+            item["workflowName"] = reference["name"].clone();
+            item["workflowAvailable"] = reference["available"].clone();
+        }
+    }
+    let mut raw_tasks = Vec::with_capacity(repairs.len());
+    for repair in &repairs {
+        raw_tasks.push(s.runtime.task_snapshot(&repair.task_id)?);
+    }
+    let latest_task = raw_tasks.first().cloned().flatten();
+    let latest_ui = task_without_diff(latest_task.clone());
+    let repair_views = repairs
+        .iter()
+        .enumerate()
+        .map(|(index, repair)| {
+            let related = history["items"]
+                .as_array()
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        item["agentRunId"].as_str() == Some(repair.task_id.as_str())
+                    })
+                })
+                .cloned()
+                .unwrap_or(Value::Null);
+            json!({
+                "repair": repair,
+                "task": task_without_diff(raw_tasks[index].clone()),
+                "relatedTask": related,
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut rollbacks = s.runtime.rollback_tasks(source, project, issue_id)?;
+    for rollback in &mut rollbacks {
+        if let Some(integration) = rollback.get_mut("integration").and_then(Value::as_object_mut) {
+            integration.remove("diff");
+        }
+    }
+    let latest_repair = repairs.first();
+    let latest_workflow = latest_repair
+        .map(|repair| workflow_ref(s, &repair.workflow_uid))
+        .unwrap_or(Value::Null);
+    let latest_original = latest_repair
+        .map(|repair| repair.task_id.as_str())
+        .unwrap_or_default();
+    let active_rollback = rollbacks.iter().any(|task| task["outcome"].is_null());
+    let succeeded_rollback = !latest_original.is_empty()
+        && rollbacks.iter().any(|task| {
+            task.pointer("/rollback/originalRunId")
+                .and_then(Value::as_str)
+                == Some(latest_original)
+                && task["outcome"] == "succeeded"
+        });
+    let resolved = issue.status.eq_ignore_ascii_case("resolved");
+    let merged = latest_task.as_ref().is_some_and(|task| {
+        task["merged"] == true
+            && task
+                .pointer("/merge/commit")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+    });
+    let has_workspace = latest_task.as_ref().is_some_and(|task| {
+        ["/workspace/path", "/workspace/base"]
+            .iter()
+            .all(|pointer| {
+                task.pointer(pointer)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty())
+            })
+    });
+    let (can_rollback, rollback_reason) = if !resolved {
+        (false, "仅 resolved 事项支持 Agent 撤回")
+    } else if latest_repair.is_none() {
+        (false, "该事项没有本系统修复记录")
+    } else if latest_task.is_none() {
+        (false, "找不到原修复任务记录")
+    } else if !merged {
+        (false, "原修复任务尚未合并，无法撤回")
+    } else if !has_workspace {
+        (false, "缺少原 worktree 或切出提交信息，无法安全撤回")
+    } else if active_rollback {
+        (false, "该事项已有进行中的 Agent 撤回任务")
+    } else if succeeded_rollback {
+        (false, "该修复已完成 Agent 撤回")
+    } else {
+        (true, "")
+    };
+    Ok(json!({
+        "issue": issue,
+        "systemModified": !repairs.is_empty(),
+        "repair": latest_repair,
+        "task": latest_ui,
+        "repairs": repair_views,
+        "history": history,
+        "workflow": latest_workflow,
+        "rollbacks": rollbacks,
+        "canRollback": can_rollback,
+        "rollbackReason": rollback_reason,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rollback_prompt(
+    issue: &store::IssueRecord,
+    repair: &store::RepairRecord,
+    workspace: &Value,
+    merge: &Value,
+    candidate: &str,
+    diff: &str,
+) -> String {
+    let mut patch: String = diff.chars().take(80_000).collect();
+    if diff.chars().count() > 80_000 {
+        patch.push_str("\n…（原差异过长，已截断；请以当前工作目录和可用的只读 Git 历史为准）");
+    }
+    let patch = if patch.trim().is_empty() {
+        "（未记录原差异；请通过当前工作目录和可用的只读 Git 历史判断）".to_owned()
+    } else {
+        patch
+    };
+    format!(
+        "你正在执行 SuperWorkflow 的 Agent 撤回任务。目标不是简单回退版本，而是只撤销下面这次修复任务引入的代码变更，同时保留之后其他人的提交和后续修复。\n\n\
+## 事项\n\
+- 缺陷编号：{}\n\
+- 缺陷标题：{}\n\
+- 原工作流：{}\n\
+- 原 Agent 运行：{}\n\n\
+## 原始 Git 上下文\n\
+- 仓库：{}\n\
+- 原目标分支：{}\n\
+- 原 worktree（历史记录，可能已清理，不要直接修改）：{}\n\
+- 原 worktree 切出提交 base：{}\n\
+- 原候选分支：{}\n\
+- 原候选提交 candidate：{}\n\
+- 原合并前目标提交 expected：{}\n\
+- 原合并提交 commit：{}\n\n\
+当前工作目录是宿主从最新目标分支为你切出的全新隔离 worktree，请只修改当前工作目录中的文件，并以实际 HEAD 为准。\n\n\
+## 执行要求\n\
+1. 先只读检查当前工作区、当前 HEAD、文件内容；若本机 Git 只读历史可用，检查 candidate、expected 到 commit 的差异以及之后追加的提交。\n\
+2. 识别原修复真正引入的改动。如果后续提交修改或扩展了同一处代码，只能撤回原修复语义，保留后续提交中新增或修复的行为，不能直接覆盖整段文件或回滚包含他人提交的区间。\n\
+3. 直接编辑当前工作目录中的源码，必要时补充或调整测试。不要执行任何 Git 写操作（不要 add、commit、checkout、reset、merge、rebase、cherry-pick、revert、push）；提交、校验和合并由宿主完成。\n\
+4. 如果原修复已不存在、无需改动，或无法在不破坏后续提交的前提下安全拆分，请不要随意修改，并明确报告原因。\n\
+5. 完成后运行相关测试或语法检查，用中文简要报告撤回内容、保留的后续变更和测试结果。\n\n\
+## 原合并差异（expected 到 commit，仅作定位参考）\n{}",
+        issue.id,
+        issue.title,
+        repair.workflow_uid,
+        repair.task_id,
+        workspace["repo"].as_str().unwrap_or("—"),
+        workspace["branch"].as_str().unwrap_or("—"),
+        workspace["path"].as_str().unwrap_or("—"),
+        workspace["base"].as_str().unwrap_or("—"),
+        workspace["candidate"].as_str().unwrap_or("—"),
+        candidate,
+        merge["expected"].as_str().unwrap_or("—"),
+        merge["commit"].as_str().unwrap_or("—"),
+        patch
+    )
+}
+
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     let op = field(&v, "op")?;
@@ -891,14 +1099,215 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 s.data.projects.contains_key(&key(source, project)?),
                 "请先绑定项目"
             );
-            return s.store.list_issues(
+            let mut result = s.store.list_issues(
                 source,
                 project,
                 v["status"].as_str().unwrap_or(""),
                 v["q"].as_str().unwrap_or(""),
                 v["limit"].as_i64().unwrap_or(20),
                 v["offset"].as_i64().unwrap_or(0),
+            )?;
+            if let Some(items) = result["items"].as_array_mut() {
+                for item in items {
+                    if let Some(task_id) = item["repaired_task_id"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                    {
+                        item["rollback"] = s.runtime.rollback_state(task_id)?;
+                    } else {
+                        item["rollback"] = json!({"status":"none"});
+                    }
+                }
+            }
+            return Ok(result);
+        }
+        "issue_detail" => {
+            let source = field(&v, "source")?.to_owned();
+            let project = field(&v, "project")?.to_owned();
+            let issue_id = field(&v, "issue")?.to_owned();
+            ensure!(
+                s.data.projects.contains_key(&key(&source, &project)?),
+                "请先绑定项目"
             );
+            let local = s
+                .store
+                .get_issue(&source, &project, &issue_id)?
+                .context("项目中没有找到该事项，请先同步项目")?;
+            let binding = s
+                .data
+                .apps
+                .get(&source)
+                .cloned()
+                .context("请先连接事项来源")?;
+            drop(s);
+            let bug = providers::issue(&source, &binding, &project, &issue_id).await?;
+            return Ok(json!({"issue": bug, "local": local}));
+        }
+        "issue_task" => {
+            let source = field(&v, "source")?;
+            let project = field(&v, "project")?;
+            let issue_id = field(&v, "issue")?;
+            ensure!(
+                s.data.projects.contains_key(&key(source, project)?),
+                "请先绑定项目"
+            );
+            return issue_task_view(&s, source, project, issue_id);
+        }
+        "issue_rollback" => {
+            let source = field(&v, "source")?.to_owned();
+            let project = field(&v, "project")?.to_owned();
+            let issue_id = field(&v, "issue")?.to_owned();
+            let project_key = key(&source, &project)?;
+            let bound_repo = s
+                .data
+                .projects
+                .get(&project_key)
+                .cloned()
+                .context("请先绑定项目")?;
+            let issue = s
+                .store
+                .get_issue(&source, &project, &issue_id)?
+                .context("项目中没有找到该事项，请先同步项目")?;
+            ensure!(
+                issue.status.eq_ignore_ascii_case("resolved"),
+                "仅 resolved 事项支持 Agent 撤回"
+            );
+            let repair = s
+                .store
+                .latest_repair(&source, &project, &issue_id)?
+                .context("该事项没有本系统修复记录")?;
+            let task = s
+                .runtime
+                .task_snapshot(&repair.task_id)?
+                .context("找不到原修复任务记录")?;
+            ensure!(task["outcome"] == "succeeded", "原修复任务尚未成功完成");
+            ensure!(task["merged"] == true, "原修复任务尚未合并，无法撤回");
+            let workspace = task
+                .get("workspace")
+                .filter(|value| value.is_object())
+                .cloned()
+                .context("缺少原 worktree 信息，无法安全撤回")?;
+            let merge = task
+                .get("merge")
+                .filter(|value| value.is_object())
+                .cloned()
+                .context("缺少合并记录，无法安全撤回")?;
+            let repo = workspace["repo"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&bound_repo)
+                .to_owned();
+            ensure!(
+                repo == bound_repo,
+                "原修复仓库与当前绑定目录不一致，无法安全撤回"
+            );
+            let expected = merge["expected"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .context("缺少合并前目标提交，无法安全撤回")?
+                .to_owned();
+            let commit = merge["commit"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .context("缺少合并提交，无法安全撤回")?
+                .to_owned();
+            let candidate = task["candidate"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .or_else(|| merge["candidate"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            ensure!(!expected.is_empty() && !commit.is_empty(), "合并记录不完整");
+            let original_run_id = repair.task_id.clone();
+            let rollbacks = s.runtime.rollback_tasks(&source, &project, &issue_id)?;
+            ensure!(
+                !rollbacks.iter().any(|task| task["outcome"].is_null()),
+                "该事项已有进行中的 Agent 撤回任务"
+            );
+            ensure!(
+                !rollbacks.iter().any(|task| {
+                    task.pointer("/rollback/originalRunId")
+                        .and_then(Value::as_str)
+                        == Some(original_run_id.as_str())
+                        && task["outcome"] == "succeeded"
+                }),
+                "该修复已完成 Agent 撤回"
+            );
+            let diff = task
+                .pointer("/integration/diff")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let prompt = rollback_prompt(&issue, &repair, &workspace, &merge, &candidate, &diff);
+            let (preferred, preferred_effort) = s
+                .data
+                .apps
+                .get("codex")
+                .map(|binding| (binding.model.as_str(), binding.effort.as_str()))
+                .unwrap_or((cli::DEFAULT_MODEL, ""));
+            let preferred = preferred.to_owned();
+            let preferred_effort = preferred_effort.to_owned();
+            let rollback = json!({
+                "source": source.clone(),
+                "project": project.clone(),
+                "issueId": issue_id.clone(),
+                "title": issue.title.clone(),
+                "originalWorkflowUid": repair.workflow_uid.clone(),
+                "originalRunId": original_run_id.clone(),
+                "repo": repo.clone(),
+                "branch": workspace["branch"],
+                "worktree": workspace["path"],
+                "base": workspace["base"],
+                "candidateBranch": workspace["candidate"],
+                "candidate": candidate.clone(),
+                "expected": expected.clone(),
+                "commit": commit.clone(),
+            });
+            drop(s);
+            let (model, effort) = cli::resolve_config(&preferred, &preferred_effort).await?;
+            s = state.lock().await;
+            let current = s
+                .store
+                .get_issue(&source, &project, &issue_id)?
+                .context("事项已变化，请刷新后重试")?;
+            ensure!(
+                current.status.eq_ignore_ascii_case("resolved"),
+                "事项状态已变化，请刷新后重试"
+            );
+            let current_repair = s
+                .store
+                .latest_repair(&source, &project, &issue_id)?
+                .context("修复记录已变化，请刷新后重试")?;
+            ensure!(
+                current_repair.task_id == original_run_id,
+                "修复记录已变化，请刷新后重试"
+            );
+            ensure!(
+                s.data
+                    .projects
+                    .get(&project_key)
+                    .is_some_and(|path| path == &repo),
+                "项目目录绑定已变化，请刷新后重试"
+            );
+            let run_id = s.runtime.rollback_with_policy(
+                &source,
+                &project,
+                &repo,
+                &issue_id,
+                &issue.title,
+                &prompt,
+                runtime::AgentPolicy::default(),
+                &model,
+                &effort,
+                rollback,
+            )?;
+            return Ok(json!({
+                "ok": true,
+                "runId": run_id,
+                "taskId": run_id,
+                "model": model,
+                "effort": effort,
+            }));
         }
         "selfcheck" => {
             let data = s.data.clone();
@@ -1214,14 +1623,8 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
     #[allow(unused_mut)]
     let mut response = s.data.public(&s.root, s.im.is_some(), &s.store);
     #[cfg(feature = "mailbox")]
-    if let Some(im) = &s.im {
-        let unread = im
-            .get_all_unread_count_map()
-            .await
-            .values()
-            .map(|x| u64::from(*x))
-            .sum::<u64>();
-        response["apps"]["im"]["info"] = json!(format!("SDK 已初始化 · {unread} 条未读"));
+    if s.im.is_some() {
+        response["apps"]["im"]["info"] = json!("SDK 已初始化");
     }
     if announce_cache_reset {
         s.cache_reset = false;

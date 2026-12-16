@@ -23,6 +23,7 @@ import { Card } from "./NodeCard";
 import { ConnectionPreview } from "./DataPreview";
 import { CanvasContext } from "./canvasContext";
 import { HistoryDock, IssueDrawer } from "../runs/History";
+import { AgentStream } from "../runtime/AgentStream";
 const types = { card: Card };
 const eid = (e) => e.source + "-" + e.port + "-" + e.target;
 export function Canvas() {
@@ -47,6 +48,7 @@ export function Canvas() {
   const [historyId, setHistoryId] = useState(selected || "");
   const [historyDetail, setHistoryDetail] = useState(null);
   const [historyIssue, setHistoryIssue] = useState(null);
+  const [agentStreamId, setAgentStreamId] = useState("");
   const [historyRefresh, refreshHistory] = useState(0);
   const historyOwner = useRef(w.uid);
   const moreLock = useRef(false);
@@ -432,6 +434,7 @@ export function Canvas() {
       value={{
         historyMode,
         openIssue: setHistoryIssue,
+        openAgentStream: setAgentStreamId,
         focusNode,
       }}
     >
@@ -612,6 +615,14 @@ export function Canvas() {
               issue={historyIssue}
               onClose={() => setHistoryIssue(null)}
             />
+            {agentStreamId && (
+              <AgentStream
+                id={agentStreamId}
+                node="all"
+                title="全部消息流"
+                onClose={() => setAgentStreamId("")}
+              />
+            )}
           </>
         )}
       </main>

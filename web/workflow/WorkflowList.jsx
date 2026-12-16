@@ -50,10 +50,6 @@ export function WorkflowList() {
             const queue = runtime.data?.workflows.find((q) => q.uid === x.uid);
             const selected = x.uid === w?.uid;
             const last = x.latestRun;
-            const event = x.latestEvent;
-            const unseen =
-              event &&
-              Number(localStorage.getItem("read-" + x.uid) || 0) < event.at;
             return (
               <div key={x.uid} className={"entry " + (selected ? "here" : "")}>
                 <button
@@ -72,7 +68,6 @@ export function WorkflowList() {
                       <b>Agent {queue.active}</b>
                     )}
                     {queue?.latest === "failed" && <b>Agent 失败</b>}
-                    {unseen && <b>新</b>}
                   </div>
                   <small>
                     {timer(x.flow)} · {x.graph.nodes.length} 步

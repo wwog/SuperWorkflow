@@ -49,7 +49,7 @@ export function WorkflowEditor({ view, selected }) {
           />
         </label>
         <h4>选择起点</h4>
-        {Object.entries(templates).map(([k, [title, I, kinds]]) => (
+        {Object.entries(templates).map(([k, [title, I, kinds, summary]]) => (
           <button
             key={k}
             type="button"
@@ -62,10 +62,12 @@ export function WorkflowEditor({ view, selected }) {
             <div>
               {title}
               <small>
-                {kinds
-                  .map((key) => specs[key][0])
-                  .filter((a) => a !== "跳过本次")
-                  .join(" → ") || "自由添加节点和连线"}
+                {summary ||
+                  kinds
+                    .map((key) => specs[key][0])
+                    .filter((a) => a !== "跳过本次")
+                    .join(" → ") ||
+                  "自由添加节点和连线"}
               </small>
             </div>
             {type === k && <Check />}

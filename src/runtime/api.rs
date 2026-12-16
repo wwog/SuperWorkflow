@@ -634,7 +634,7 @@ fn configure(tx: &Transaction, s: &Service, v: &Value, at: i64) -> Result<()> {
     Ok(())
 }
 
-fn mark_read(tx: &Transaction, v: &Value, at: i64) -> Result<()> {
+pub(super) fn mark_read(tx: &Transaction, v: &Value, at: i64) -> Result<()> {
     let event = v["event"].as_i64().context("缺少通知编号")?;
     let changed = tx.execute(
         "INSERT INTO read_cursors SELECT 'local',event FROM notifications WHERE event=?
@@ -643,6 +643,27 @@ fn mark_read(tx: &Transaction, v: &Value, at: i64) -> Result<()> {
     )?;
     ensure!(changed == 1, "无效通知");
     emit(tx, None, "inbox.read", json!(event), at)?;
+    Ok(())
+}
+
+pub(super) fn clear_notifications(tx: &Transaction, v: &Value, at: i64) -> Result<()> {
+    let event = match v.get("event") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64().context("无效通知")?),
+    };
+    let changed = match event {
+        Some(event) => tx.execute("DELETE FROM notifications WHERE event=?", [event])?,
+        None => tx.execute("DELETE FROM notifications", [])?,
+    };
+    if changed > 0 {
+        emit(
+            tx,
+            None,
+            "inbox.clear",
+            json!({"event":event,"count":changed}),
+            at,
+        )?;
+    }
     Ok(())
 }
 
@@ -674,6 +695,7 @@ pub(crate) fn route(s: &Service, v: &Value, at: i64) -> Result<Value> {
             )?,
             "runtime_config" => configure(tx, s, v, at)?,
             "runtime_read" => mark_read(tx, v, at)?,
+            "runtime_clear" => clear_notifications(tx, v, at)?,
             _ => bail!("未知运行时操作"),
         }
         Ok(json!({"ok":true}))

@@ -165,6 +165,211 @@ fn runtime_detail_returns_compact_work_nodes_and_paginates_messages() {
     assert_eq!(all["total"], 254);
 }
 
+#[test]
+fn task_snapshot_exposes_worktree_merge_and_rollback_tasks() {
+    let db = Runtime::memory();
+    let id = add(
+        &db,
+        "tapd/1",
+        "workflow-1",
+        "BUG-1",
+        "1",
+        Scenario::Codex,
+        "codex",
+    );
+    let rollback_id = uid();
+    db.write(|tx| {
+        let plan = json!({
+            "input": {
+                "repo": "/Users/example/project",
+                "model": "deepseek-flash",
+                "effort": "high",
+                "rollback": Value::Null,
+            }
+        });
+        tx.execute(
+            "UPDATE agent_runs SET plan=?,phase='finished',outcome='succeeded',ended=200 WHERE id=?",
+            params![plan.to_string(), id],
+        )?;
+        tx.execute(
+            "UPDATE agent_jobs SET stage='finished',workspace=?,candidate=?,integration=?,
+             merged=1,cleaned=1 WHERE run=?",
+            params![
+                json!({
+                    "repo":"/Users/example/project",
+                    "branch":"refs/heads/main",
+                    "base":"base-sha",
+                    "path":"/Users/example/worktrees/sw/test",
+                    "candidate":"codex/sw-original"
+                })
+                .to_string(),
+                "candidate-sha",
+                json!({
+                    "target":"refs/heads/main",
+                    "expected":"expected-sha",
+                    "candidate":"candidate-sha",
+                    "commit":"merge-sha",
+                    "tree":"tree-sha",
+                    "stat":"app.js | 2 +-",
+                    "diff":"+const safe = true;",
+                    "checks":["git diff --check","node --check app.js"]
+                })
+                .to_string(),
+                id
+            ],
+        )?;
+        let rollback_plan = json!({
+            "input": {
+                "repo": "/Users/example/project",
+                "rollback": {
+                    "source": "tapd",
+                    "project": "1",
+                    "issueId": "BUG-1",
+                    "originalRunId": id,
+                    "originalWorkflowUid": "workflow-1",
+                    "base": "base-sha",
+                    "expected": "expected-sha",
+                    "commit": "merge-sha"
+                }
+            }
+        });
+        tx.execute(
+            "INSERT INTO agent_runs(id,project,workflow,subject,plan,provider,created,phase,
+                ended,outcome,code,response,lease_owner,lease_until)
+             VALUES(?1,'tapd/1','manual/rollback/1',?2,?3,'codex:local',210,'finished',220,
+                'succeeded','', '已安全撤回',NULL,NULL)",
+            params![rollback_id, "BUG-1", rollback_plan.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO agent_jobs(run,stage,workspace,integration,merged,cleaned)
+             VALUES(?1,'finished',?2,?3,1,1)",
+            params![
+                rollback_id,
+                json!({
+                    "repo":"/Users/example/project",
+                    "branch":"refs/heads/main",
+                    "base":"merge-sha",
+                    "path":"/Users/example/worktrees/sw/rollback/test",
+                    "candidate":"codex/sw-rollback"
+                })
+                .to_string(),
+                json!({
+                    "target":"refs/heads/main",
+                    "expected":"later-sha",
+                    "candidate":"rollback-candidate",
+                    "commit":"rollback-merge",
+                    "tree":"rollback-tree",
+                    "stat":"app.js | 2 +-",
+                    "diff":"-const safe = true;",
+                    "checks":["git diff --check"]
+                })
+                .to_string()
+            ],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let snapshot = db.task_snapshot(&id).unwrap().unwrap();
+    assert_eq!(snapshot["workspace"]["base"], "base-sha");
+    assert_eq!(snapshot["workspace"]["path"], "/Users/example/worktrees/sw/test");
+    assert_eq!(snapshot["candidate"], "candidate-sha");
+    assert_eq!(snapshot["merge"]["expected"], "expected-sha");
+    assert_eq!(snapshot["merge"]["commit"], "merge-sha");
+    assert_eq!(snapshot["integration"]["diff"], "+const safe = true;");
+    assert_eq!(snapshot["merged"], true);
+    assert_eq!(snapshot["cleaned"], true);
+    let rollbacks = db.rollback_tasks("tapd", "1", "BUG-1").unwrap();
+    assert_eq!(rollbacks.len(), 1);
+    assert_eq!(rollbacks[0]["id"], rollback_id);
+    assert_eq!(rollbacks[0]["rollback"]["originalRunId"], id);
+    assert_eq!(rollbacks[0]["outcome"], "succeeded");
+    let state = db.rollback_state(&id).unwrap();
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["runId"], rollback_id);
+}
+
+#[test]
+fn rollback_submission_records_context_and_blocks_duplicate_active_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("app.js"), "const value = 10;\n").unwrap();
+    git(&["add", "app.js"]);
+    git(&["commit", "-qm", "baseline"]);
+    let db = Runtime::memory();
+    let rollback = json!({
+        "source": "tapd",
+        "project": "1",
+        "issueId": "BUG-1",
+        "originalRunId": "run-original",
+        "base": "base-sha",
+        "candidate": "candidate-sha",
+        "expected": "expected-sha",
+        "commit": "merge-sha"
+    });
+    let id = db
+        .rollback_with_policy(
+            "tapd",
+            "1",
+            repo.to_str().unwrap(),
+            "BUG-1",
+            "测试回退",
+            "只撤销原任务引入的改动并保留后续提交。",
+            AgentPolicy::default(),
+            "test-model",
+            "high",
+            rollback.clone(),
+        )
+        .unwrap();
+    let plan: String = db
+        .db()
+        .unwrap()
+        .query_row("SELECT plan FROM agent_runs WHERE id=?", [&id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["subjectType"], "rollback");
+    assert_eq!(plan["flow"]["name"], "Agent 撤回 · 测试回退");
+    assert_eq!(plan["input"]["branch"], "refs/heads/main");
+    assert_eq!(plan["input"]["model"], "test-model");
+    assert_eq!(plan["input"]["effort"], "high");
+    assert_eq!(plan["input"]["rollback"]["originalRunId"], "run-original");
+    assert_eq!(plan["input"]["rollback"]["expected"], "expected-sha");
+    assert!(plan["input"]["bug"].is_null());
+    let duplicate = db.rollback_with_policy(
+        "tapd",
+        "1",
+        repo.to_str().unwrap(),
+        "BUG-1",
+        "测试回退",
+        "再次提交",
+        AgentPolicy::default(),
+        "test-model",
+        "high",
+        rollback,
+    );
+    assert!(duplicate.is_err());
+}
+
 fn add(
     db: &Runtime,
     project: &str,
@@ -200,6 +405,66 @@ fn add(
 
 fn scalar(db: &Runtime, sql: &str) -> i64 {
     db.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn inbox_notifications_can_be_cleared_without_removing_run_history() {
+    let db = Runtime::memory();
+    let id = add(&db, "a", "w", "bug", "1", Scenario::Success, "p");
+    let (first, second) = db
+        .write(|tx| {
+            let first = emit(tx, Some(&id), "approval.requested", json!({}), 10)?;
+            notify(tx, first, "第一条通知")?;
+            let second = emit(tx, Some(&id), "report.delivery", json!({}), 11)?;
+            notify(tx, second, "第二条通知")?;
+            Ok((first, second))
+        })
+        .unwrap();
+
+    let summary = api::summary(&db.db().unwrap(), 12).unwrap();
+    assert_eq!(summary["unread"], 2);
+    assert_eq!(summary["notifications"].as_array().unwrap().len(), 2);
+    assert!(
+        db.write(|tx| api::clear_notifications(tx, &json!({"event":second}), 13))
+            .is_ok()
+    );
+    let summary = api::summary(&db.db().unwrap(), 13).unwrap();
+    assert_eq!(summary["unread"], 1);
+    assert_eq!(summary["notifications"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["notifications"][0]["event"], first);
+
+    db.write(|tx| api::clear_notifications(tx, &json!({}), 14))
+        .unwrap();
+    let summary = api::summary(&db.db().unwrap(), 14).unwrap();
+    assert_eq!(summary["unread"], 0);
+    assert_eq!(summary["notifications"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT count(*) FROM outbox WHERE run IS NOT NULL AND kind IN ('approval.requested','report.delivery')"
+        ),
+        2
+    );
+
+    let next = db
+        .write(|tx| {
+            let event = emit(tx, Some(&id), "run.outcome", json!({}), 15)?;
+            notify(tx, event, "清除后的新通知")?;
+            Ok(event)
+        })
+        .unwrap();
+    let summary = api::summary(&db.db().unwrap(), 15).unwrap();
+    assert_eq!(summary["unread"], 1);
+    assert_eq!(summary["notifications"][0]["event"], next);
+    db.write(|tx| api::mark_read(tx, &json!({"event":next}), 16))
+        .unwrap();
+    let summary = api::summary(&db.db().unwrap(), 16).unwrap();
+    assert_eq!(summary["read"], next);
+    assert_eq!(summary["unread"], 0);
+    assert!(
+        db.write(|tx| api::clear_notifications(tx, &json!({"event":"bad"}), 17))
+            .is_err()
+    );
 }
 
 fn phase(db: &Runtime, id: &str) -> String {

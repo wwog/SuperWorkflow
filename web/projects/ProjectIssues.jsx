@@ -1,20 +1,23 @@
 import { useEffect, useState } from "react";
 import {
-  Check,
-  ChevronRight,
+  FileText,
+  GitBranch,
+  LoaderCircle,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
 } from "lucide-react";
 import { useApp } from "../app/context";
-import { modes } from "../app/navigation";
 import { request } from "../shared/request";
 import { date } from "../shared/date";
 import { Pagination } from "../shared/Pagination";
+import { IssueDrawer } from "../runs/History";
+import { IssueTaskDrawer } from "./IssueTaskDrawer";
 
 export function ProjectIssues({ info, source, project }) {
-  const { s, open, send, toast } = useApp();
+  const { s, open, send, choose, toast } = useApp();
   const [issues, setIssues] = useState({
     items: [],
     total: 0,
@@ -26,10 +29,13 @@ export function ProjectIssues({ info, source, project }) {
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [selectedIssue, setSelectedIssue] = useState("");
   const [selectedWorkflow, setSelectedWorkflow] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [runningIssue, setRunningIssue] = useState("");
+  const [loadingDetail, setLoadingDetail] = useState("");
+  const [issueDrawer, setIssueDrawer] = useState(null);
+  const [taskDrawer, setTaskDrawer] = useState(null);
+  const [rollbacking, setRollbacking] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -69,8 +75,10 @@ export function ProjectIssues({ info, source, project }) {
   }, [source, project, query, status, page, pageSize, info.syncedAt]);
 
   useEffect(() => {
-    setSelectedIssue("");
-  }, [source, project, query, status, page, pageSize]);
+    setSelectedWorkflow("");
+    setIssueDrawer(null);
+    setTaskDrawer(null);
+  }, [source, project]);
 
   async function syncProject() {
     setSyncing(true);
@@ -87,46 +95,159 @@ export function ProjectIssues({ info, source, project }) {
     }
   }
 
-  const selected = issues.items.find((issue) => issue.id === selectedIssue);
   const workflows = s.works.filter(
     (work) =>
       work.graph.nodes.some((node) => node.kind === "issue") &&
       work.flow.source === source &&
-      work.flow.project === project &&
-      (source !== "jira" ||
-        !selected ||
-        !work.flow.issue_type ||
-        work.flow.issue_type === selected.issue_type),
+      work.flow.project === project,
   );
   const workflow =
     workflows.find((item) => item.uid === selectedWorkflow) ||
     workflows.find((item) => !item.problem && !item.running && !item.pending) ||
     workflows[0];
-  const runnable =
-    selected &&
-    workflow &&
-    !workflow.problem &&
-    !workflow.running &&
-    !workflow.pending;
-  async function runIssue() {
-    if (!runnable) return;
+
+  function workflowBlockReason(issue) {
+    if (!workflow) {
+      return workflows.length
+        ? "请选择手动运行工作流"
+        : "该项目还没有配备「缺陷扫描」节点的工作流";
+    }
+    if (workflow.problem) return `工作流配置未就绪：${workflow.problem}`;
+    if (workflow.running) return "工作流正在运行，请等待本轮结束";
+    if (workflow.pending) return "工作流有待审批或待发送卡片任务";
+    if (
+      source === "jira" &&
+      workflow.flow.issue_type &&
+      workflow.flow.issue_type !== issue.issue_type
+    ) {
+      return "所选工作流不匹配该 Jira 事项类型";
+    }
+    return "";
+  }
+
+  async function runIssue(issue) {
+    const reason = workflowBlockReason(issue);
+    if (reason) {
+      toast(reason);
+      return;
+    }
     if (
       !confirm(
-        `使用“${workflow.flow.name}”运行事项 ${selected.id}？\n本次为手动单事项运行，不消费数据库通知事件。`,
+        `使用“${workflow.flow.name}”运行事项 ${issue.id}？\n本次为手动单事项运行，不消费数据库通知事件。`,
       )
     )
       return;
-    setRunning(true);
+    setRunningIssue(issue.id);
     try {
       const result = await send({
         op: "issue",
         uid: workflow.uid,
-        issue: selected.id,
+        issue: issue.id,
       });
-      if (result) toast(`已启动 ${workflow.flow.name} · ${selected.id}`);
+      if (result) toast(`已启动 ${workflow.flow.name} · ${issue.id}`);
     } finally {
-      setRunning(false);
+      setRunningIssue("");
     }
+  }
+
+  async function openIssueDetail(issue) {
+    if (loadingDetail === issue.id) return;
+    setLoadingDetail(issue.id);
+    try {
+      const result = await request({
+        op: "issue_detail",
+        source,
+        project,
+        issue: issue.id,
+      });
+      setIssueDrawer(result.issue || result);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      setLoadingDetail("");
+    }
+  }
+
+  async function loadTaskDetail(issue, quiet = false) {
+    if (!quiet) {
+      setTaskDrawer({ issue, loading: true, data: null, error: "" });
+    }
+    try {
+      const data = await request({
+        op: "issue_task",
+        source,
+        project,
+        issue: issue.id,
+      });
+      setTaskDrawer({
+        issue: data.issue || issue,
+        loading: false,
+        data,
+        error: "",
+      });
+      return data;
+    } catch (error) {
+      if (quiet) {
+        toast(error.message);
+      } else {
+        setTaskDrawer({
+          issue,
+          loading: false,
+          data: null,
+          error: error.message,
+        });
+      }
+    }
+  }
+
+  async function rollbackIssue(issue) {
+    if (!issue || rollbacking === issue.id) return;
+    if (
+      !confirm(
+        `为事项 ${issue.id} 创建 Agent 撤回任务？\nAgent 会检查原修复的合并前后提交，只撤销本次修复并保留后续提交；完成后由宿主校验并合并。`,
+      )
+    )
+      return;
+    setRollbacking(issue.id);
+    try {
+      const result = await request({
+        op: "issue_rollback",
+        source,
+        project,
+        issue: issue.id,
+      });
+      if (result?.ok) {
+        toast(`已创建 Agent 撤回任务 · ${result.runId}`);
+        setIssues((current) => ({
+          ...current,
+          items: current.items.map((item) =>
+            item.id === issue.id
+              ? {
+                  ...item,
+                  rollback: {
+                    status: "running",
+                    runId: result.runId,
+                    phase: "queued",
+                  },
+                }
+              : item,
+          ),
+        }));
+        if (taskDrawer?.issue?.id === issue.id) {
+          await loadTaskDetail(issue, true);
+        }
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      setRollbacking("");
+    }
+  }
+
+  function openHistory(workflowUid, taskId = "") {
+    if (!workflowUid) return;
+    setTaskDrawer(null);
+    choose(workflowUid, "history", taskId);
   }
 
   return (
@@ -192,6 +313,44 @@ export function ProjectIssues({ info, source, project }) {
             </option>
           ))}
         </select>
+        <div className="issueWorkflowPick">
+          <select
+            aria-label="选择运行工作流"
+            value={workflow?.uid || ""}
+            onChange={(event) => setSelectedWorkflow(event.target.value)}
+            disabled={!workflows.length}
+            title="事项表格中的「手动运行」将使用此工作流"
+          >
+            {!workflows.length && (
+              <option value="">没有匹配此项目的工作流</option>
+            )}
+            {workflows.map((item) => (
+              <option
+                key={item.uid}
+                value={item.uid}
+                disabled={!!item.problem || item.running || !!item.pending}
+              >
+                {item.flow.name}
+                {item.problem
+                  ? " · 配置未就绪"
+                  : item.running
+                    ? " · 运行中"
+                    : item.pending
+                      ? " · 待处理"
+                      : " · 可手动运行"}
+              </option>
+            ))}
+          </select>
+          {!workflows.length && (
+            <button
+              type="button"
+              className="issueNewWorkflow"
+              onClick={() => open("create")}
+            >
+              新建
+            </button>
+          )}
+        </div>
         <small>共 {issues.total} 条</small>
       </div>
 
@@ -204,33 +363,102 @@ export function ProjectIssues({ info, source, project }) {
             <span>事项</span>
             <span>状态</span>
             <span>更新时间</span>
-            <span />
+            <span className="issueActionsHead">操作</span>
           </div>
           {issues.items.map((issue) => {
-            const picked = selectedIssue === issue.id;
+            const resolved =
+              String(issue.status || "").toLowerCase() === "resolved";
+            const repaired = issue.repaired_at > 0;
+            const runBlocked = workflowBlockReason(issue);
+            const rollbackStatus = issue.rollback?.status || "none";
+            const rollbackBusy =
+              rollbacking === issue.id || rollbackStatus === "running";
+            const rolledBack = rollbackStatus === "succeeded";
             return (
-              <button
-                type="button"
-                key={issue.id}
-                className={"issueRow" + (picked ? " picked" : "")}
-                aria-pressed={picked}
-                onClick={() => setSelectedIssue(issue.id)}
-              >
-                <span className="issueTitle">
+              <div className="issueRow" key={issue.id}>
+                <button
+                  type="button"
+                  className="issueTitle issueTitleButton"
+                  onClick={() => openIssueDetail(issue)}
+                >
                   <strong>{issue.title}</strong>
                   <small>
                     {issue.id}
-                    {issue.repaired_at > 0 ? " · 工作流已修复" : ""}
+                    {repaired ? " · 工作流已修复" : ""}
+                    {rolledBack ? " · 已撤回" : ""}
                   </small>
-                </span>
+                </button>
                 <span>
                   <b className="issueStatus">{issue.status}</b>
                 </span>
                 <small>{date(issue.modified_at)}</small>
-                <span className="issuePick">
-                  {picked ? <Check size={15} /> : <ChevronRight size={15} />}
-                </span>
-              </button>
+                <div className="issueActions">
+                  <button
+                    type="button"
+                    className="issueActionRun"
+                    disabled={Boolean(runBlocked) || runningIssue === issue.id}
+                    title={
+                      runBlocked ||
+                      "使用上方所选工作流手动运行此事项"
+                    }
+                    onClick={() => runIssue(issue)}
+                  >
+                    {runningIssue === issue.id ? (
+                      <LoaderCircle size={13} className="spinning" />
+                    ) : (
+                      <Play size={13} fill="currentColor" />
+                    )}
+                    {runningIssue === issue.id ? "启动中" : "手动运行"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingDetail === issue.id}
+                    onClick={() => openIssueDetail(issue)}
+                  >
+                    {loadingDetail === issue.id ? (
+                      <LoaderCircle size={13} className="spinning" />
+                    ) : (
+                      <FileText size={13} />
+                    )}
+                    事项详情
+                  </button>
+                  {resolved && repaired && (
+                    <>
+                      <button
+                        type="button"
+                        className="issueActionRollback"
+                        disabled={rollbackBusy || rolledBack}
+                        title={
+                          rolledBack
+                            ? "该修复已完成 Agent 撤回"
+                            : rollbackBusy
+                              ? "Agent 撤回任务执行中"
+                              : "让 Agent 只撤销本次修复并保留后续提交"
+                        }
+                        onClick={() => rollbackIssue(issue)}
+                      >
+                        {rollbackBusy ? (
+                          <LoaderCircle size={13} className="spinning" />
+                        ) : (
+                          <RotateCcw size={13} />
+                        )}
+                        {rolledBack
+                          ? "已撤回"
+                          : rollbackBusy
+                            ? "撤回中"
+                            : "Agent 撤回"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadTaskDetail(issue)}
+                      >
+                        <GitBranch size={13} />
+                        任务详情
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -257,71 +485,16 @@ export function ProjectIssues({ info, source, project }) {
         />
       )}
 
-      <section className="issueRunBar issueRunFooter">
-        <div className="issueRunInfo">
-          <strong>手动运行</strong>
-          <small>
-            {selected
-              ? `已选择 ${selected.id} · ${selected.title}`
-              : "先在上方列表选择一个事项"}
-          </small>
-          <div className="issueMode">
-            <span>扫描模式</span>
-            <b>
-              {workflow
-                ? modes[workflow.flow.mode] || workflow.flow.mode
-                : "未选择"}
-            </b>
-            <span>调度</span>
-            <b>{workflow ? (workflow.enabled ? "已启用" : "未启用") : "—"}</b>
-          </div>
-        </div>
-        <div className="issueRunControls">
-          <select
-            aria-label="选择运行工作流"
-            value={workflow?.uid || ""}
-            onChange={(event) => setSelectedWorkflow(event.target.value)}
-            disabled={!workflows.length}
-          >
-            {!workflows.length && (
-              <option value="">没有匹配此项目的工作流</option>
-            )}
-            {workflows.map((item) => (
-              <option
-                key={item.uid}
-                value={item.uid}
-                disabled={item.running || !!item.pending || !!item.problem}
-              >
-                {item.flow.name}
-                {item.running
-                  ? " · 运行中"
-                  : item.pending
-                    ? " · 待审批"
-                    : item.problem
-                      ? " · 配置未就绪"
-                      : " · 可手动运行"}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="primary"
-            disabled={!runnable || running}
-            onClick={runIssue}
-          >
-            <Play size={14} fill="currentColor" />
-            {running ? "启动中…" : "运行"}
-          </button>
-        </div>
-        {!workflows.length && (
-          <p className="issueHint">
-            该项目还没有配备「缺陷扫描」节点的工作流。
-            <button type="button" onClick={() => open("create")}>
-              新建工作流
-            </button>
-          </p>
+      <IssueDrawer issue={issueDrawer} onClose={() => setIssueDrawer(null)} />
+      <IssueTaskDrawer
+        state={taskDrawer}
+        onClose={() => setTaskDrawer(null)}
+        onOpenHistory={openHistory}
+        onRollback={rollbackIssue}
+        rollingBack={Boolean(
+          taskDrawer?.issue && rollbacking === taskDrawer.issue.id,
         )}
-      </section>
+      />
     </div>
   );
 }

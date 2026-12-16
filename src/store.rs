@@ -51,6 +51,16 @@ pub struct IssueRecord {
     pub first_seen_at: i64,
     pub last_seen_at: i64,
     pub repaired_at: i64,
+    pub repaired_task_id: String,
+    pub repaired_workflow_uid: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RepairRecord {
+    pub workflow_uid: String,
+    pub task_id: String,
+    pub repaired_at: i64,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,7 +295,14 @@ impl Store {
     pub fn get_issue(&self, source: &str, project: &str, id: &str) -> Result<Option<IssueRecord>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT issue_id,issue_type,title,status,created_at,modified_at,first_seen_at,last_seen_at,COALESCE((SELECT MAX(repaired_at) FROM workflow_repairs r WHERE r.source=issues.source AND r.project=issues.project AND r.issue_id=issues.issue_id),0) FROM issues WHERE source=?1 AND project=?2 AND issue_id=?3",
+            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,'')
+             FROM issues
+             LEFT JOIN workflow_repairs r ON r.id=(
+                SELECT x.id FROM workflow_repairs x
+                WHERE x.source=issues.source AND x.project=issues.project AND x.issue_id=issues.issue_id
+                ORDER BY x.repaired_at DESC,x.id DESC LIMIT 1
+             )
+             WHERE issues.source=?1 AND issues.project=?2 AND issues.issue_id=?3",
             params![source, project, id],
             issue_row,
         )
@@ -312,7 +329,15 @@ impl Store {
             |row| row.get(0),
         )?;
         let mut stmt = conn.prepare(
-            "SELECT issue_id,issue_type,title,status,created_at,modified_at,first_seen_at,last_seen_at,COALESCE((SELECT MAX(repaired_at) FROM workflow_repairs r WHERE r.source=issues.source AND r.project=issues.project AND r.issue_id=issues.issue_id),0) FROM issues WHERE source=?1 AND project=?2 AND (?3='' OR status=?3) AND (?4='' OR instr(lower(issue_id),lower(?4))>0 OR instr(lower(title),lower(?4))>0) ORDER BY modified_at DESC, issue_id ASC LIMIT ?5 OFFSET ?6",
+            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,'')
+             FROM issues
+             LEFT JOIN workflow_repairs r ON r.id=(
+                SELECT x.id FROM workflow_repairs x
+                WHERE x.source=issues.source AND x.project=issues.project AND x.issue_id=issues.issue_id
+                ORDER BY x.repaired_at DESC,x.id DESC LIMIT 1
+             )
+             WHERE issues.source=?1 AND issues.project=?2 AND (?3='' OR issues.status=?3) AND (?4='' OR instr(lower(issues.issue_id),lower(?4))>0 OR instr(lower(issues.title),lower(?4))>0)
+             ORDER BY issues.modified_at DESC,issues.issue_id ASC LIMIT ?5 OFFSET ?6",
         )?;
         let items = stmt
             .query_map(
@@ -410,6 +435,127 @@ impl Store {
             params![workflow_uid, task_id, source, project, issue_id, at as i64],
         )?;
         Ok(())
+    }
+
+    pub fn latest_repair(
+        &self,
+        source: &str,
+        project: &str,
+        issue_id: &str,
+    ) -> Result<Option<RepairRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT workflow_uid,task_id,repaired_at,status FROM workflow_repairs
+             WHERE source=?1 AND project=?2 AND issue_id=?3
+             ORDER BY repaired_at DESC,id DESC LIMIT 1",
+            params![source, project, issue_id],
+            repair_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn repairs_for_issue(
+        &self,
+        source: &str,
+        project: &str,
+        issue_id: &str,
+    ) -> Result<Vec<RepairRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT workflow_uid,task_id,repaired_at,status FROM workflow_repairs
+             WHERE source=?1 AND project=?2 AND issue_id=?3
+             ORDER BY repaired_at DESC,id DESC LIMIT 30",
+        )?;
+        let rows = stmt.query_map(params![source, project, issue_id], repair_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    pub fn issue_history(
+        &self,
+        source: &str,
+        project: &str,
+        issue_id: &str,
+    ) -> Result<Value> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT workflow_uid,task_id,at,state,kind,event,payload FROM run_records
+             WHERE (issue_id=?1 OR json_extract(payload,'$.id')=?1 OR json_extract(payload,'$.bug.id')=?1)
+             AND (json_extract(payload,'$.source') IS NULL OR json_extract(payload,'$.source')='' OR json_extract(payload,'$.source')=?2)
+             AND (json_extract(payload,'$.bug.project') IS NULL OR json_extract(payload,'$.bug.project')='' OR json_extract(payload,'$.bug.project')=?3)
+             ORDER BY id DESC LIMIT 200",
+        )?;
+        let mut rows = stmt.query(params![issue_id, source, project])?;
+        let mut index: BTreeMap<String, usize> = BTreeMap::new();
+        let mut items: Vec<Value> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let workflow_uid: String = row.get(0)?;
+            let task_id: String = row.get(1)?;
+            let at: i64 = row.get(2)?;
+            let raw: String = row.get(6)?;
+            let payload: Value = serde_json::from_str(&raw)?;
+            let key = format!("{workflow_uid}\0{task_id}");
+            if let Some(&position) = index.get(&key) {
+                if let Some(object) = items[position].as_object_mut() {
+                    let first = object
+                        .get("triggerAt")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(at);
+                    object.insert("triggerAt".into(), json!(first.min(at)));
+                    let count = object
+                        .get("recordCount")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(1)
+                        + 1;
+                    object.insert("recordCount".into(), json!(count));
+                }
+                continue;
+            }
+            let steps = payload["steps"].as_array().cloned().unwrap_or_default();
+            let done_steps = steps
+                .iter()
+                .filter(|step| {
+                    matches!(
+                        step["status"].as_str(),
+                        Some("success" | "skip" | "error")
+                    )
+                })
+                .count();
+            let pending_steps = steps
+                .iter()
+                .filter(|step| {
+                    matches!(
+                        step["status"].as_str(),
+                        Some("pending" | "pending_agent")
+                    )
+                })
+                .count();
+            let bug_title = payload["bug"]["title"]
+                .as_str()
+                .filter(|value| !value.is_empty());
+            let message = payload["msg"].as_str().unwrap_or("");
+            let title = bug_title.unwrap_or(message);
+            let agent_run_id = agent_run_id_in_run(&payload);
+            index.insert(key, items.len());
+            items.push(json!({
+                "workflowUid": workflow_uid,
+                "taskId": task_id,
+                "at": at,
+                "triggerAt": at,
+                "state": payload["state"],
+                "kind": payload["kind"],
+                "event": payload["event"],
+                "msg": payload["msg"],
+                "title": title,
+                "recordCount": 1,
+                "stepCount": steps.len(),
+                "doneSteps": done_steps,
+                "pendingSteps": pending_steps,
+                "agentRunId": agent_run_id,
+            }));
+        }
+        let total = items.len();
+        Ok(json!({"items": items, "total": total}))
     }
 
     pub fn add_run(&self, workflow_uid: &str, run: &Value) -> Result<()> {
@@ -908,7 +1054,80 @@ fn issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRecord> {
         first_seen_at: row.get(6)?,
         last_seen_at: row.get(7)?,
         repaired_at: row.get(8)?,
+        repaired_task_id: row.get(9)?,
+        repaired_workflow_uid: row.get(10)?,
     })
+}
+
+fn repair_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepairRecord> {
+    Ok(RepairRecord {
+        workflow_uid: row.get(0)?,
+        task_id: row.get(1)?,
+        repaired_at: row.get(2)?,
+        status: row.get(3)?,
+    })
+}
+
+fn uuid_at(value: &str, start: usize) -> bool {
+    let Some(candidate) = value.get(start..start + 36) else {
+        return false;
+    };
+    candidate.bytes().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn agent_run_id_in_text(text: &str) -> Option<String> {
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find("Agent ") {
+        let start = offset + found + "Agent ".len();
+        if uuid_at(text, start) {
+            return Some(text[start..start + 36].to_owned());
+        }
+        offset = start;
+    }
+    None
+}
+
+fn agent_run_id_in_run(run: &Value) -> String {
+    if let Some(id) = run
+        .pointer("/data/repair/runId")
+        .and_then(Value::as_str)
+        .filter(|id| uuid_at(id, 0))
+    {
+        return id.to_owned();
+    }
+    if let Some(trace) = run["trace"].as_array() {
+        for item in trace {
+            if let Some(value) = item.as_str()
+                && let Some(id) = agent_run_id_in_text(value)
+            {
+                return id;
+            }
+        }
+    }
+    if let Some(steps) = run["steps"].as_array() {
+        for step in steps {
+            for pointer in [
+                "/output/repair/runId",
+                "/input/repair/runId",
+                "/output/repair/output",
+                "/input/repair/output",
+                "/message",
+            ] {
+                if let Some(value) = step.pointer(pointer).and_then(Value::as_str)
+                    && let Some(id) = agent_run_id_in_text(value)
+                {
+                    return id;
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1129,7 +1348,74 @@ mod tests {
         assert_eq!(filtered["items"][0]["id"], "2");
         let issue = store.get_issue("tapd", "1", "1").unwrap().unwrap();
         assert_eq!(issue.repaired_at, 120);
+        assert_eq!(issue.repaired_task_id, "task-1");
+        assert_eq!(issue.repaired_workflow_uid, "workflow-1");
         assert_eq!(all["statuses"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn issue_history_tracks_agent_run_and_repair_records() {
+        let store = Store::memory().unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid": "workflow-1",
+                    "taskId": "task-1",
+                    "at": 100,
+                    "state": "pending_agent",
+                    "kind": "执行",
+                    "event": "新增",
+                    "id": "BUG-1",
+                    "msg": "Agent 已入队",
+                    "steps": [{"kind":"repair","status":"pending_agent"}]
+                }),
+            )
+            .unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid": "workflow-1",
+                    "taskId": "task-1",
+                    "at": 120,
+                    "state": "hit",
+                    "kind": "手动运行",
+                    "event": "新增",
+                    "id": "BUG-1",
+                    "msg": "完成",
+                    "trace": ["Agent 31b427e1-1fa8-48cd-936c-a12a9c88fb98 · model · high"],
+                    "steps": [
+                        {"kind":"issue","status":"success"},
+                        {"kind":"repair","status":"success","message":"Agent 修复完成"}
+                    ]
+                }),
+            )
+            .unwrap();
+        store
+            .record_repair(
+                "workflow-1",
+                "31b427e1-1fa8-48cd-936c-a12a9c88fb98",
+                "tapd",
+                "1",
+                "BUG-1",
+                130,
+            )
+            .unwrap();
+        let latest = store.latest_repair("tapd", "1", "BUG-1").unwrap().unwrap();
+        assert_eq!(
+            latest.task_id,
+            "31b427e1-1fa8-48cd-936c-a12a9c88fb98"
+        );
+        let history = store.issue_history("tapd", "1", "BUG-1").unwrap();
+        assert_eq!(history["total"], 1);
+        assert_eq!(history["items"][0]["taskId"], "task-1");
+        assert_eq!(history["items"][0]["triggerAt"], 100);
+        assert_eq!(history["items"][0]["recordCount"], 2);
+        assert_eq!(
+            history["items"][0]["agentRunId"],
+            "31b427e1-1fa8-48cd-936c-a12a9c88fb98"
+        );
     }
 
     #[test]

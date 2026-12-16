@@ -112,15 +112,90 @@ pub async fn meta(source: &str, b: &Binding, p: &str) -> Result<Value> {
             .map(|(id, name)| json!({"id":id,"label":name}))
             .collect();
         let links:Vec<_>=rules.as_array().context("工作流规则不可用")?.iter().filter(|r|r["StepPrevious"]!=r["StepNext"]).map(|r|json!({"from":r["StepPrevious"],"to":r["StepNext"],"required":r["Appendfield"].as_array().into_iter().flatten().filter(|f|f["Notnull"]=="yes").map(|f|&f["FieldName"]).collect::<Vec<_>>()})).collect();
-        Ok(json!({"types":[{"id":"bug","name":"缺陷","states":states}],"links":links}))
+        let (users, users_error) = match tapd(
+            b,
+            p,
+            "workspaces/users",
+            &[("fields", "user,role_id,email,tof_id")],
+        )
+        .await
+        {
+            Ok(data) => (tapd_members(&data), None),
+            Err(error) => (vec![], Some(error.to_string())),
+        };
+        Ok(json!({
+            "types":[{"id":"bug","name":"缺陷","states":states}],
+            "links":links,
+            "users":users,
+            "usersError":users_error,
+        }))
     } else {
         let v = fetch(http(GET, jira(b, &format!("project/{p}/statuses"))?, b)?).await?;
         let types:Vec<_>=v.as_array().context("项目状态不可用")?.iter().filter(|x|x["subtask"]!=true).map(|t|{
             let states:Vec<_>=t["statuses"].as_array().into_iter().flatten().map(|a|json!({"id":a["name"],"label":a["name"],"category":a["statusCategory"]["key"]})).collect();
             json!({"id":t["id"],"name":t["name"],"states":states})
         }).collect();
-        Ok(json!({"types":types}))
+        let (users, users_error) = match fetch(
+            http(GET, jira(b, "user/assignable/search")?, b)?
+                .query(&[("project", p), ("maxResults", "100")]),
+        )
+        .await
+        {
+            Ok(data) => (jira_members(&data), None),
+            Err(error) => (vec![], Some(error.to_string())),
+        };
+        Ok(json!({"types":types,"users":users,"usersError":users_error}))
     }
+}
+
+fn tapd_members(data: &Value) -> Vec<Value> {
+    let mut users = Vec::new();
+    for row in data.as_array().into_iter().flatten() {
+        let member = &row["UserWorkspace"];
+        let Some(name) = member["user"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        if users.iter().any(|user: &Value| user["id"] == name) {
+            continue;
+        }
+        users.push(json!({
+            "id": name,
+            "label": name,
+            "email": member["email"],
+            "roleId": member["role_id"],
+        }));
+    }
+    users
+}
+
+fn jira_members(data: &Value) -> Vec<Value> {
+    let mut users = Vec::new();
+    for member in data.as_array().into_iter().flatten() {
+        if member["active"] == false {
+            continue;
+        }
+        let Some(id) = member["accountId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if users.iter().any(|user: &Value| user["id"] == id) {
+            continue;
+        }
+        users.push(json!({
+            "id": id,
+            "label": member["displayName"].as_str().unwrap_or(id),
+            "email": member["emailAddress"],
+            "accountId": id,
+        }));
+    }
+    users
 }
 
 fn seconds(s: &str) -> Result<i64> {
@@ -333,6 +408,26 @@ mod tests {
             seconds("2026-12-15 15:30:00").unwrap(),
             seconds("2026-12-15T07:30:00.000+0000").unwrap()
         );
+    }
+    #[test]
+    fn project_members_are_normalized() {
+        let tapd = tapd_members(&json!([
+            {"UserWorkspace":{"user":"郭俊宏","email":null,"role_id":["1"]}},
+            {"UserWorkspace":{"user":"郭俊宏","email":null,"role_id":["1"]}},
+            {"UserWorkspace":{"user":"吉鑫","email":"jixin@example.invalid"}}
+        ]));
+        assert_eq!(tapd.len(), 2);
+        assert_eq!(tapd[0]["id"], "郭俊宏");
+        assert_eq!(tapd[1]["label"], "吉鑫");
+
+        let jira = jira_members(&json!([
+            {"accountId":"acc-1","displayName":"Charlotte","active":true},
+            {"accountId":"acc-2","displayName":"Inactive","active":false},
+            {"accountId":"acc-1","displayName":"Charlotte","active":true}
+        ]));
+        assert_eq!(jira.len(), 1);
+        assert_eq!(jira[0]["id"], "acc-1");
+        assert_eq!(jira[0]["label"], "Charlotte");
     }
     #[tokio::test]
     #[ignore = "requires user-bound TAPD and Jira read access"]
