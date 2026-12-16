@@ -49,7 +49,13 @@ export function Tool({ app, installing, install, bind }) {
       .then(({ models }) => {
         if (!live) return;
         setModels(models);
-        select((old) => (models.includes(old) ? old : ""));
+        select((old) =>
+          models.includes(old)
+            ? old
+            : models.includes("gpt-6-sol")
+              ? "gpt-6-sol"
+              : "",
+        );
       })
       .catch((e) => {
         if (live) fail(e.message);
@@ -137,7 +143,8 @@ export function Tool({ app, installing, install, bind }) {
             </p>
           )}
           <p>
-            验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存到服务端，供使用此工具的工作流调用。
+            验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存到服务端。修复队列固定使用
+            GPT-6 Sol · 中等。
           </p>
           {s.works.some(
             (w) => w.enabled && (has(w, "repair") || has(w, "prompt")),

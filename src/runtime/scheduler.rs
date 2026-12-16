@@ -8,7 +8,7 @@ pub(super) enum Outcome {
     Cancelled,
 }
 
-fn release(tx: &Transaction, id: &str, reason: &str, at: i64) -> Result<()> {
+pub(super) fn release(tx: &Transaction, id: &str, reason: &str, at: i64) -> Result<()> {
     tx.execute(
         "UPDATE run_attempts SET ended=?, reason=? WHERE run=? AND ended IS NULL",
         params![at, reason, id],
@@ -22,6 +22,16 @@ pub(super) fn finish(tx: &Transaction, id: &str, rev: i64, result: Outcome, at: 
         Outcome::Failed(code) => ("failed", Some(code)),
         Outcome::Cancelled => ("cancelled", None),
     };
+    if matches!(result, Outcome::Cancelled) {
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_jobs WHERE run=? AND intent=1)",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "合并已开始，不可取消"
+        );
+    }
     let (stage, workflow, project, started, attempt): (String, String, String, i64, i64) = tx
         .query_row(
             "SELECT phase, workflow, project, coalesce(started,created), attempt FROM agent_runs
@@ -63,7 +73,7 @@ pub(super) fn finish(tx: &Transaction, id: &str, rev: i64, result: Outcome, at: 
         at,
     )?;
     if status == "cancelled" {
-        notify(tx, event, "演练已取消")?;
+        notify(tx, event, "任务已取消")?;
     } else {
         tx.execute(
             "INSERT INTO report_deliveries(run,event,next_at) VALUES(?,?,?)",
@@ -111,9 +121,9 @@ fn deliver(tx: &Transaction, at: i64) -> Result<()> {
                 tx,
                 delivery,
                 if outcome == "failed" {
-                    "演练失败，查看报告"
+                    "任务失败，查看报告"
                 } else {
-                    "演练成功，查看报告"
+                    "任务成功，查看报告"
                 },
             )?,
             "failed" => notify(tx, delivery, "本地报告投递失败，重试已用尽")?,
@@ -127,23 +137,29 @@ fn deliver(tx: &Transaction, at: i64) -> Result<()> {
     Ok(())
 }
 
-fn request(tx: &Transaction, id: &str, rev: i64, at: i64) -> Result<()> {
+pub(super) fn request(
+    tx: &Transaction,
+    id: &str,
+    rev: i64,
+    at: i64,
+    evidence: Option<String>,
+) -> Result<()> {
     let plan: String =
         tx.query_row("SELECT plan FROM agent_runs WHERE id=?", [id], |r| r.get(0))?;
     let scope = ring::digest::digest(
         &ring::digest::SHA256,
-        format!("{id}:rehearsal:{plan}").as_bytes(),
+        format!("{id}:{plan}:{}", evidence.as_deref().unwrap_or_default()).as_bytes(),
     );
     let digest = scope
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let expires = at + 3600;
+    let expires = at + if evidence.is_some() { 86400 } else { 3600 };
     let approval = uid();
     tx.execute(
-        "INSERT INTO approvals(id,run,nonce,scope,expires) VALUES(?,?,?,?,?)",
-        params![approval, id, uid(), digest, expires],
+        "INSERT INTO approvals(id,run,nonce,scope,expires,evidence) VALUES(?,?,?,?,?,?)",
+        params![approval, id, uid(), digest, expires, evidence],
     )?;
     ensure!(
         tx.execute(
@@ -161,7 +177,15 @@ fn request(tx: &Transaction, id: &str, rev: i64, at: i64) -> Result<()> {
         json!({"id":approval,"scopeDigest":digest,"expires":expires}),
         at,
     )?;
-    notify(tx, event, "演练等待审批")
+    notify(
+        tx,
+        event,
+        if evidence.is_some() {
+            "合并等待审批"
+        } else {
+            "演练等待审批"
+        },
+    )
 }
 
 pub(super) fn decide(tx: &Transaction, v: &Value, actor: &str, at: i64) -> Result<()> {
@@ -261,11 +285,21 @@ fn advance(tx: &Transaction, owner: &str, at: i64) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, rev, provider, attempt, until, started, plan) in rows {
         if until <= at {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_jobs WHERE run=? AND intent=1)",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                continue;
+            }
             // Do not replay a lost turn. A real Worker will require session inspection.
             finish(tx, &id, rev, Outcome::Failed("worker_lost"), at)?;
             continue;
         }
         let plan: Value = serde_json::from_str(&plan)?;
+        if plan["executor"] == "codex" {
+            continue;
+        }
         ensure!(plan["executor"] == "rehearsal", "未知的执行器");
         let scenario: Scenario = serde_json::from_value(plan["scenario"].clone())?;
         if at < started + 3 {
@@ -286,7 +320,7 @@ fn advance(tx: &Transaction, owner: &str, at: i64) -> Result<()> {
         )?;
         emit(tx, Some(&id), "agent.response", json!(response), at)?;
         match scenario {
-            Scenario::Approval if attempt == 1 => request(tx, &id, rev, at)?,
+            Scenario::Approval if attempt == 1 => request(tx, &id, rev, at, None)?,
             Scenario::Cooldown if attempt == 1 => {
                 tx.execute(
                     "INSERT INTO provider_capacity VALUES(?,?) ON CONFLICT(provider)
@@ -312,7 +346,7 @@ fn capacity(tx: &Transaction, at: i64) -> Result<()> {
     let mut stmt = tx.prepare(
         "SELECT r.id,c.retry_at,r.revision FROM agent_runs r
         LEFT JOIN provider_capacity c ON r.provider=c.provider AND c.retry_at>?1
-        WHERE (r.phase IN ('queued','queued_resume') AND c.retry_at IS NOT NULL)
+        WHERE (r.phase IN ('queued','queued_resume') AND r.turn_active=1 AND c.retry_at IS NOT NULL)
            OR (r.phase='deferred' AND c.retry_at IS NOT r.resume_at)",
     )?;
     let rows = stmt
@@ -348,9 +382,9 @@ fn capacity(tx: &Transaction, at: i64) -> Result<()> {
 fn claim(tx: &Transaction, owner: &str, at: i64) -> Result<bool> {
     let row=tx.query_row("SELECT r.id,r.project,r.workflow,r.revision FROM agent_runs r
         JOIN project_queues p ON r.project=p.project
-        WHERE p.paused=0 AND r.phase IN ('queued','queued_resume')
-        AND (SELECT count(*) FROM agent_runs x WHERE x.project=p.project AND x.phase='running')<p.max_active
-        AND NOT EXISTS(SELECT 1 FROM agent_runs x WHERE x.workflow=r.workflow AND x.phase='running')
+        WHERE p.paused=0 AND r.turn_active=1 AND r.phase IN ('queued','queued_resume')
+        AND (SELECT count(*) FROM agent_runs x WHERE x.project=p.project AND x.phase='running' AND x.turn_active=1)<p.max_active
+        AND NOT EXISTS(SELECT 1 FROM agent_runs x WHERE x.workflow=r.workflow AND x.phase='running' AND x.turn_active=1)
         AND NOT EXISTS(SELECT 1 FROM agent_runs x WHERE x.workflow=r.workflow AND x.subject=r.subject
             AND x.seq<r.seq AND x.outcome IS NULL)
         ORDER BY p.last_claim,coalesce((SELECT max(seq) FROM run_attempts WHERE workflow=r.workflow),0),r.seq
@@ -385,8 +419,9 @@ impl Runtime {
             expire(tx, at)?;
             advance(tx, &self.owner, at)?;
             capacity(tx, at)?;
+            live::resume(tx, &self.owner, at)?;
             let active: i64 = tx.query_row(
-                "SELECT count(*) FROM agent_runs WHERE phase='running'",
+                "SELECT count(*) FROM agent_runs WHERE phase='running' AND turn_active=1",
                 [],
                 |r| r.get(0),
             )?;

@@ -306,7 +306,6 @@ fn scan_backpressure_replay_and_cache_rebuild_do_not_lose_events() {
         runtime: Arc::new(Runtime::memory()),
         im: None,
         ticket: None,
-        busy: Default::default(),
         tests: vec![],
         cache_reset: false,
     };
@@ -424,7 +423,7 @@ fn v1_upgrade_preserves_queued_work_and_invalidates_only_the_cache_cursor() {
     tx.commit().unwrap();
     drop(conn);
     let db = Runtime::open(&path).unwrap();
-    assert_eq!(scalar(&db, "PRAGMA user_version"), 2);
+    assert_eq!(scalar(&db, "PRAGMA user_version"), 3);
     assert_eq!(
         scalar(&db, "SELECT count(*) FROM scan_cursors WHERE epoch=''"),
         1
@@ -434,4 +433,312 @@ fn v1_upgrade_preserves_queued_work_and_invalidates_only_the_cache_cursor() {
         id
     );
     assert_eq!(phase(&db, &id), "queued");
+}
+
+#[tokio::test]
+#[ignore = "Requires local ChatGPT login, macOS sandbox and a paid model turn"]
+async fn real_codex_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("/usr/bin/git")
+                .current_dir(&path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    fs::write(path.join("example.txt"), "HELLO\n").unwrap();
+    git(&["add", "example.txt"]);
+    let ws = workspace::Workspace {
+        path: path.clone(),
+        repo: path.clone(),
+        branch: String::new(),
+        base: String::new(),
+        candidate: String::new(),
+    };
+    let mut ran_node = false;
+    let response = tokio::time::timeout(
+        Duration::from_secs(100),
+        codex::run(
+            &ws,
+            "把 example.txt 中的 HELLO 修改为 WORLD。必须执行 node --version 和 git status --short，并用 node 实际断言结果。",
+            cli::DEFAULT_MODEL,
+            |kind, v| {
+                if kind=="agent.tool_result" && v["exitCode"]==0 && v["command"].as_str().is_some_and(|s|s.contains("node")) { ran_node=true; }
+                if kind != "heartbeat" {
+                    eprintln!("{kind} {v}");
+                }
+                Ok(())
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(ran_node);
+    assert!(!response.is_empty());
+    assert_eq!(
+        fs::read_to_string(path.join("example.txt")).unwrap().trim(),
+        "WORLD"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires a real Codex login and macOS sandbox. Uses a disposable Git repository"]
+async fn real_queued_merge() {
+    queued_merge(false).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a real Codex login and macOS sandbox. Uses a disposable Git repository"]
+async fn real_queued_merge_conflict() {
+    queued_merge(true).await;
+}
+
+async fn queued_merge(conflict: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("sample");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("app.js"), "const value = 10, limit = 30;\n").unwrap();
+    git(&["add", "app.js"]);
+    git(&["commit", "-qm", "baseline"]);
+    let mut old = git(&["rev-parse", "HEAD"]);
+    let runtime = Arc::new(Runtime::memory());
+    let svc = Service {
+        data: Data::load(json!({"projects":{"tapd/123":repo}}), None).unwrap(),
+        root,
+        store: store::Store::memory().unwrap(),
+        runtime: runtime.clone(),
+        im: None,
+        ticket: None,
+        tests: vec![],
+        cache_reset: false,
+    };
+    let job = api::route(
+        &svc,
+        &json!({"op":"runtime_repair","project":"tapd/123","token":uid(),"path":repo,
+        "prompt":"修改 app.js 中的 value 常量，从 10 改成 20，不改其他内容。执行 node --check app.js 验证。","approveMerge":conflict}),
+        now() as i64,
+    )
+    .unwrap();
+    let state = Arc::new(Mutex::new(svc));
+    let id = job["id"].as_str().unwrap();
+    let mut approvals = 0;
+    for _ in 0..210 {
+        runtime.tick(now() as i64, 2).unwrap();
+        runtime.dispatch(&state).unwrap();
+        if phase(&runtime, id) == "waiting_approval" {
+            assert!(conflict && approvals < 2);
+            assert_eq!(git(&["rev-parse", "HEAD"]), old);
+            let decision = pending(&runtime);
+            assert_eq!(decision["evidence"]["expected"], old.trim());
+            if approvals == 0 {
+                fs::write(repo.join("app.js"), "const value = 10, limit = 40;\n").unwrap();
+                git(&["commit", "-qam", "raise limit"]);
+                old = git(&["rev-parse", "HEAD"]);
+            } else {
+                assert!(
+                    decision["evidence"]["diff"]
+                        .as_str()
+                        .unwrap()
+                        .contains("40")
+                );
+            }
+            assert!(
+                decision["evidence"]["diff"]
+                    .as_str()
+                    .unwrap()
+                    .contains("20")
+            );
+            runtime
+                .write(|tx| scheduler::decide(tx, &decision, "web:test", now() as i64))
+                .unwrap();
+            approvals += 1;
+        }
+        if phase(&runtime, id) == "finished" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let result = api::route(
+        &*state.lock().await,
+        &json!({"op":"runtime_detail","id":id}),
+        now() as i64,
+    )
+    .unwrap();
+    assert_eq!(result["run"]["outcome"], "succeeded", "{result}");
+    assert_eq!(approvals, if conflict { 2 } else { 0 });
+    let count = |kind: &str| {
+        runtime
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM outbox WHERE run=? AND kind=?",
+                params![id, kind],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count("agent.session"), if conflict { 2 } else { 1 });
+    assert_eq!(count("merge.resolved"), i64::from(conflict));
+    let final_code = fs::read_to_string(repo.join("app.js")).unwrap();
+    assert!(
+        final_code.contains(if conflict { "40" } else { "30" }),
+        "{final_code}"
+    );
+    assert_eq!(result["run"]["cleaned"], 1);
+    assert_eq!(git(&["rev-parse", "HEAD^1"]), old);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    assert!(
+        fs::read_to_string(repo.join("app.js"))
+            .unwrap()
+            .contains("20")
+    );
+}
+
+#[test]
+fn stale_and_dirty_merges_protect_original_and_recover_from_materialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let repo = base.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("file"), "base\n").unwrap();
+    git(&["add", "file"]);
+    git(&["commit", "-qm", "base"]);
+    let id = uid();
+    let ws = workspace::Workspace::new(&repo, "refs/heads/main", &id, &base).unwrap();
+    ws.prepare().unwrap();
+    fs::write(ws.path.join("file"), "candidate\n").unwrap();
+    let sha = ws.commit(&id, "flow", "item").unwrap().unwrap();
+    let plan = ws.plan(&sha).unwrap();
+    assert!(plan.conflicts.is_empty());
+    let m = ws.verify(&plan, &plan.tree, &id).unwrap();
+    fs::write(repo.join("file"), "local\n").unwrap();
+    assert!(ws.apply(&m, false).is_err());
+    assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "local\n");
+    fs::write(repo.join("file"), "base\n").unwrap();
+    git(&["commit", "--allow-empty", "-qm", "new tip"]);
+    assert!(ws.apply(&m, false).is_err());
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    let plan = ws.plan(&sha).unwrap();
+    let current = ws.verify(&plan, &plan.tree, &id).unwrap();
+    git(&["read-tree", "-m", "-u", &current.expected, &current.commit]);
+    ws.apply(&current, true).unwrap();
+    ws.apply(&current, true).unwrap();
+    ws.cleanup().unwrap();
+    assert_eq!(git(&["rev-parse", "HEAD"]), current.commit);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert!(!ws.path.exists());
+}
+
+#[test]
+fn integration_conflict_and_syntax_failure_never_change_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("data.json"), "{}\n").unwrap();
+    git(&["add", "data.json"]);
+    git(&["commit", "-qm", "base"]);
+    let id = uid();
+    let ws = workspace::Workspace::new(&repo, "refs/heads/main", &id, &root).unwrap();
+    ws.prepare().unwrap();
+    fs::write(ws.path.join("data.json"), "invalid\n").unwrap();
+    let sha = ws.commit(&id, "flow", "item").unwrap().unwrap();
+    let plan = ws.plan(&sha).unwrap();
+    assert!(
+        ws.verify(&plan, &plan.tree, &id)
+            .unwrap_err()
+            .to_string()
+            .contains("verification_failed")
+    );
+    fs::write(repo.join("data.json"), "[]\n").unwrap();
+    git(&["commit", "-qam", "change"]);
+    assert!(ws.plan("deadbeef").is_err());
+    let plan = ws.plan(&sha).unwrap();
+    assert_eq!(plan.conflicts, ["data.json"]);
+    let resolve = ws.resolution(&plan).unwrap();
+    assert!(resolve.resolved_tree(&plan).is_err());
+    fs::write(resolve.path.join("data.json"), "[1]\n").unwrap();
+    fs::write(resolve.path.join("stray"), "oops").unwrap();
+    assert!(resolve.resolved_tree(&plan).is_err());
+    fs::remove_file(resolve.path.join("stray")).unwrap();
+    let tree = resolve.resolved_tree(&plan).unwrap();
+    let m = ws.verify(&plan, &tree, &id).unwrap();
+    resolve.close_resolution(&m).unwrap();
+    assert!(!resolve.path.exists());
+    assert_eq!(git(&["rev-parse", &format!("{}^2", m.commit)]), sha);
+    assert_eq!(fs::read_to_string(repo.join("data.json")).unwrap(), "[]\n");
+    assert_eq!(git(&["status", "--porcelain"]), "");
 }

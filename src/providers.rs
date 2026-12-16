@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{env, process::Stdio, sync::Arc, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -145,7 +145,7 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
         "codex" => {
             let out = timeout(
                 Duration::from_secs(8),
-                tokio::process::Command::new(kind)
+                crate::cli::command()?
                     .arg("--version")
                     .kill_on_drop(true)
                     .output(),
@@ -167,22 +167,8 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
 }
 
 pub fn installed(kind: &str) -> bool {
-    if !matches!(kind, "codex") {
-        return false;
-    }
-    env::var_os("PATH")
-        .into_iter()
-        .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
-        .any(|dir| {
-            let path = dir.join(kind);
-            let Ok(metadata) = path.metadata() else {
-                return false;
-            };
-            path.is_file()
-                && std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0
-        })
+    kind == "codex" && crate::cli::binary().is_some()
 }
-
 fn package(kind: &str) -> Result<&'static str> {
     Ok(match kind {
         "codex" => "@openai/codex",

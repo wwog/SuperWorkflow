@@ -36,6 +36,7 @@ fn now() -> u64 {
 struct Flow {
     title: String,
     statuses: Vec<String>,
+    merge_approval: bool,
     mode: String,
     actionable: Vec<String>,
     issue_type: String,
@@ -54,6 +55,7 @@ impl Default for Flow {
             name: "Bug 自动巡检".into(),
             title: String::new(),
             statuses: vec![],
+            merge_approval: true,
             mode: "new".into(),
             actionable: vec!["new".into(), "reopened".into()],
             issue_type: String::new(),
@@ -150,7 +152,6 @@ struct Service {
     runtime: Arc<runtime::Runtime>,
     im: Option<Mailbox>,
     ticket: Option<qr::Ticket>,
-    busy: std::collections::HashSet<String>,
     tests: Vec<TestRun>,
     cache_reset: bool,
 }
@@ -602,6 +603,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             };
             let reset = target || f.issue_type != w.flow.issue_type;
             let changed = reset
+                || f.merge_approval != w.flow.merge_approval
                 || f.title != w.flow.title
                 || f.statuses != w.flow.statuses
                 || f.mode != w.flow.mode
@@ -721,6 +723,10 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
     let announce_cache_reset = op == "state" && s.cache_reset;
     match op {
+        "runtime_card" => {
+            drop(s);
+            return runtime::channel::send(state, &v).await;
+        }
         op if op.starts_with("runtime_") => return runtime::api::route(&s, &v, now() as i64),
         "node_docs" => return Ok(schema::catalog()),
         "node_data" => {
@@ -1295,6 +1301,20 @@ async fn main() -> Result<()> {
                 .unwrap_or(0);
         }
     }
+    if env::args().any(|arg| arg == "--verify-agent")
+        && data.apps.get("codex").is_none_or(|a| a.model.is_empty())
+    {
+        let info = providers::probe("codex", &Binding::default(), "").await?;
+        cli::verify(cli::DEFAULT_MODEL).await?;
+        data.apps.insert(
+            "codex".into(),
+            Binding {
+                model: cli::DEFAULT_MODEL.into(),
+                info,
+                ..Default::default()
+            },
+        );
+    }
     data.persist()?;
     let root = PathBuf::from(env::var("SW_ROOT").unwrap_or_else(|_| "..".into())).canonicalize()?;
     let im = if let Some(b) = data.apps.get("im") {
@@ -1309,17 +1329,47 @@ async fn main() -> Result<()> {
         runtime: runtime.clone(),
         im,
         ticket: None,
-        busy: Default::default(),
         tests: vec![],
         cache_reset,
     }));
+    // Optional local startup intake follows the same validation as the Web queue.
+    if let Some((project, prompt)) = env::args()
+        .skip_while(|a| a != "--enqueue")
+        .skip(1)
+        .collect::<Vec<_>>()
+        .split_first()
+    {
+        let path = state
+            .lock()
+            .await
+            .data
+            .projects
+            .get(project)
+            .cloned()
+            .context("未绑定的项目")?;
+        let result = route(
+            state.clone(),
+            json!({"op":"runtime_repair","project":project,
+            "path":path,"token":uid(),"prompt":prompt.join(" "),"approveMerge":true}),
+        )
+        .await?;
+        println!(
+            "Agent http://127.0.0.1:4317/#agent/{}",
+            field(&result, "id")?
+        );
+    }
+    let agent_state = state.clone();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(1));
         loop {
             timer.tick().await;
             let db = runtime.clone();
             match tokio::task::spawn_blocking(move || db.tick(now() as i64, host_limit)).await {
-                Ok(Ok(())) => (),
+                Ok(Ok(())) => {
+                    if let Err(e) = runtime.dispatch(&agent_state) {
+                        eprintln!("Agent 领取失败 {e}")
+                    }
+                }
                 Ok(Err(e)) => eprintln!("Agent 队列调度失败: {e}"),
                 Err(e) => eprintln!("Agent 调度任务异常: {e}"),
             }
@@ -1338,6 +1388,7 @@ async fn main() -> Result<()> {
     }
     tokio::spawn(sync_bound_projects(state.clone()));
     tokio::spawn(cards::listen(state.clone()));
+    tokio::spawn(runtime::channel::listen(state.clone()));
     let worker = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -1549,7 +1600,6 @@ mod tests {
             store: store::Store::memory().unwrap(),
             ticket: None,
             im: None,
-            busy: Default::default(),
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
@@ -1592,7 +1642,6 @@ mod tests {
             store,
             im: None,
             ticket: None,
-            busy: Default::default(),
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: true,

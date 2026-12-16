@@ -208,9 +208,7 @@ export function App() {
         !confirm(
           "此工作流可调用 " +
             names.codex +
-            " · " +
-            s.apps.codex?.model +
-            " 直接修改 " +
+            " · GPT-6 Sol（中等）在独立工作区修复，合并目标为 " +
             p.path +
             " 中的代码。" +
             (op === "enable" ? "定时运行会在后续命中时继续处理。" : "") +

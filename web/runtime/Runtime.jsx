@@ -4,6 +4,7 @@ import { useApp } from "../app/context";
 import { request } from "../shared/request";
 import { date } from "../shared/date";
 import { Pagination } from "../shared/Pagination";
+import { MemberPicker } from "../cards/MemberPicker";
 import "./runtime.css";
 
 export function useRuntime() {
@@ -147,6 +148,19 @@ const scenarios = {
   timeout: "运行超时",
   report_failure: "报告投递失败",
 };
+const stages = {
+  prepare_worktree: "创建工作区",
+  agent_turn: "Agent 执行",
+  commit_candidate: "提交候选",
+  prepare_merge: "Git 合并预检",
+  conflict_queued: "等待 Agent 解决冲突",
+  resolve_conflict: "Agent 解决冲突",
+  "merge.resolved": "冲突已解决",
+  verify: "验证",
+  merge: "合并",
+  cleanup_worktree: "清理工作区",
+  waiting_clean: "等待干净工作区",
+};
 const phases = {
   queued: "待处理",
   queued_resume: "等待恢复",
@@ -162,12 +176,29 @@ const codes = {
   worker_lost: "执行器失联",
   wall_time_limit: "超过运行时限",
   verification_failed: "验证未通过",
+  merge_conflict: "合并冲突未解决",
 };
 const reports = { pending: "等待投递", sent: "已投递", failed: "投递失败" };
 const events = {
   "run.queued": "已入队",
   "run.running": "开始执行",
-  "agent.response": "模拟响应",
+  ...stages,
+  "agent.response": "Agent 响应",
+  "dependencies.ready": "本地依赖已就绪",
+  "agent.session": "Codex 会话",
+  "agent.turn": "开始对话",
+  "agent.tool": "调用工具",
+  "agent.tool_result": "执行结果",
+  "merge.conflict": "Git 发现冲突",
+  "policy.denied": "超出任务权限",
+  "merge.intent": "合并意图",
+  "merge.stale": "目标已变化",
+  "git.cleanup": "清理结果",
+  "git.candidate": "候选提交",
+  "agent.error": "执行错误",
+  no_changes: "无代码变更",
+  "card.sending": "投递 TMM 卡片",
+  "card.delivery": "TMM 投递状态",
   "run.outcome": "运行结束",
   "approval.requested": "发起审批",
   "approval.resolved": "审批已处理",
@@ -206,13 +237,118 @@ function subject(run) {
 
 function Status({ run }) {
   const state = run.outcome || run.phase;
-  return <span className={"rtStatus " + state}>{phases[state]}</span>;
+  return (
+    <span className={"rtStatus " + state}>
+      {(!run.outcome && state !== "waiting_approval" && stages[run.stage]) ||
+        phases[state]}
+    </span>
+  );
 }
 
+function CardDelivery({ item }) {
+  const { s, toast } = useApp();
+  const [list, load] = useState(null);
+  const [chat, select] = useState("");
+  const [allowed, allow] = useState([]);
+  const [act, pending] = useAction();
+  if (item.card)
+    return (
+      <p>
+        TMM ·{" "}
+        {
+          {
+            sent: "卡片已发送",
+            sending: "投递中，请勿重复发送",
+            unknown: "回执不确定，请在 Web 处理",
+          }[item.card]
+        }
+      </p>
+    );
+  if (!s.online) return <small>连接 TMM 后可转交审批卡片</small>;
+  async function sendCard() {
+    if (
+      !confirm(
+        "确认将本次合并审批卡片发送至所选真实 TMM 会话？指定成员可以批准或拒绝合并。",
+      )
+    )
+      return;
+    const { id, revision, scope, nonce } = item;
+    if (
+      await act({
+        op: "runtime_card",
+        id,
+        revision,
+        scope,
+        nonce,
+        account: list.account,
+        chat,
+        allowed,
+      })
+    )
+      toast("审批卡片已发送");
+  }
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open && !list)
+          request({ op: "chats" })
+            .then(load)
+            .catch((e) => toast(e.message));
+      }}
+    >
+      <summary>转交 TMM 审批</summary>
+      <p>发送提交编号和任务编号，Web 与指定成员的首个有效决定生效。</p>
+      <select
+        aria-label="审批会话"
+        value={chat}
+        onChange={(e) => {
+          select(e.target.value);
+          allow([]);
+        }}
+      >
+        <option value="">选择会话</option>
+        {list?.chats.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name} · {c.id}
+          </option>
+        ))}
+      </select>
+      {chat && (
+        <MemberPicker
+          key={chat}
+          chat={chat}
+          account={list.account}
+          allowed={allowed}
+          onChange={allow}
+        />
+      )}
+      <div className="rtBar">
+        <button
+          disabled={pending || !allowed.length || !chat}
+          onClick={sendCard}
+        >
+          发送审批卡片
+        </button>
+      </div>
+    </details>
+  );
+}
 function Approval({ item }) {
   const { open, toast } = useApp();
   const [act, pending] = useAction();
   async function decide(action) {
+    if (
+      item.evidence &&
+      action === "accept" &&
+      !confirm(
+        "确认将已验证的提交 " +
+          item.evidence.commit.slice(0, 10) +
+          " 合并到 " +
+          item.evidence.target +
+          "？",
+      )
+    )
+      return;
     const { id, revision, scope, nonce } = item;
     if (await act({ op: "runtime_decide", id, revision, scope, nonce, action }))
       toast("审批决定已记录");
@@ -223,11 +359,31 @@ function Approval({ item }) {
         <strong>
           {item.name} · v{item.flowRevision}
         </strong>
-        <span className="rtStatus waiting_approval">工作流关卡 · 演练</span>
+        <span className="rtStatus waiting_approval">
+          {item.evidence ? "合并审批" : "工作流关卡 · 演练"}
+        </span>
         <div className="spacer" />
         <small>{date(item.expires)} 到期</small>
       </div>
-      <p>{item.response} 批准后仅恢复模拟执行，不会修改代码。</p>
+      <p>
+        {item.response}{" "}
+        {!item.evidence && "批准后仅恢复模拟执行，不会修改代码。"}
+      </p>
+      {item.evidence && (
+        <>
+          <strong>
+            {item.evidence.target} · {item.evidence.expected.slice(0, 10)} →{" "}
+            {item.evidence.commit.slice(0, 10)}
+          </strong>
+          <pre>{item.evidence.stat}</pre>
+          <small>已通过 {item.evidence.checks.join(" · ")}</small>
+          <details>
+            <summary>查看待合并差异</summary>
+            <pre>{item.evidence.diff}</pre>
+          </details>
+          <CardDelivery item={item} />
+        </>
+      )}
       <small>
         {item.project} · {subject(item)}
       </small>
@@ -268,7 +424,7 @@ export function Approvals() {
     <>
       <p>
         Agent
-        演练审批按到期时间排列，过期后自动取消。原工作流审批仍在运行记录中处理。
+        审批按到期时间排列，过期后自动取消。原工作流审批仍在运行记录中处理。
       </p>
       {data.approvals.map((a) => (
         <Approval key={a.id} item={a} />
@@ -278,6 +434,85 @@ export function Approvals() {
   );
 }
 
+function Repair({ project }) {
+  const { s, open, toast } = useApp();
+  const [prompt, write] = useState("");
+  const [approveMerge, review] = useState(false);
+  const [act, pending] = useAction();
+  const [token, next] = useState(() => crypto.randomUUID());
+  async function start() {
+    if (!prompt.trim() || pending) return;
+    const result = await act({
+      op: "runtime_repair",
+      project: project.key,
+      path: project.path,
+      prompt,
+      approveMerge,
+      token,
+    });
+    if (result) {
+      next(crypto.randomUUID());
+      write("");
+      toast("已加入修复队列");
+      open("agent", result.id);
+    }
+  }
+  return (
+    <div className="rtCard">
+      <div className="rtBar">
+        <strong>新建修复任务</strong>
+        <div className="spacer" />
+        <span className="rtStatus running">GPT-6 Sol · 中等</span>
+      </div>
+      <small>{project.path}</small>
+      <textarea
+        aria-label="修复要求"
+        rows={3}
+        value={prompt}
+        disabled={pending}
+        placeholder="描述要解决的问题、涉及的文件和验收条件…"
+        onChange={(e) => {
+          write(e.target.value);
+          next(crypto.randomUUID());
+        }}
+      />
+      <small>
+        Codex 在独立工作区开发并运行测试。Git 发现冲突时，Agent
+        会在另一工作区解决冲突并重新验证。
+      </small>
+      <div className="rtBar">
+        <label>
+          <input
+            type="checkbox"
+            checked={approveMerge}
+            onChange={(e) => review(e.target.checked)}
+          />
+          合并前审批
+        </label>
+        <small>
+          {approveMerge ? "批准后合并" : "验证通过后自动合并到当前分支"}
+        </small>
+        <div className="spacer" />
+        {!s.installed.codex ? (
+          <button onClick={() => open("codex")}>连接 Codex</button>
+        ) : (
+          <button
+            disabled={pending || !prompt.trim() || !project.valid}
+            className="primary"
+            onClick={start}
+          >
+            {pending ? "提交中…" : "加入修复队列"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+function description(r) {
+  return r.scenario === "codex"
+    ? r.model + " · 中等"
+    : scenarios[r.scenario] + "演练";
+}
 function Rehearsal({ project }) {
   const { s, toast } = useApp();
   const [act, pending] = useAction();
@@ -382,7 +617,7 @@ function Queue({ q }) {
       <div className="rtBar">
         <strong>{q.paused ? "已暂停领取" : "调度中"}</strong>
         <span>
-          运行 {q.running} / {q.limit}
+          运行 {q.turns ?? q.running} / {q.limit}
         </span>
         <div className="spacer" />
         <label>
@@ -403,7 +638,10 @@ function Queue({ q }) {
         </button>
       </div>
       {s.projects.some((p) => p.key === q.project) && (
-        <Rehearsal project={q.project} />
+        <>
+          <Repair project={s.projects.find((p) => p.key === q.project)} />
+          <Rehearsal project={q.project} />
+        </>
       )}
       <div className="rtBar rtTabs">
         {[
@@ -443,7 +681,7 @@ function Queue({ q }) {
                 <div>
                   <strong>{r.name}</strong> · {subject(r)}
                   <small>
-                    {date(r.started || r.created)} · {scenarios[r.scenario]}演练{" "}
+                    {date(r.started || r.created)} · {description(r)}{" "}
                     {r.report && " · 报告" + reports[r.report]}
                   </small>
                   {r.response && <small>{r.response}</small>}
@@ -490,8 +728,8 @@ export function Agents() {
   return (
     <>
       <p>
-        演练模式 · {live ? "实时更新" : "定时刷新"} ·
-        不调用模型、不修改仓库、不发送外部消息。
+        {live ? "实时更新" : "定时刷新"} ·
+        每个项目独立调度，等待审批期间释放执行名额。
       </p>
       {!q ? (
         <div className="rtCard">绑定看板项目后即可运行队列演练。</div>
@@ -504,7 +742,11 @@ export function Agents() {
                 aria-pressed={p === q}
                 onClick={() => select(p.project)}
               >
-                {p.project} · {p.total}
+                {s.projects
+                  .find((x) => x.key === p.project)
+                  ?.path.split("/")
+                  .pop()}{" "}
+                · {p.project} · {p.total}
               </button>
             ))}
           </div>
@@ -530,25 +772,34 @@ export function Agent({ id }) {
         <div className="rtBar">
           <Status run={r} />
           <strong>
-            {r.name} · {scenarios[r.scenario]}演练
+            {r.name} · {description(r)}
           </strong>
           <div className="spacer" />
-          {!r.outcome && !approval && (
-            <button
-              disabled={pending}
-              onClick={() =>
-                act({ op: "runtime_cancel", id, revision: r.revision })
-              }
-            >
-              取消任务
-            </button>
-          )}
+          {!r.outcome &&
+            !approval &&
+            !["merge", "cleanup_worktree"].includes(r.stage) && (
+              <button
+                disabled={pending}
+                onClick={() =>
+                  act({ op: "runtime_cancel", id, revision: r.revision })
+                }
+              >
+                取消任务
+              </button>
+            )}
         </div>
         <p>
           {r.project} · {subject(r)}
         </p>
         <small>
-          入队 {date(r.created)} · 已领取 {r.attempt} 次 · 演练未创建 worktree
+          入队 {date(r.created)} · 已领取 {r.attempt} 次
+          {r.scenario === "codex"
+            ? r.cleaned
+              ? " · 工作区已清理"
+              : r.merged
+                ? " · 已合并"
+                : ""
+            : " · 演练未创建 worktree"}
         </small>
         {r.started && (
           <small>
@@ -562,9 +813,25 @@ export function Agent({ id }) {
         )}
         {r.resumeAt && <p>预计 {date(r.resumeAt)} 恢复</p>}
         {r.response && <p>{r.response}</p>}
+        {r.scenario === "codex" && (
+          <p>
+            {plan.input.repo} · {plan.input.branch} ·{" "}
+            {plan.input.approval ? "合并前审批" : "自动合并"}
+          </p>
+        )}
+        {r.scenario === "codex" && (
+          <details>
+            <summary>修复要求</summary>
+            <pre>{plan.input.prompt}</pre>
+          </details>
+        )}
+        {r.stage === "waiting_clean" && (
+          <p>原工作区有修改或已切换分支，系统每 10 秒重新检查。</p>
+        )}
+        {r.error && <p className="danger">{r.error}</p>}
         {r.code && (
           <p>
-            {codes[r.code]} · {r.code}
+            {codes[r.code] || "任务未完成"} · {r.code}
           </p>
         )}
         {r.report && <p>本地报告{reports[r.report]}</p>}
@@ -576,8 +843,34 @@ export function Agent({ id }) {
           <details key={i}>
             <summary>
               {date(e.at)}　{events[e.kind] || e.kind}
+              {e.kind === "agent.tool" && (
+                <span className="rtCommand">
+                  {" "}
+                  {e.detail.command ||
+                    e.detail.paths?.join("、") ||
+                    e.detail.path ||
+                    e.detail.name}
+                </span>
+              )}
+              {e.kind === "agent.tool_result" && (
+                <span className={e.detail.status === "failed" ? "danger" : ""}>
+                  {" "}
+                  ·{" "}
+                  {e.detail.exitCode != null
+                    ? "退出码 " + e.detail.exitCode
+                    : e.detail.status}
+                </span>
+              )}
+              {e.detail?.files && <span> · {e.detail.files.join("、")}</span>}
+              {e.kind === "merge.conflict" && (
+                <span> · {e.detail.conflicts.join("、")}</span>
+              )}
             </summary>
-            <pre>{JSON.stringify(e, null, 2)}</pre>
+            <pre>
+              {typeof e.detail === "string"
+                ? e.detail
+                : JSON.stringify(e.detail, null, 2)}
+            </pre>
           </details>
         ))}
         <details>

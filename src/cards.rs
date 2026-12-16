@@ -1031,7 +1031,6 @@ mod tests {
             root: ".".into(),
             store: store::Store::memory().unwrap(),
             im: None,
-            busy: Default::default(),
             ticket: None,
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),

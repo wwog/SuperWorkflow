@@ -21,7 +21,7 @@ export const specs = {
   condition: ["变更判断", Split, "purple", "按状态和变更分支"],
   check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
   approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
-  repair: ["代码修复", SquareTerminal, "purple", "在绑定目录中修改代码"],
+  repair: ["代码修复", SquareTerminal, "purple", "排队修复并验证合并"],
   prompt: ["修复提示词", FileCheck2, "purple", "生成可复制的提示词"],
   note: ["备注", StickyNote, "orange", "将说明写入运行记录"],
   transition: ["状态流转", ArrowRightLeft, "mint", "更新看板状态"],
@@ -51,6 +51,7 @@ export const templates = {
 export const uid = () => crypto.randomUUID();
 const initial = {
   name: "未命名工作流",
+  merge_approval: false,
   minutes: 1,
   mode: "new",
   actionable: ["new", "reopened"],

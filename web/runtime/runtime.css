@@ -147,3 +147,35 @@ aside button,
     gap: 8px;
   }
 }
+.rtCard textarea {
+  display: block;
+  width: 100%;
+  margin: 14px 0 10px;
+  padding: 12px;
+  color: inherit;
+  background: var(--input);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
+.rtCard input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.rtRun small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rtCommand {
+  display: inline-block;
+  max-width: min(64ch, 100%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  color: var(--muted);
+  font-family: monospace;
+}

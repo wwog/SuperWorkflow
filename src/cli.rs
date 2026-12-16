@@ -2,6 +2,29 @@ use super::*;
 use std::process::Stdio;
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
+pub const DEFAULT_MODEL: &str = "gpt-6-sol";
+const BUNDLED: &str =
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
+pub fn binary() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut paths = env::split_paths(&path)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("codex"))
+        .collect::<Vec<_>>();
+    paths.push(PathBuf::from(BUNDLED));
+    paths.into_iter().find(|path| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+pub fn command() -> Result<Command> {
+    Ok(Command::new(binary().context(
+        "未找到 Codex CLI，请检查 PATH 或安装 ChatGPT 桌面应用",
+    )?))
+}
+
 fn catalog(text: &str) -> Result<Vec<String>> {
     let data: Value = serde_json::from_str(text).context("无法解析 Codex 模型目录")?;
     let mut ids: Vec<String> = data["models"]
@@ -22,7 +45,7 @@ fn catalog(text: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 pub async fn models() -> Result<Vec<String>> {
-    let mut cmd = Command::new("codex");
+    let mut cmd = command()?;
     cmd.kill_on_drop(true).arg("debug");
     let out = timeout(
         Duration::from_secs(30),
@@ -44,11 +67,10 @@ pub async fn verify(model: &str) -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     let result = execute(
-        Command::new("codex"),
+        command()?,
         model,
         dir.path(),
         "Return only OK. Do not use any tools.",
-        true,
     )
     .await?;
     ensure!(
@@ -57,60 +79,77 @@ pub async fn verify(model: &str) -> Result<()> {
     );
     Ok(())
 }
-pub async fn repair(model: &str, path: &str, input: &str) -> Result<String> {
-    execute(Command::new("codex"), model, Path::new(path), input, false).await
-}
-async fn execute(
-    mut cmd: Command,
-    model: &str,
-    path: &Path,
-    input: &str,
-    testing: bool,
-) -> Result<String> {
+async fn execute(mut cmd: Command, model: &str, path: &Path, input: &str) -> Result<String> {
     ensure!(!model.is_empty(), "请先在应用中验证并保存模型");
     cmd.args([
         "exec",
+        "--ignore-user-config",
         "--ephemeral",
         "--sandbox",
-        if testing {
-            "read-only"
-        } else {
-            "workspace-write"
-        },
+        "read-only",
+        "--skip-git-repo-check",
+        "-c",
+        "model_reasoning_effort=\"medium\"",
     ]);
-    if testing {
-        cmd.arg("--skip-git-repo-check");
-    }
     cmd.args(["--model", model, "--cd"]).arg(path).arg("-");
     let mut child = cmd
         .current_dir(path)
         .stdin(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .context("无法启动 Codex")?;
     let mut stdin = child.stdin.take().context("无法打开工具输入")?;
-    let output = timeout(
-        Duration::from_secs(if testing { 60 } else { 1200 }),
-        async move {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-            Ok::<_, anyhow::Error>(child.wait_with_output().await?)
-        },
-    )
+    let output = timeout(Duration::from_secs(90), async move {
+        stdin.write_all(input.as_bytes()).await?;
+        drop(stdin);
+        Ok::<_, anyhow::Error>(child.wait_with_output().await?)
+    })
     .await
     .context("模型调用超时，请检查网络或模型状态")??;
-    ensure!(
-        output.status.success(),
-        "Codex 执行失败，请检查登录、模型权限和工作目录"
-    );
+    if !output.status.success() {
+        bail!("{}", diagnostic(&String::from_utf8_lossy(&output.stderr)));
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     let result = text;
     ensure!(!result.trim().is_empty(), "Codex 没有返回模型输出");
     Ok(result.chars().take(8000).collect())
 }
 
+pub fn diagnostic(message: &str) -> &'static str {
+    let t = message.to_lowercase();
+    if [
+        "unauthorized",
+        "401",
+        "not logged in",
+        "sign in",
+        "refresh_token",
+        "authentication",
+    ]
+    .iter()
+    .any(|x| t.contains(x))
+    {
+        "Codex 登录已失效，请用启动服务的账号执行 codex login"
+    } else if ["usage limit", "usage_limit", "429", "rate limit"]
+        .iter()
+        .any(|x| t.contains(x))
+    {
+        "Codex 额度或频率受限，请等待恢复"
+    } else if t.contains("not supported") || t.contains("model_not_found") {
+        "当前账号或 CLI 不支持所选模型"
+    } else if t.contains("operation not permitted") || t.contains("permission denied") {
+        "Codex 无权限初始化，请检查服务账号的目录权限"
+    } else if t.contains("routing discovery")
+        || t.contains("connect")
+        || t.contains("network")
+        || t.contains("stream disconnected")
+    {
+        "Codex 无法连接模型服务，请检查网络或代理"
+    } else {
+        "Codex 调用失败，请检查 CLI 登录状态、模型和网络"
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,14 +175,15 @@ echo ok
         )
         .unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = execute(Command::new(&cli), model, &path, "test $(echo 42)", false)
+        let result = execute(Command::new(&cli), model, &path, "test $(echo 42)")
             .await
             .unwrap();
         assert_eq!(result.trim(), "ok");
         let args = fs::read_to_string(path.join("args")).unwrap();
         assert!(args.starts_with(path.to_str().unwrap()));
         assert!(args.contains(&format!("--model\n{model}\n")));
-        assert!(args.contains("workspace-write"));
+        assert!(args.contains("read-only"));
+        assert!(args.contains("model_reasoning_effort=\"medium\""));
         assert_eq!(
             fs::read_to_string(path.join("input")).unwrap(),
             "test $(echo 42)"

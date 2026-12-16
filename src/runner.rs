@@ -149,14 +149,6 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             ..Default::default()
         }
     };
-    let path = if w.graph.has("repair") {
-        Some(s.data.bound(&w.flow, &s.root)?)
-    } else {
-        None
-    };
-    if let Some(p) = &path {
-        ensure!(!s.busy.contains(p), "该目录已有修复任务正在运行");
-    }
     if op == "enable" {
         ensure!(w.flow.minutes > 0, "手动工作流无需启用");
         work.enabled = true;
@@ -174,9 +166,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     data.works[i] = work.clone();
     data.persist()?;
     s.data = data;
-    if let Some(p) = &path {
-        s.busy.insert(p.clone());
-    }
+    let runtime = s.runtime.clone();
     let cfg = s.data.clone();
     let root = s.root.clone();
     let db = s.store.clone();
@@ -195,13 +185,11 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             &root,
             &mut job,
             im.as_ref().map(|sdk| (sdk, &state)),
+            Some(&runtime),
             &db,
         )
         .await;
         let mut s = state.lock().await;
-        if let Some(p) = path {
-            s.busy.remove(&p);
-        }
         let Some(w) = s.data.works.iter_mut().find(|w| w.uid == work.uid) else {
             return;
         };
@@ -284,6 +272,7 @@ async fn execute(
     root: &Path,
     j: &mut Job,
     mailbox: Option<(&Mailbox, &Shared)>,
+    runtime: Option<&runtime::Runtime>,
     db: &store::Store,
 ) -> Result<(&'static str, String)> {
     let mut active = w.flow.clone();
@@ -298,12 +287,19 @@ async fn execute(
         let input = j.data.clone();
         let started_at = now();
         let previous_msg = msg.clone();
-        let result = execute_node(w, f, j, &n, cfg, root, mailbox, db, &mut msg).await;
+        let result = execute_node(w, f, j, &n, cfg, root, mailbox, runtime, db, &mut msg).await;
         let mut next_id = None;
         match &result {
             Ok(outcome) if !outcome.stop => {
                 j.trace.push(outcome.label.into());
                 j.cursor = w.graph.next(&id, outcome.port);
+                if n.kind == "repair"
+                    && let Some(gate) = j.cursor.as_deref()
+                    && w.graph.node(gate)?.kind == "approval"
+                {
+                    j.cursor = w.graph.next(gate, "yes");
+                    j.trace.push("合并关卡已由 Agent 队列处理".into());
+                }
                 if outcome.status == "success" {
                     next_id = j.cursor.clone();
                 }
@@ -365,6 +361,7 @@ async fn execute_node(
     cfg: &Data,
     root: &Path,
     mailbox: Option<(&Mailbox, &Shared)>,
+    runtime: Option<&runtime::Runtime>,
     db: &store::Store,
     msg: &mut String,
 ) -> Result<NodeOutcome> {
@@ -611,13 +608,30 @@ async fn execute_node(
                     "审批期间缺陷已变化，请重新运行"
                 );
             }
-            let tool = "codex";
-            let model = &cfg.apps.get(tool).context("未绑定编程工具")?.model;
-            j.trace.push(format!("{tool} · {model}"));
-            j.output = cli::repair(model, &path, &prompt(f, &j.bug, &n.text)).await?;
+            let queue = runtime.context("缺少 Agent 调度器")?;
+            let next = w.graph.next(&n.id, "out");
+            let gate = next
+                .as_deref()
+                .and_then(|id| w.graph.node(id).ok())
+                .filter(|n| n.kind == "approval");
+            let approval = f.merge_approval || gate.is_some();
+            let id = queue.repair(w, &path, &j.bug, &prompt(f, &j.bug, &n.text), approval)?;
+            j.trace
+                .push(format!("Agent {id} · {} · medium", cli::DEFAULT_MODEL));
+            *msg = format!("已提交 Agent 队列 · {id}");
+            if next.is_none() {
+                j.output = id;
+                return Ok(NodeOutcome {
+                    port: "",
+                    status: "hit",
+                    label: "已入队",
+                    stop: true,
+                });
+            }
+            // Side effects after repair must observe a successful integrated result.
+            j.output = queue.wait_result(&id).await?;
             w.repaired = j.bug.clone();
-            db.record_repair(&w.uid, &j.task_id, &f.source, &f.project, &j.issue, now())?;
-            *msg = format!("{tool} 执行结束，请检查改动与测试结果");
+            *msg = format!("Agent 任务完成 · {id}");
             "执行修复"
         }
         "transition" => {
@@ -690,7 +704,7 @@ mod tests {
         w.last = j.bug.clone();
         let db = store::Store::memory().unwrap();
         assert_eq!(
-            execute(&mut w, &cfg, root, &mut j, None, &db)
+            execute(&mut w, &cfg, root, &mut j, None, None, &db)
                 .await
                 .unwrap()
                 .0,
@@ -709,7 +723,7 @@ mod tests {
         w.graph.validate(true).unwrap();
         j.cursor = Some("condition".into());
         assert_eq!(
-            execute(&mut w, &cfg, root, &mut j, None, &db)
+            execute(&mut w, &cfg, root, &mut j, None, None, &db)
                 .await
                 .unwrap()
                 .0,
@@ -722,7 +736,7 @@ mod tests {
         let mut job = saved.pending.take().unwrap();
         job.cursor = saved.graph.next(job.cursor.as_deref().unwrap(), "yes");
         assert_eq!(
-            execute(&mut saved, &cfg, root, &mut job, None, &db)
+            execute(&mut saved, &cfg, root, &mut job, None, None, &db)
                 .await
                 .unwrap()
                 .0,
@@ -757,6 +771,7 @@ mod tests {
                 &Data::default(),
                 Path::new("."),
                 &mut job,
+                None,
                 None,
                 &db
             )
@@ -806,6 +821,7 @@ mod tests {
             &Data::default(),
             Path::new("."),
             &mut job,
+            None,
             None,
             &db,
         )

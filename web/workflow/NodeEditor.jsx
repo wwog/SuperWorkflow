@@ -183,9 +183,20 @@ export function NodeEditor({ selected }) {
               {k === "repair" && (
                 <>
                   <p>
-                    直接在绑定目录内运行 {names.codex}
-                    。相同缺陷版本只执行一次。需要人工确认时，在上游插入审批节点。
+                    使用 {names.codex} · GPT-6
+                    Sol（中等）在独立工作区开发并测试。Git 自动合并，遇到冲突由
+                    Agent 解决。紧接修复节点的审批关卡在合并前执行。
                   </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draft.merge_approval !== false}
+                      onChange={(e) =>
+                        set({ ...draft, merge_approval: e.target.checked })
+                      }
+                    />
+                    合并前审批（关闭后无审批节点时自动合并）
+                  </label>
                   <p>
                     {s.projects.find(
                       (p) => p.valid && p.key === f.source + "/" + f.project,

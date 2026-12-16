@@ -17,7 +17,7 @@ pub(super) fn summary(db: &Connection, at: i64) -> Result<Value> {
         db,
         "SELECT json_object('project',p.project,'paused',json(iif(p.paused,'true','false')),
         'revision',p.revision,'limit',p.max_active,'maxPending',p.max_pending,
-        'running',count(r.id) FILTER(WHERE r.phase='running'),'total',count(r.id),
+        'running',count(r.id) FILTER(WHERE r.phase='running'),'turns',count(r.id) FILTER(WHERE r.phase='running' AND r.turn_active=1),'total',count(r.id),
         'waiting',count(r.id) FILTER(WHERE r.phase='waiting_approval'),
         'deferred',count(r.id) FILTER(WHERE r.phase='deferred'))
         FROM project_queues p LEFT JOIN agent_runs r ON p.project=r.project AND r.outcome IS NULL
@@ -26,9 +26,9 @@ pub(super) fn summary(db: &Connection, at: i64) -> Result<Value> {
     )?;
     let workflows=rows(db,"SELECT json_object('uid',workflow,'active',count(*) FILTER(WHERE outcome IS NULL),
         'latest',(SELECT outcome FROM agent_runs x WHERE x.workflow=r.workflow AND x.outcome IS NOT NULL
-            ORDER BY ended DESC,seq DESC LIMIT 1)) FROM agent_runs r GROUP BY workflow",[])?;
+            ORDER BY ended DESC,seq DESC LIMIT 1)) FROM agent_runs r WHERE workflow NOT LIKE 'manual/%' GROUP BY workflow",[])?;
     let approvals=rows(db,"SELECT json_object('id',a.id,'nonce',nonce,'scope',scope,'revision',a.revision,
-        'expires',expires,'run',r.id,'name',json_extract(plan,'$.flow.name'),'project',project,'subject',subject,'subjectType',json_extract(plan,'$.subjectType'),
+        'expires',expires,'card',(SELECT state FROM approval_cards WHERE approval=a.id),'evidence',json(evidence),'run',r.id,'name',json_extract(plan,'$.flow.name'),'project',project,'subject',subject,'subjectType',json_extract(plan,'$.subjectType'),
         'response',response,'flowRevision',json_extract(plan,'$.revision'))
         FROM approvals a JOIN agent_runs r ON r.id=a.run WHERE a.action IS NULL AND a.expires>? ORDER BY expires",[at])?;
     let read: i64 = db.query_row(
@@ -53,8 +53,9 @@ pub(super) fn summary(db: &Connection, at: i64) -> Result<Value> {
 const SELECT_RUN:&str="SELECT json_object('id',r.id,'name',json_extract(plan,'$.flow.name'),'project',project,
     'subject',subject,'subjectType',json_extract(plan,'$.subjectType'),'phase',phase,'revision',revision,'outcome',outcome,'code',code,'created',created,
     'started',started,'ended',ended,'heartbeat',heartbeat,'resumeAt',resume_at,'response',response,
-    'scenario',json_extract(plan,'$.scenario'),'report',d.status,'attempt',attempt)
-    FROM agent_runs r LEFT JOIN report_deliveries d ON d.run=r.id";
+    'scenario',json_extract(plan,'$.scenario'),'stage',j.stage,'error',j.error,'merged',j.merged,'cleaned',j.cleaned,
+    'model',json_extract(plan,'$.input.model'),'report',d.status,'attempt',attempt)
+    FROM agent_runs r LEFT JOIN report_deliveries d ON d.run=r.id LEFT JOIN agent_jobs j ON j.run=r.id";
 
 fn list(db: &Connection, v: &Value) -> Result<Value> {
     let project = field(v, "project")?;
@@ -106,6 +107,7 @@ fn intake(tx: &Transaction, s: &Service, v: &Value, at: i64) -> Result<Value> {
         "工作流已经变化，请刷新"
     );
     let scenario = serde_json::from_value(v["scenario"].clone()).context("请选择演练场景")?;
+    ensure!(scenario != Scenario::Codex, "请使用真实任务入口");
     if v["op"] == "runtime_scan" {
         let epoch = s.store.event_epoch()?;
         let cursor = tx
@@ -235,6 +237,7 @@ pub(crate) fn route(s: &Service, v: &Value, at: i64) -> Result<Value> {
     }
     runtime.write(|tx| {
         match op {
+            "runtime_repair" => return live::manual(tx, s, v, at),
             "runtime_enqueue" | "runtime_scan" => return intake(tx, s, v, at),
             "runtime_decide" => decide(tx, v, "web:local", at)?,
             "runtime_cancel" => finish(

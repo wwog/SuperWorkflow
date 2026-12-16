@@ -116,7 +116,7 @@ export function Runs() {
             {s.projects.find((p) => p.key === f.source + "/" + f.project)?.path}
           </p>
           {has(w, "repair") && (
-            <p>通过后可能直接调用 {names.codex} 修改此目录。</p>
+            <p>通过后将排队调用 {names.codex} 在隔离工作区修复。</p>
           )}
           {!w.pending.card && (
             <button

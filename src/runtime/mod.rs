@@ -1,4 +1,8 @@
-//! Phase 1. Only the deterministic rehearsal executor may consume this queue.
+//! Transactional project queues and isolated Codex workers.
+pub(crate) mod channel;
+mod codex;
+mod live;
+mod workspace;
 use super::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{os::unix::fs::PermissionsExt, sync::Mutex as DbMutex};
@@ -22,6 +26,7 @@ enum Scenario {
     Cooldown,
     ReportFailure,
     Timeout,
+    Codex,
 }
 
 struct Input<'a> {
@@ -59,7 +64,7 @@ impl Runtime {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         ensure!(
-            (0..=2).contains(&version),
+            (0..=3).contains(&version),
             "不支持的 runtime.db 版本 {version}，已保留原数据库"
         );
         if version == 0 {
@@ -71,6 +76,9 @@ impl Runtime {
                 "ALTER TABLE scan_cursors ADD COLUMN epoch TEXT NOT NULL DEFAULT '';
                 PRAGMA user_version=2;",
             )?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("live.sql"))?;
         }
         tx.commit()?;
         Ok(Self {
@@ -154,7 +162,7 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
         return Ok(None);
     }
     let id = uid();
-    let plan = json!({"executor":"rehearsal","policyVersion":1,"revision":work.revision,
+    let plan = json!({"executor":if scenario==Scenario::Codex {"codex"}else{"rehearsal"},"policyVersion":1,"revision":work.revision,
         "flow":work.flow,"graph":work.graph,"subjectType":subject_type,"version":version,
         "input":snapshot,"scenario":scenario});
     tx.execute(
@@ -181,6 +189,9 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
             id
         ],
     )?;
+    if scenario == Scenario::Codex {
+        tx.execute("INSERT INTO agent_jobs(run) VALUES(?)", [&id])?;
+    }
     emit(
         tx,
         Some(&id),
