@@ -3,7 +3,13 @@ use std::process::Stdio;
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Job {
+    pub issue: String,
+    event: String,
+    pub card: Option<cards::Wait>,
+    bugs: Vec<Value>,
+    sent: bool,
     pub id: String,
     pub at: u64,
     pub message: String,
@@ -18,16 +24,28 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     let w = &s.data.works[i];
     ensure!(!w.running, "当前工作流正在执行");
     let op = field(v, "op")?;
-    let decision = matches!(op, "approve" | "reject");
+    let decision = matches!(op, "approve" | "reject" | "card_ok");
     ensure!(w.pending.is_some() == decision, "请先处理待审批任务");
     if decision {
+        ensure!(
+            op == "reject" || (op == "card_ok") == w.pending.as_ref().unwrap().card.is_some(),
+            "请在原 TMM 会话操作"
+        );
         ensure!(v["ticket"] == w.pending.as_ref().unwrap().id, "审批已过期");
     }
     if op == "reject" {
         let mut rejected = w.clone();
-        let j = rejected.pending.take().unwrap();
-        rejected
-            .log(json!({"at":now(),"state":"skip","msg":"审批已拒绝","bug":j.bug,"trace":j.trace}));
+        let mut j = rejected.pending.take().unwrap();
+        let label = v["label"].as_str().unwrap_or("拒绝");
+        if let Some(actor) = v["actor"].as_str() {
+            j.trace.push(format!("TMM {label} · {actor}"));
+        }
+        let msg = if j.card.is_some() {
+            format!("TMM 卡片：{label}")
+        } else {
+            "审批已拒绝".to_owned()
+        };
+        rejected.log(json!({"at":now(),"state":"skip","msg":msg,"bug":j.bug,"trace":j.trace}));
         rejected.last = j.bug;
         let old = std::mem::replace(&mut s.data.works[i], rejected);
         if let Err(e) = s.data.persist() {
@@ -37,14 +55,25 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         return Ok(());
     }
     s.data.check(w, &s.root)?;
+    let im = s.im.clone();
+    ensure!(!w.graph.has("send") || im.is_some(), "请重新连接 TMM");
     let mut work = w.clone();
     let mut job = if let Some(mut j) = work.pending.take() {
-        j.cursor = w.graph.next(j.cursor.as_deref().unwrap(), "yes");
+        let port = if j.card.take().is_some() {
+            let label = v["label"].as_str().unwrap_or("确认");
+            j.trace
+                .push(format!("TMM {label} · {}", field(v, "actor")?));
+            "out"
+        } else {
+            "yes"
+        };
+        j.cursor = w.graph.next(j.cursor.as_deref().unwrap(), port);
         j.trace.push("审批通过".into());
         j
     } else {
         Job {
             id: uid(),
+
             at: now(),
             cursor: Some(w.graph.start()?),
             ..Default::default()
@@ -83,7 +112,14 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         _ => "执行",
     };
     tokio::spawn(async move {
-        let result = execute(&mut work, &cfg, &root, &mut job).await;
+        let result = execute(
+            &mut work,
+            &cfg,
+            &root,
+            &mut job,
+            im.as_ref().map(|sdk| (sdk, &state)),
+        )
+        .await;
         let mut s = state.lock().await;
         if let Some(p) = path {
             s.busy.remove(&p);
@@ -93,6 +129,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         };
         w.running = false;
         w.repaired = work.repaired;
+        w.watch = work.watch;
         let (status, msg) = match result {
             Ok(("pending", msg)) => {
                 w.pending = Some(job.clone());
@@ -103,13 +140,34 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 done
             }
             Err(e) => {
-                if kind == "启动" || w.graph.has("repair") {
+                if !job.sent
+                    && !w.graph.has("send")
+                    && !job.event.is_empty()
+                    && job.output.is_empty()
+                    && !w.graph.has("transition")
+                    && job.bug["status"].is_string()
+                {
+                    w.watch.queue.push_front(watch::Event {
+                        id: job.issue.clone(),
+                        reason: job.event.clone(),
+                        status: job.bug["status"].as_str().unwrap().into(),
+                    });
+                }
+                if job.sent
+                    || w.graph.has("send") && !job.event.is_empty()
+                    || kind == "启动"
+                    || w.graph.has("repair")
+                    || w.graph.has("transition")
+                {
                     w.pause();
                 }
                 ("error", e.to_string())
             }
         };
-        w.log(json!({"at":now(),"kind":kind,"state":status,"msg":msg,"id":w.flow.id,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":w.flow.cli}));
+        if let Some(obj) = job.bug.as_object_mut() {
+            obj.remove("description");
+        }
+        w.log(json!({"at":now(),"event":job.event,"kind":kind,"state":status,"msg":msg,"id":job.issue,"source":w.flow.source,"bug":job.bug,"trace":job.trace,"output":job.output,"prompt":job.prompt,"cli":w.flow.cli}));
         if let Err(e) = s.data.persist() {
             eprintln!("保存运行记录失败 {e}");
         }
@@ -121,10 +179,13 @@ async fn execute(
     cfg: &Data,
     root: &Path,
     j: &mut Job,
+    mailbox: Option<(&Mailbox, &Shared)>,
 ) -> Result<(&'static str, String)> {
-    let f = &w.flow;
-    let read =
-        || async { providers::issue(&f.source, &cfg.apps[&f.source], &f.project, &f.id).await };
+    let mut active = w.flow.clone();
+    if !j.issue.is_empty() {
+        active.id = j.issue.clone();
+    }
+    let f = &mut active;
     let mut msg = "运行完成".to_owned();
     while let Some(id) = j.cursor.clone() {
         let n = w.graph.node(&id)?;
@@ -132,13 +193,86 @@ async fn execute(
         let step = match n.kind.as_str() {
             "timer" => "触发",
             "issue" => {
-                j.bug = read().await?;
-                ensure!(
-                    j.bug["title"].as_str().is_some_and(|x| !x.is_empty()),
-                    "缺陷缺少标题"
-                );
-                msg = format!("读取 {}", f.id);
+                let b = &cfg.apps[&f.source];
+                if w.watch.queue.is_empty() {
+                    let rows = boards::list(f, b).await?;
+                    w.watch.sample(f, rows, *START)?;
+                }
+                let batch = w.graph.has("send")
+                    && !["transition", "repair", "approval", "prompt"]
+                        .iter()
+                        .any(|k| w.graph.has(k));
+                let limit = if batch { 10 } else { 1 };
+                let mut selected = vec![];
+                for event in w.watch.queue.iter().take(limit) {
+                    let bug = providers::issue(&f.source, b, &f.project, &event.id).await?;
+                    if bug["status"] != event.status
+                        || !f.matches(field(&bug, "title")?, &event.status)
+                    {
+                        continue;
+                    }
+                    selected.push((event.clone(), bug));
+                }
+                w.watch.queue.drain(..limit.min(w.watch.queue.len()));
+                let Some((event, bug)) = selected.first() else {
+                    return Ok((
+                        "skip",
+                        format!("已检查 {} 条缺陷，无匹配事件", w.watch.seen.len()),
+                    ));
+                };
+                j.issue = event.id.clone();
+                f.id = j.issue.clone();
+                j.event = event.reason.clone();
+                j.bug = bug.clone();
+                j.bugs = selected
+                    .into_iter()
+                    .map(|(e, mut bug)| {
+                        bug["event"] = json!(e.reason);
+                        bug
+                    })
+                    .collect();
+                msg = format!("读取 {} 条缺陷", j.bugs.len());
+                j.trace.push(format!("{} · {}", j.event, msg));
                 "读取缺陷"
+            }
+            "send" => {
+                let model = cards::model(&n.text, &cfg.apps["im"].account)?;
+                if j.bugs.is_empty() {
+                    return Ok(("skip", "无匹配缺陷".into()));
+                }
+                let (im, shared) = mailbox.context("请重新连接 TMM")?;
+                if f.source == "tapd" && n.text.contains(".assets}") {
+                    for bug in &mut j.bugs {
+                        bug["assets"] =
+                            boards::assets(&cfg.apps["tapd"], &f.project, field(bug, "id")?)
+                                .await?;
+                    }
+                }
+                // Persist consumed events before crossing the IM boundary. An interrupted
+                // send must never be put back in the automatic queue.
+                {
+                    let mut svc = shared.lock().await;
+                    let current = svc
+                        .data
+                        .works
+                        .iter_mut()
+                        .find(|x| x.uid == w.uid)
+                        .context("工作流已删除")?;
+                    current.watch = w.watch.clone();
+                    current.repaired = w.repaired.clone();
+                    svc.data.persist()?;
+                }
+                j.sent = true;
+                j.card = cards::send(im, model, &j.bugs).await?;
+                msg = format!("已发送 {} 条缺陷到 TMM", j.bugs.len());
+                j.trace.push(msg.clone());
+                if j.card.is_some() {
+                    j.id = uid();
+                    j.at = now();
+                    j.message = "等待 TMM 引用回复，24 小时后自动拒绝".into();
+                    return Ok(("pending", j.message.clone()));
+                }
+                "发送卡片"
             }
             "condition" => {
                 let filter = if n.text.is_empty() {
@@ -146,7 +280,23 @@ async fn execute(
                 } else {
                     &n.text
                 };
-                let hit = w.last != j.bug && (filter.is_empty() || j.bug["status"] == *filter);
+                let hit = if !j.bugs.is_empty() && !filter.is_empty() {
+                    let matched: Vec<_> = j
+                        .bugs
+                        .iter()
+                        .filter(|b| b["status"] == *filter)
+                        .cloned()
+                        .collect();
+                    if matched.is_empty() {
+                        false
+                    } else {
+                        j.bugs = matched;
+                        true
+                    }
+                } else {
+                    (!j.event.is_empty() || w.last != j.bug)
+                        && (filter.is_empty() || j.bug["status"] == *filter)
+                };
                 if !hit && w.graph.next(&id, "no").is_none() {
                     return Ok(("skip", "条件未命中".into()));
                 }
@@ -174,12 +324,28 @@ async fn execute(
                 }
                 let path = cfg.bound(f, root)?;
                 if j.trace.iter().any(|x| x == "审批通过") {
-                    ensure!(read().await? == j.bug, "审批期间缺陷已变化，请重新运行");
+                    ensure!(
+                        providers::issue(&f.source, &cfg.apps[&f.source], &f.project, &f.id)
+                            .await?
+                            == j.bug,
+                        "审批期间缺陷已变化，请重新运行"
+                    );
                 }
                 j.output = repair("codex", &path, &prompt(f, &j.bug, &n.text)).await?;
                 w.repaired = j.bug.clone();
                 msg = "Codex 执行结束，请检查改动与测试结果".into();
                 "Codex CLI"
+            }
+            "transition" => {
+                cfg.bound(f, root)?;
+                let updated = boards::transition(f, &cfg.apps[&f.source], &j.bug, &n.text).await?;
+                w.watch.seen.insert(f.id.clone(), n.text.clone());
+                j.bug = updated;
+                j.bugs = vec![j.bug.clone()];
+                j.bugs[0]["event"] = json!(j.event);
+                msg = format!("状态已流转至 {}", n.text);
+                j.trace.push(msg.clone());
+                "状态流转"
             }
             "prompt" => {
                 j.prompt = prompt(f, &j.bug, &n.text);
@@ -245,4 +411,103 @@ async fn repair(program: &str, path: &str, input: &str) -> Result<String> {
         .chars()
         .take(8000)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn cli_receives_bound_path_and_untrusted_text_on_stdin() {
+        let path = env::temp_dir().join(uid());
+        fs::create_dir(&path).unwrap();
+        let cli = path.join("test-cli");
+        fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\"\ncat\n").unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = path.canonicalize().unwrap();
+        let dir = dir.to_str().unwrap();
+        let result = repair(cli.to_str().unwrap(), dir, "test $(echo 42)")
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            format!(
+                "{dir}\nexec\n--ephemeral\n--sandbox\nworkspace-write\n--cd\n{dir}\n-\ntest $(echo 42)"
+            )
+        );
+        fs::remove_file(cli).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn condition_skip_then_approval_round_trip() {
+        let mut w = Work {
+            graph: Graph::legacy(&Value::Null),
+            ..Default::default()
+        };
+        let cfg = Data::default();
+        let root = Path::new(".");
+        let mut j = Job {
+            cursor: Some("condition".into()),
+            bug: json!({"title":"sample"}),
+            ..Default::default()
+        };
+        w.last = j.bug.clone();
+        assert_eq!(
+            execute(&mut w, &cfg, root, &mut j, None).await.unwrap().0,
+            "skip"
+        );
+        w.last = Value::Null;
+        w.graph.nodes[3].kind = "approval".into();
+        w.graph
+            .nodes
+            .push(serde_json::from_value(json!({"kind":"record","id":"end","x":0,"y":0})).unwrap());
+        w.graph.edges.push(graph::Edge {
+            source: "record".into(),
+            target: "end".into(),
+            port: "yes".into(),
+        });
+        w.graph.validate(true).unwrap();
+        j.cursor = Some("condition".into());
+        assert_eq!(
+            execute(&mut w, &cfg, root, &mut j, None).await.unwrap().0,
+            "pending"
+        );
+        w.pending = Some(j);
+        w.enabled = true;
+        assert!(!w.due(now()));
+        let mut saved: Work = serde_json::from_value(json!(w)).unwrap();
+        let mut job = saved.pending.take().unwrap();
+        job.cursor = saved.graph.next(job.cursor.as_deref().unwrap(), "yes");
+        assert_eq!(
+            execute(&mut saved, &cfg, root, &mut job, None)
+                .await
+                .unwrap()
+                .0,
+            "hit"
+        );
+        assert_eq!(job.trace.last().unwrap(), "记录结果");
+    }
+    #[tokio::test]
+    async fn same_revision_never_restarts_codex() {
+        let mut w = Work {
+            graph: Graph::legacy(&Value::Null),
+            repaired: json!({"modified":"yesterday"}),
+            ..Default::default()
+        };
+        w.graph.nodes[3].kind = "repair".into();
+        let mut job = Job {
+            cursor: Some("record".into()),
+            bug: w.repaired.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            execute(&mut w, &Data::default(), Path::new("."), &mut job, None)
+                .await
+                .unwrap()
+                .0,
+            "skip"
+        );
+    }
 }

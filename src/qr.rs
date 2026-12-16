@@ -49,7 +49,7 @@ fn millis() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-pub async fn handle(s: &mut Service, v: &Value) -> Result<Value> {
+pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value> {
     let device = &s.data.device;
     if v["op"] == "qr" {
         let dev = v["dev"] == true;
@@ -81,19 +81,22 @@ pub async fn handle(s: &mut Service, v: &Value) -> Result<Value> {
         Some(2) => s.ticket = None,
         _ => bail!("扫码取消或二维码已过期"),
     }
-    let auth = post(
-        dev,
-        device,
-        "getAuth",
-        json!({"token":field(&data,"token")?}),
-    )
-    .await?;
+    ensure!(
+        !s.data
+            .works
+            .iter()
+            .any(|w| w.graph.has("send") && (w.running || w.pending.is_some())),
+        "请先处理待回复的卡片"
+    );
+    let api_token = field(&data, "token")?.to_owned();
+    let auth = post(dev, device, "getAuth", json!({"token":api_token})).await?;
     let mut b = Binding {
         dev,
         tn: device.clone(),
         ak: field(&auth, "ak")?.into(),
         account: field(&auth, "auid")?.into(),
         secret: field(&auth, "authcode")?.into(),
+        api_token,
         url: if dev {
             "https://dev-socket.tmmgn.com:7521"
         } else {
@@ -108,6 +111,21 @@ pub async fn handle(s: &mut Service, v: &Value) -> Result<Value> {
     }
     s.im = Some(providers::connect(&b).await?);
     b.secret.clear();
+    for w in &mut s.data.works {
+        if w.graph.has("send") {
+            w.pause();
+        }
+    }
+    s.data.chat_names.clear();
+    #[cfg(feature = "mailbox")]
+    if let Some(im) = s.im.clone() {
+        let shared = _shared;
+        let binding = b.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            cards::refresh_chat_names(&shared, &im, &binding).await;
+        });
+    }
     s.data.apps.insert("im".into(), b);
     s.data.persist()?;
     Ok(json!({"status":2}))

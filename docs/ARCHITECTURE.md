@@ -1,0 +1,202 @@
+# SuperWorkflow 架构
+
+## 运行边界
+
+SuperWorkflow 是运行在开发机上的单用户控制面，监听回环地址 `127.0.0.1:4317`。Rust 服务负责持有凭据、维护调度与事件基线、调用外部 API 和启动 CLI；浏览器页面只通过受限制的本地 API 读取状态和提交配置。
+
+```text
+React 页面
+  │ POST /api  (Host + X-Workflow)
+  ▼
+Axum / Tokio 服务
+  ├─ Graph      草稿校验、节点与分支约束
+  ├─ Watch      分页快照、新增/状态回流判定、独立事件队列
+  ├─ Runner     单工作流执行、审批恢复、批量群报、Codex 子进程
+  ├─ Boards     TAPD/Jira 项目、状态、写入与归一模型
+  └─ Cards      模板编译、TMM 22 型发送、引用回复校验
+         │
+         ├─ TAPD Open API
+         ├─ Jira Cloud REST API
+         ├─ imsdk-v3（TMM 扫码实例）
+         └─ codex CLI
+
+本机私有状态：.superworkflow/state.json（0600）
+imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
+```
+
+服务启动时读取状态，恢复已经入队的事项与待审批/待回复任务，尝试用保存的登录态恢复 TMM SDK。正在执行的任务无法安全续跑，会标记为中断并暂停。
+
+## 模块
+
+| 模块 | 职责 |
+| --- | --- |
+| `src/providers.rs` | 应用绑定、TAPD/Jira 单条读取、CLI 版本探测、TMM SDK 初始化 |
+| `src/boards.rs` | 看板列表、状态元数据、分页扫描、附件名归一、状态写回 |
+| `src/watch.rs` | 基线、标题/状态筛选、仅新增/仅回流/两者、独立事件队列 |
+| `src/graph.rs` | 节点白名单、唯一入口、端口、无环、输入来源和红框问题列表 |
+| `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、Codex 修复 |
+| `src/cards.rs` | 消息模型校验、安全富文本编译、类型 22 发送、回复监听与权限校验 |
+| `src/qr.rs` | TMM 二维码登录、授权码交换、扫码绑定 |
+| `src/main.rs` | API 路由、状态持久化、调度循环、项目/目录绑定与公开状态 |
+| `web/main.jsx` | 工作流列表、画布、节点配置、项目页、会话/模板编辑器与记录页 |
+
+## 工作流模型
+
+每条工作流独立保存：
+
+```text
+Flow     名称、来源、项目、周期、提醒模式、行动状态、标题/状态筛选、工具
+Graph    nodes（id/kind/x/y/text）+ edges（source/target/port）
+Watch    seen（last status）+ FIFO queue + checked
+Work    revision、enabled、next、running、pending、last、runs
+```
+
+画布支持一个触发器、至多一个事项来源和一个修复节点，最多 80 个节点和 100 条连线。端口规则：
+
+- `timer` 输出 `out`。
+- `issue` 输出 `out`。
+- `condition` 输出 `yes` / `no`。
+- `approval` 只保留 `yes`，拒绝直接结束。
+- `send` 输出 `out`，交互时可以停在 `send` 等待确认，再沿 `out` 继续。
+- 其余执行节点输出 `out`，`skip` 无输出。
+
+草稿保存时只检查结构合法性；运行和红框问题检查额外验证：
+
+- 所有节点能从唯一触发器到达且没有环。
+- 所有依赖缺陷数据的节点都有事项来源路径。
+- 条件与审批存在需要的继续出口。
+- 事项来源已连接、已选绑定项目、Jira 已选事项类型、状态规则完整。
+- 涉及项目读写的节点具备有效目录。
+- 修复节点已连接 Codex，提示词节点已选已连接工具。
+- 发送节点已连接 TMM、会话属于当前账号、模板可编译，交互 UID 格式有效。
+
+## 事项归一模型
+
+扫描列表只需要最小字段，详情阶段补全为统一模型。模板字段名对 TAPD 与 Jira 相同：
+
+| 字段 | TAPD 来源 | Jira 来源 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `Bug.id` | `issue.key` | TAPD 数字 ID 或 Jira Key |
+| `source` | `"tapd"` | `"jira"` | 固定来源标签 |
+| `project` | `workspace_id` | `fields.project.key` | 必须在绑定项目中 |
+| `title` | `title` | `fields.summary` | 标题筛选与卡片标题 |
+| `status` | `status` | `fields.status.name` | 状态筛选和回流判断 |
+| `owner` | `current_owner` | `fields.assignee.displayName` | 可为空 |
+| `reporter` | `reporter` | `fields.reporter.displayName` | 可为空 |
+| `priority` | `priority` | `fields.priority.name` | 可为空 |
+| `severity` | `severity` | `null` | Jira Cloud 默认无此字段 |
+| `description` | `description` | `fields.description` | 外部数据，仅作为不可信文本 |
+| `url` | 构造 TAPD detail URL | `<base>/browse/<key>` | 卡片链接 |
+| `assets` | 附件 API 的 `filename` 列表（按需） | `fields.attachment[].filename` | 统一为字符串数组 |
+| `created` / `modified` | 北京时间解析 | RFC3339/接口时区解析 | 内部为 Unix 秒 |
+| `event` | `新增` / `重新进入待处理` | 同左 | 运行时注入 |
+
+示例模板：
+
+```html
+{{#each bugs}}
+<h3>{bug.title}</h3>
+<p>{bug.id} · {bug.status} · {bug.owner}</p>
+<small>附件：{bug.assets}</small>
+<small>{bug.url}</small>
+{{/each}}
+```
+
+当前安全标签集合不包含链接，模板里 `{bug.url}` 以纯文本显示。直接引用 `{bugs[0].assets}`、`{bugs[1].title}` 也可以工作。
+
+## 新增与状态回流
+
+`Watch::sample` 按以下顺序执行：
+
+1. 验证列表 ID 唯一且属于当前来源/项目，状态非空。
+2. 按 ID 写入 `seen`，保留上一次状态。
+3. 应用标题包含（大小写不敏感）和状态集合筛选；不匹配时从队列移除旧事件。
+4. 判断新增：`previous is None && created >= START && mode != return`。
+5. 判断回流：`previous` 在行动集合外、当前在集合内、`modified >= START && mode != new`。
+6. 去重后以 FIFO 加入本工作流队列。
+
+因此筛选不会把已有事项重放为新增；编辑筛选只清空未消费队列并保留基线。修改项目/事项类型才清空 `seen`。
+
+## 群报执行与一致性
+
+群报工作流（含 `send` 且只由 `timer → issue → condition → send → skip/record` 构成）一次取队列前 10 条，重读详情并确认状态未变化。批次发送前先把消费后的队列写盘，再跨 TMM 网络边界：
+
+- 发送成功：继续下游或等待交互回复。
+- 明确失败或回执超时：工作流暂停，保留错误记录，不回填队列，避免重复群报。
+- 没有匹配项：记录跳过，不调用发送。
+
+普通修复/流转工作流一次消费一条，同一项目目录用 `busy` 集合互斥。修复前若经过审批会再次核对缺陷详情，避免处理过期版本。
+
+## TMM 类型 22 协议
+
+经核对回退后的 `imsdk-v3`：`vendor/protobuf/content.proto` 中 `MessageType::CUSTOM = 22`，`CustomizeContent` 只有一个 `bytes raw = 1`。服务端实现 `MessageContent`，`get_msg_type()` 返回 `22`，发送给 SDK 的 content 为：
+
+```json
+{
+  "raw": [60, 97, 114, 116, 105, 99, 108, 101, 32, 99, 108, 97, 115, 115, 61, 34, 115, 119, 45, 99, 97, 114, 100, 34, 62]
+}
+```
+
+`raw` 是服务端准备好的完整 HTML 的 UTF-8 字节数组。SDK 收到后 `decode_content_bin` 会把 protobuf 的 `CustomizeContent` 解码为同样的 `{"raw":[...]}`，桌面端再按 UTF-8 解成 HTML。服务端生成的视图结构如下：
+
+```html
+<article class="sw-card sw-theme-dark" data-sw-vendor="superworkflow" data-sw-card="1"
+  data-sw-interactive="true"
+  data-sw-amid="卡片 UUID"
+  data-sw-chat="会话 a_chat_id"
+  data-sw-expires="1765900000"
+  data-sw-allowed="允许交互的 AUID，可为空">
+  <h2 class="sw-title">新增缺陷 · 2 条</h2>
+  <div class="sw-body">
+    <section class="sw-badge sw-success">新增</section>
+    <h3>缺陷标题</h3>
+    <table><tr><th>状态</th><td>new</td></tr></table>
+  </div>
+  <div class="sw-actions">
+    <button type="button" class="sw-btn-success" data-sw-action="ack">已读</button>
+    <button type="button" class="sw-btn-warning" data-sw-action="later">稍后处理</button>
+  </div>
+</article>
+```
+
+安全约束：
+
+- 服务端只解析白名单标签和用户白名单 `class`，不接受 `script`、事件处理器、`style` 或其他属性。
+- 用户样式类限定为 `sw-muted`、`sw-success`、`sw-warning`、`sw-danger`、`sw-info`、`sw-badge`、`sw-code`、`sw-quote`、`sw-grid`、`sw-row`、`sw-kv`、`sw-divider`、`sw-title`、`sw-body`、`sw-actions`。服务端还控制主题类和按钮样式类。
+- 变量值只作为字符串叶节点插入；桌面端 React 以文本渲染，不存在 HTML 注入。
+- HTML 长度上限 24 KiB，模板标签深度上限 14；桌面端还会限制总编码长度，并按标签和属性白名单重新构建 React 元素。
+- 桌面端只在原始消息就是当前会话中由服务端发送、未转发、UUID 合法时才展示交互按钮，按钮显示还受 `allowed` 与过期时间限制。
+- 根节点必须同时带 `data-sw-vendor="superworkflow"` 与 `data-sw-card="1"`。其他业务发送的类型 22 不会匹配，仍显示原版 `Notification`。
+- 动作最多 4 个，ID 唯一并限定为小写字母、数字、下划线和连字符，显示文字最多 20 字符，样式和行为均来自固定枚举。
+
+服务端不信任桌面按钮状态。回复到达后，服务端读取本地 SDK 会话记录并验证：
+
+1. 回复是文本消息，`sender` 非空。
+2. 它引用的原消息由当前服务端账号发送、类型为 22、属于同一会话、顺序早于回复。
+3. 文本为 `<按钮文字> · SW/<amid>/<action-id>`，且 `amid`、按钮文字与动作 ID 对应卡片配置；旧格式 `确认 · SW/<amid>`、`拒绝 · SW/<amid>` 仍兼容默认按钮。
+4. 卡片尚未过期，回复人转换后的 SDK 内部 UID 命中可选白名单。
+
+首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端的按钮实际会发送公开引用回复，因此移动端或其他桌面客户端也能看到操作人和决定。
+
+22 型扩展只新增独立渲染组件 `WorkflowCard.tsx` 和 `Notification` 的一个精确类型 22 分支。原有 23 型 `CardMessage`、主进程 IPC 通道以及 `messageSenderGroup`/`notificationGroup` 判断保持原版；不匹配 SuperWorkflow 视图协议的旧 22 型消息继续显示原来的 `Notification` 回退。
+
+## 服务端测试页、安装与 TTY
+
+- `test_send` 在内存中创建测试实例，通过同一 22 型纯 HTML 通道发送，并在 `test_state` 中轮询引用回复。测试实例不写入工作流基线或运行记录。
+- `install` 只接受 `codex`、`claude`、`opencode`，映射到 npm 包 `@openai/codex`、`@anthropic-ai/claude-code`、`opencode-ai`，安装成功后再执行 `--version` 检测。
+- `tty_open` 通过服务端 `/usr/bin/script` 分配伪终端并启动登录 shell，`tty_input` 写入命令，`tty_poll` 增量读取输出，`tty_close` 结束会话。浏览器通过 `/tty?agent=<工具>` 独立页面访问该服务端终端。
+
+## 项目目录与凭据
+
+- 项目绑定键为 `tapd/<workspace>` 或 `jira/<project-key>`，值为服务端真实目录。
+- `directory()` canonicalize 后要求位于 `SW_ROOT` 内部、不是根目录、确为目录且可读。
+- 工作流只允许选择 `projects` 中 `valid=true` 的绑定。
+- 应用密钥保存在私有状态文件中，`Data::public` 永不返回它们。TMM HTTP token 只用于服务端查询群名，同样不进入公开状态。
+- 旧的 TMM 绑定可能没有 HTTP token，此时群名称显示会话编号并允许人工备注；重新扫码后会写入 token 并自动同步名称。
+
+## 扩展点
+
+- 新增来源：实现项目/元数据/分页/详情/写回适配，并在统一模型中填齐字段即可复用筛选、群报、审批与状态流转。
+- 新增节点：在 `Graph::validate`、`Data::problems` 和 `Runner::execute` 中加入类型、校验与执行语义，并在前端 `specs` 注册卡片和编辑器。
+- 新增卡片动作：扩展 22 型 HTML 中的 `data-sw-action` 与桌面按钮，服务端仍负责验证回复人、引用关系和幂等；不要绕过服务端授权。
+- 多用户部署：需要把单机回环 API 改为带认证的服务，把目录访问限制到租户工作区，并为每个执行任务提供隔离环境。

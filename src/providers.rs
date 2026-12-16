@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{env, process::Stdio, sync::Arc, time::Duration};
+use tokio::process::Command;
 use tokio::time::timeout;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -10,6 +11,8 @@ pub struct Binding {
     pub url: String,
     pub account: String,
     pub secret: String,
+    /// TMM HTTP API token, kept server-side; never included in public state.
+    pub api_token: String,
     pub ak: String,
     pub tn: String,
     pub dev: bool,
@@ -29,19 +32,22 @@ pub fn https(raw: &str) -> Result<String> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 fn request(url: String, b: &Binding) -> Result<reqwest::RequestBuilder> {
+    http(reqwest::Method::GET, url, b)
+}
+pub fn http(method: reqwest::Method, url: String, b: &Binding) -> Result<reqwest::RequestBuilder> {
     ensure!(!b.secret.trim().is_empty(), "请填写访问凭据");
     let req = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()?
-        .get(url);
+        .request(method, url);
     Ok(if b.account.is_empty() {
         req.bearer_auth(&b.secret)
     } else {
         req.basic_auth(&b.account, Some(&b.secret))
     })
 }
-async fn fetch(req: reqwest::RequestBuilder) -> Result<Value> {
+pub async fn fetch(req: reqwest::RequestBuilder) -> Result<Value> {
     let res = req
         .send()
         .await
@@ -69,7 +75,7 @@ fn tapd_bug(body: &Value, project: &str, id: &str) -> Result<Value> {
         "未找到此项目的指定缺陷或没有访问权限"
     );
     Ok(
-        json!({"description":bug["description"],"title":bug["title"],"status":bug["status"],"modified":bug["modified"],"owner":bug["current_owner"]}),
+        json!({"source":"tapd","project":project,"id":id,"url":format!("https://www.tapd.cn/tapd_fe/{project}/bug/detail/{id}"),"priority":bug["priority"],"severity":bug["severity"],"reporter":bug["reporter"],"assets":[],"issueId":id,"created":bug["created"],"description":bug["description"],"title":bug["title"],"status":bug["status"],"modified":bug["modified"],"owner":bug["current_owner"]}),
     )
 }
 pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result<Value> {
@@ -93,7 +99,7 @@ pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result
             "Jira 事项与项目不匹配"
         );
         Ok(
-            json!({"description":f["description"],"title":f["summary"],"status":f["status"]["name"],"modified":f["updated"],"owner":f["assignee"]["displayName"]}),
+            json!({"source":"jira","project":project,"id":id,"url":format!("{}/browse/{id}",https(&b.url)?),"priority":f["priority"]["name"],"severity":null,"reporter":f["reporter"]["displayName"],"assets":f["attachment"].as_array().into_iter().flatten().map(|x|&x["filename"]).collect::<Vec<_>>(),"issueId":id,"created":f["created"],"description":f["description"],"title":f["summary"],"status":f["status"]["name"],"modified":f["updated"],"owner":f["assignee"]["displayName"]}),
         )
     }
 }
@@ -138,6 +144,85 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
         }
         _ => bail!("未知应用"),
     }
+}
+
+pub fn installed(kind: &str) -> bool {
+    if !matches!(kind, "codex" | "claude" | "opencode") {
+        return false;
+    }
+    env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
+        .any(|dir| {
+            let path = dir.join(kind);
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            path.is_file()
+                && std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0
+        })
+}
+
+fn package(kind: &str) -> Result<&'static str> {
+    Ok(match kind {
+        "codex" => "@openai/codex",
+        "claude" => "@anthropic-ai/claude-code",
+        "opencode" => "opencode-ai",
+        _ => bail!("不支持的编程工具"),
+    })
+}
+
+pub async fn latest(kind: &str) -> Result<String> {
+    let out = timeout(
+        Duration::from_secs(15),
+        Command::new("npm")
+            .args(["view", package(kind)?, "version"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("检查更新超时")??;
+    ensure!(out.status.success(), "无法获取最新版本，请检查 npm 连接");
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+pub async fn install(kind: &str) -> Result<String> {
+    let package = package(kind)?;
+    let output = timeout(
+        Duration::from_secs(300),
+        Command::new("npm")
+            .args(["install", "--global", "--no-audit", "--no-fund", package])
+            .env("npm_config_update_notifier", "false")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("服务端安装超时")?
+    .context("服务端 PATH 中未找到 npm，无法远端安装")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = format!("{stdout}\n{stderr}");
+    ensure!(
+        output.status.success(),
+        "服务端安装失败：{}",
+        log.chars()
+            .rev()
+            .take(1600)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>()
+    );
+    Ok(log
+        .chars()
+        .rev()
+        .take(4000)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect())
 }
 
 #[cfg(feature = "mailbox")]

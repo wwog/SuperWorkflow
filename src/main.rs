@@ -1,4 +1,6 @@
+mod access;
 mod providers;
+mod ssh;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -29,10 +31,17 @@ fn now() -> u64 {
         .as_secs()
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
 struct Flow {
+    title: String,
+    statuses: Vec<String>,
+    mode: String,
+    actionable: Vec<String>,
+    issue_type: String,
     name: String,
     source: String,
     project: String,
+    #[serde(skip)]
     id: String,
     minutes: u64,
     filter: String,
@@ -42,17 +51,26 @@ impl Default for Flow {
     fn default() -> Self {
         Self {
             name: "Bug 自动巡检".into(),
+            title: String::new(),
+            statuses: vec![],
+            mode: "new".into(),
+            actionable: vec!["new".into(), "reopened".into()],
+            issue_type: String::new(),
             source: "tapd".into(),
             project: "45336192".into(),
-            id: "1145336192001011673".into(),
-            minutes: 1,
+            id: String::new(),
+            minutes: 5,
             filter: String::new(),
             cli: String::new(),
         }
     }
 }
 
+mod boards;
+mod cards;
 mod graph;
+mod watch;
+static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
 mod qr;
 mod runner;
 use graph::Graph;
@@ -62,6 +80,7 @@ fn uid() -> String {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 struct Work {
+    watch: watch::Watch,
     uid: String,
     flow: Flow,
     graph: Graph,
@@ -77,10 +96,37 @@ struct Work {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 struct Data {
+    chat_names: BTreeMap<String, String>,
     works: Vec<Work>,
     apps: BTreeMap<String, Binding>,
     projects: BTreeMap<String, String>,
     device: String,
+}
+#[derive(Clone, Serialize)]
+struct TestRun {
+    id: String,
+    chat: String,
+    name: String,
+    amid: String,
+    expires: u64,
+    created: u64,
+    status: String,
+    decision: Option<String>,
+    action: Option<String>,
+    behavior: Option<String>,
+    actor: Option<String>,
+    replied_at: Option<u64>,
+    #[serde(skip)]
+    wait: Option<cards::Wait>,
+}
+struct TestUpdate {
+    id: String,
+    status: String,
+    decision: Option<String>,
+    action: Option<String>,
+    behavior: Option<String>,
+    actor: Option<String>,
+    at: Option<u64>,
 }
 struct Service {
     data: Data,
@@ -88,6 +134,7 @@ struct Service {
     im: Option<Mailbox>,
     ticket: Option<qr::Ticket>,
     busy: std::collections::HashSet<String>,
+    tests: Vec<TestRun>,
 }
 type Shared = Arc<Mutex<Service>>;
 fn key(source: &str, p: &str) -> Result<String> {
@@ -146,19 +193,30 @@ impl Data {
             .works
             .iter()
             .map(|w| {
-                let mut value = json!(w);
+                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"next":w.next,"runs":w.runs,"queued":w.watch.queue.len(),"checked":w.watch.checked,"seen":w.watch.seen.len()});
+                value["errors"] = json!(self.problems(w, root));
                 value["problem"] = json!(self.check(w, root).err().map(|e| e.to_string()));
+                if !online && w.graph.has("send"){
+                    for n in w.graph.nodes.iter().filter(|n|n.kind=="send"){
+                        value["errors"][&n.id]=json!([{"message":"请重新连接 TMM","to":"im"}]);
+                    }
+                    value["problem"]=json!("请重新连接 TMM");
+                }
                 value["last"] = Value::Null;
                 value["repaired"] = Value::Null;
                 value["pending"] = w
                     .pending
                     .as_ref()
-                    .map(|j| json!({"id":j.id,"text":j.message,"bug":j.bug,"at":j.at}))
+                    .map(|j| json!({"id":j.id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.bug,"at":j.at}))
                     .unwrap_or(Value::Null);
                 value
             })
             .collect();
-        json!({"apps":apps,"projects":projects,"root":root,"works":works,"online":online})
+        let installed: BTreeMap<_, _> = ["codex", "claude", "opencode"]
+            .into_iter()
+            .map(|kind| (kind, providers::installed(kind)))
+            .collect();
+        json!({"started":*START,"apps":apps,"projects":projects,"root":root,"works":works,"online":online,"installed":installed})
     }
     fn load(raw: Value) -> Result<Self> {
         let mut d: Data = serde_json::from_value(raw.clone())?;
@@ -169,12 +227,17 @@ impl Data {
             let mut w: Work = serde_json::from_value(raw.clone())?;
             w.uid = uid();
             w.graph = Graph::legacy(&raw["layout"]);
+            w.graph.nodes[2].text = std::mem::take(&mut w.flow.filter);
             if !w.flow.cli.is_empty() {
                 w.graph.nodes[3].kind = "prompt".into();
             }
             d.works.push(w);
         }
-        for w in &mut d.works {
+        for (i, w) in d.works.iter_mut().enumerate() {
+            if raw["works"][i]["flow"]["all"] == false {
+                w.pause();
+                w.watch = Default::default();
+            }
             if w.running {
                 w.running = false;
                 w.pause();
@@ -199,35 +262,11 @@ impl Data {
     }
     fn check(&self, w: &Work, root: &Path) -> Result<()> {
         w.graph.validate(true)?;
-        if w.graph.has("issue") {
-            let f = &w.flow;
-            self.bound(f, root)?;
-            ensure!(
-                self.apps.contains_key(&f.source),
-                "请先连接 {}",
-                f.source.to_uppercase()
-            );
-            let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
-            ensure!(
-                f.id.len() <= 64
-                    && if f.source == "tapd" {
-                        digits(&f.id)
-                    } else {
-                        f.id.strip_prefix(&format!("{}-", f.project))
-                            .is_some_and(digits)
-                    },
-                "请填写正确的缺陷编号"
-            );
-        }
-        if w.graph.has("repair") {
-            ensure!(self.apps.contains_key("codex"), "请先连接 Codex CLI");
-        }
-        if w.graph.has("prompt") {
-            ensure!(
-                matches!(w.flow.cli.as_str(), "codex" | "claude" | "opencode")
-                    && self.apps.contains_key(&w.flow.cli),
-                "请为提示词节点绑定编程工具"
-            );
+        if let Some(issue) = self.problems(w, root).values().next() {
+            bail!(
+                "{}",
+                issue[0]["message"].as_str().unwrap_or("请检查工作流配置")
+            )
         }
         Ok(())
     }
@@ -242,7 +281,12 @@ impl Work {
         self.runs.truncate(200);
     }
     fn due(&self, at: u64) -> bool {
-        self.enabled && !self.running && self.pending.is_none() && self.next <= at
+        self.enabled
+            && !self.running
+            && self.pending.is_none()
+            && (self.next <= at
+                || (!self.watch.queue.is_empty()
+                    && self.runs.first().is_none_or(|r| r["state"] != "error")))
     }
     fn invalidate(&mut self) -> Result<()> {
         ensure!(
@@ -251,6 +295,7 @@ impl Work {
         );
         self.pause();
         self.last = Value::Null;
+        self.watch.queue.clear();
         self.revision += 1;
         Ok(())
     }
@@ -301,6 +346,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let k = field(&v, "app")?;
             for w in &mut d.works {
                 if (w.flow.source == k && w.graph.has("issue"))
+                    || (k == "im" && w.graph.has("send"))
                     || (k == "codex" && w.graph.has("repair"))
                     || w.flow.cli == k
                 {
@@ -314,14 +360,18 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 im.clear_last_login_info().await.ok();
                 im.destroy().await;
             }
+            if k == "im" {
+                d.chat_names.clear();
+            }
             d.apps.remove(k);
         }
         "project" | "remove" => {
             let k = key(field(&v, "source")?, field(&v, "project")?)?;
 
             for w in &mut d.works {
-                if k == format!("{}/{}", w.flow.source, w.flow.project) {
+                if w.graph.has("issue") && k == format!("{}/{}", w.flow.source, w.flow.project) {
                     w.invalidate()?;
+                    w.repaired = Value::Null;
                 }
             }
             if v["op"] == "remove" {
@@ -340,6 +390,14 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                     && [0, 1, 5, 15, 30, 60].contains(&f.minutes),
                 "工作流名称或周期无效"
             );
+            ensure!(
+                matches!(f.mode.as_str(), "new" | "return" | "both")
+                    && matches!(f.source.as_str(), "jira" | "tapd"),
+                "不支持的扫描规则"
+            );
+            if !f.project.is_empty() {
+                key(&f.source, &f.project)?;
+            }
             let g: Graph = serde_json::from_value(v["graph"].clone())?;
             g.validate(false)?;
             let created = v["uid"].is_null();
@@ -357,8 +415,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 created || v["revision"] == old.revision,
                 "配置已更新，请重新加载后再编辑"
             );
-            let target = (&f.source, &f.project, &f.id)
-                != (&old.flow.source, &old.flow.project, &old.flow.id);
+            let target = (&f.source, &f.project) != (&old.flow.source, &old.flow.project);
             if target && !f.project.is_empty() {
                 d.bound(&f, &s.root)?;
             }
@@ -370,7 +427,12 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                     .map(|n| json!(n))
                     .collect::<Vec<_>>()
             };
-            let changed = target
+            let reset = target || f.issue_type != w.flow.issue_type;
+            let changed = reset
+                || f.title != w.flow.title
+                || f.statuses != w.flow.statuses
+                || f.mode != w.flow.mode
+                || f.actionable != w.flow.actionable
                 || f.filter != w.flow.filter
                 || f.cli != w.flow.cli
                 || shape(&g) != shape(&w.graph)
@@ -382,9 +444,11 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 );
                 w.pause();
                 if changed {
+                    w.watch.queue.clear();
                     w.last = Value::Null;
                 }
-                if target {
+                if reset {
+                    w.watch = Default::default();
                     w.repaired = Value::Null;
                 }
             }
@@ -426,11 +490,251 @@ fn folders(root: &Path, v: &Value) -> Result<Value> {
     dirs.sort();
     Ok(json!({"path":dir,"dirs":dirs,"parent":if dir!=root{dir.parent()}else{None}}))
 }
+fn agent_kind(kind: &str) -> Result<()> {
+    ensure!(
+        matches!(kind, "codex" | "claude" | "opencode"),
+        "不支持的编程工具"
+    );
+    Ok(())
+}
+fn test_bug() -> Value {
+    json!({
+        "id": "TEST-001",
+        "source": "workflow",
+        "project": "SuperWorkflow",
+        "title": "TMM 双向通信测试",
+        "status": "测试中",
+        "owner": "服务端",
+        "reporter": "SuperWorkflow",
+        "priority": "normal",
+        "severity": "normal",
+        "created": "now",
+        "modified": "now",
+        "assets": ["示例附件.txt"],
+        "url": "http://127.0.0.1:4317/#test",
+        "description": "这是由服务端生成的测试视图。",
+        "event": "测试"
+    })
+}
+fn test_json(run: &TestRun) -> Value {
+    json!({
+        "id": run.id,
+        "chat": run.chat,
+        "name": run.name,
+        "amid": run.amid,
+        "expires": run.expires,
+        "created": run.created,
+        "status": run.status,
+        "decision": run.decision,
+        "action": run.action,
+        "behavior": run.behavior,
+        "actor": run.actor,
+        "replied_at": run.replied_at
+    })
+}
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     match field(&v, "op")? {
+        "chat_members" => {
+            let binding = s.data.apps.get("im").cloned().context("请先连接 TMM")?;
+            drop(s);
+            return cards::members(&binding, field(&v, "chat")?).await;
+        }
+        "chats" => {
+            let im = s.im.clone().context("请先连接 TMM")?;
+            let binding = s.data.apps["im"].clone();
+            drop(s);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(10),
+                cards::refresh_chat_names(&state, &im, &binding),
+            )
+            .await;
+            let mut result = cards::chats(&im, &binding.account).await?;
+            let names = state.lock().await.data.chat_names.clone();
+            for c in result["chats"].as_array_mut().unwrap() {
+                if let Some(name) = c["id"].as_str().and_then(|id| names.get(id)) {
+                    c["name"] = json!(name);
+                }
+            }
+            return Ok(result);
+        }
+        "preview" => return cards::preview(field(&v, "text")?),
+        "meta" => {
+            let k = field(&v, "source")?;
+            ensure!(matches!(k, "tapd" | "jira"), "未知来源");
+            let b = s.data.apps.get(k).context("请先连接应用")?.clone();
+            drop(s);
+            if k == "tapd" && v["project"] == "" {
+                return boards::projects(&b).await;
+            }
+            return boards::meta(k, &b, field(&v, "project")?).await;
+        }
         "folders" => return folders(&s.root, &v),
-        "qr" | "poll" => return qr::handle(&mut s, &v).await,
+        "version" => {
+            let kind = field(&v, "app")?;
+            agent_kind(kind)?;
+            drop(s);
+            let version = if v["latest"] == true {
+                providers::latest(kind).await?
+            } else {
+                providers::probe(kind, &Binding::default(), "").await?
+            };
+            return Ok(json!({"version":version}));
+        }
+        "install" => {
+            let kind = field(&v, "app")?.to_owned();
+            agent_kind(&kind)?;
+            drop(s);
+            let _log = providers::install(&kind).await?;
+            let info = providers::probe(&kind, &Binding::default(), "").await?;
+            s = state.lock().await;
+            s.data.apps.insert(
+                kind.clone(),
+                Binding {
+                    info: format!("{info} · 服务端已安装"),
+                    ..Default::default()
+                },
+            );
+            s.data.persist()?;
+        }
+        "test_send" => {
+            let binding = s.data.apps.get("im").cloned().context("请先连接 TMM")?;
+            let account = binding.account.clone();
+            let chat = field(&v, "chat")?.to_owned();
+            let allowed = match &v["allowed"] {
+                Value::Null => json!([]),
+                Value::String(id) if id.trim().is_empty() => json!([]),
+                Value::String(id) => json!([id.trim()]),
+                Value::Array(ids) => json!(ids),
+                _ => bail!("交互 UID 格式无效"),
+            };
+            let title = v["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SuperWorkflow · 双向通信测试");
+            let html = v["html"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(r#"{{#each bugs}}<h2 class="sw-title">SuperWorkflow · 双向通信测试</h2><p><span class="sw-badge sw-success">22 型</span> <span class="sw-badge sw-info">纯 HTML</span></p><div class="sw-quote">这张视图由服务端预先生成，支持主题、徽标、表格和安全按钮。</div><div class="sw-grid"><span>项目：{bug.project}</span><span>编号：{bug.id}</span><span>状态：{bug.status}</span><span>来源：{bug.source}</span></div><p class="sw-muted">点击下方自定义按钮，服务端将读取这次引用回复并返回动作结果。</p>{{/each}}"#);
+            let theme = v["theme"].as_str().unwrap_or("light");
+            let actions = match &v["actions"] {
+                Value::Null => Vec::new(),
+                Value::Array(actions) => actions.clone(),
+                _ => bail!("actions 必须是数组"),
+            };
+            let model_text = json!({
+                "chat": chat,
+                "account": account,
+                "title": title,
+                "html": html,
+                "theme": theme,
+                "interactive": true,
+                "allowed": allowed,
+                "actions": actions
+            })
+            .to_string();
+            let model = cards::model(&model_text, &account)?;
+            let im = s.im.clone().context("TMM 在线实例不可用")?;
+            let name = s
+                .data
+                .chat_names
+                .get(&chat)
+                .cloned()
+                .unwrap_or_else(|| chat.clone());
+            drop(s);
+            let bugs = vec![test_bug()];
+            let wait = cards::send(&im, model, &bugs)
+                .await?
+                .context("测试卡片未进入交互等待状态")?;
+            let run = TestRun {
+                id: uid(),
+                chat,
+                name,
+                amid: wait.amid().to_owned(),
+                expires: wait.expires(),
+                created: now(),
+                status: "waiting".into(),
+                decision: None,
+                action: None,
+                behavior: None,
+                actor: None,
+                replied_at: None,
+                wait: Some(wait),
+            };
+            s = state.lock().await;
+            let result = test_json(&run);
+            s.tests.insert(0, run);
+            s.tests.truncate(20);
+            return Ok(json!({"test": result}));
+        }
+        "test_state" => {
+            let snapshot = s.tests.clone();
+            let im = s.im.clone();
+            drop(s);
+            let mut updates: Vec<TestUpdate> = vec![];
+            for run in &snapshot {
+                if run.status != "waiting" {
+                    continue;
+                }
+                if run.expires <= now() {
+                    updates.push(TestUpdate {
+                        id: run.id.clone(),
+                        status: "expired".into(),
+                        decision: None,
+                        action: None,
+                        behavior: None,
+                        actor: None,
+                        at: None,
+                    });
+                    continue;
+                }
+                let (Some(im), Some(wait)) = (&im, &run.wait) else {
+                    continue;
+                };
+                if let Some((action, actor)) = wait.poll(im).await {
+                    updates.push(TestUpdate {
+                        id: run.id.clone(),
+                        status: if action.behavior == "continue" {
+                            "confirmed"
+                        } else {
+                            "rejected"
+                        }
+                        .into(),
+                        decision: Some(action.label),
+                        action: Some(action.id),
+                        behavior: Some(action.behavior),
+                        actor: Some(actor),
+                        at: Some(now()),
+                    });
+                }
+            }
+            s = state.lock().await;
+            for update in updates {
+                if let Some(run) = s.tests.iter_mut().find(|run| run.id == update.id)
+                    && run.status == "waiting"
+                {
+                    run.status = update.status;
+                    run.decision = update.decision;
+                    run.action = update.action;
+                    run.behavior = update.behavior;
+                    run.actor = update.actor;
+                    run.replied_at = update.at;
+                    run.wait = None;
+                }
+            }
+            return Ok(json!({
+                "tests": s.tests.iter().map(test_json).collect::<Vec<_>>(),
+                "online": s.im.is_some()
+            }));
+        }
+        "test_cancel" => {
+            let id = field(&v, "id")?;
+            s.tests.retain(|run| run.id != id);
+            return Ok(json!({"tests": s.tests.iter().map(test_json).collect::<Vec<_>>()}));
+        }
+        "qr" | "poll" => return qr::handle(&mut s, &v, state.clone()).await,
         "run" | "enable" | "approve" | "reject" => runner::start(&mut s, state.clone(), &v)?,
         _ => action(&mut s, v).await?,
     }
@@ -450,6 +754,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
 }
 async fn api(
     State(state): State<Shared>,
+    axum::Extension(gate): axum::Extension<access::Gate>,
     headers: HeaderMap,
     Json(v): Json<Value>,
 ) -> impl IntoResponse {
@@ -462,16 +767,28 @@ async fn api(
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"请使用本地服务地址"})),
-        );
+        )
+            .into_response();
     }
 
-    match route(state, v).await {
-        Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (
+    let result: Result<axum::response::Response> = async {
+        if let Some(reply) = access::check(gate, &headers, &v).await? {
+            return Ok(reply);
+        }
+        Ok(Json(route(state, v).await?).into_response())
+    }
+    .await;
+    let mut reply = result.unwrap_or_else(|e| {
+        (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":e.to_string()})),
-        ),
-    }
+        )
+            .into_response()
+    });
+    reply
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    reply
 }
 async fn asset(uri: axum::http::Uri) -> impl IntoResponse {
     let name = uri.path().trim_start_matches('/');
@@ -498,6 +815,9 @@ async fn main() -> Result<()> {
         .mode(0o700)
         .create(".superworkflow")?;
 
+    let gate = Arc::new(Mutex::new(access::Access::load()?));
+    let cleanup = gate.clone();
+    let _ = *START;
     let data = Data::load(if Path::new(DB).exists() {
         serde_json::from_slice(&fs::read(DB)?)?
     } else {
@@ -505,18 +825,37 @@ async fn main() -> Result<()> {
     })?;
     data.persist()?;
     let root = PathBuf::from(env::var("SW_ROOT").unwrap_or_else(|_| "..".into())).canonicalize()?;
+    let im = if let Some(b) = data.apps.get("im") {
+        providers::connect(b).await.ok()
+    } else {
+        None
+    };
     let state = Arc::new(Mutex::new(Service {
         data,
         root,
-        im: None,
+        im,
         ticket: None,
         busy: Default::default(),
+        tests: vec![],
     }));
+    let startup = {
+        let guard = state.lock().await;
+        guard.im.clone().zip(guard.data.apps.get("im").cloned())
+    };
+    if let Some((im, binding)) = startup {
+        let names_state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            cards::refresh_chat_names(&names_state, &im, &binding).await;
+        });
+    }
+    tokio::spawn(cards::listen(state.clone()));
     let worker = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
+            cleanup.lock().await.prune();
             let mut s = worker.lock().await;
 
             let due: Vec<_> = s
@@ -543,9 +882,92 @@ async fn main() -> Result<()> {
         listener,
         Router::new()
             .route("/api", post(api))
+            .layer(axum::Extension(gate))
             .fallback(asset)
             .with_state(state),
     )
     .await?;
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_migration_and_schedule_isolation() {
+        let mut data =
+            Data::load(json!({"enabled":true,"next":60,"apps":{"tapd":{"secret":"test-only"}}}))
+                .unwrap();
+        assert!(data.works[0].graph.validate(true).is_ok());
+        assert!(!data.works[0].due(59));
+        assert!(data.works[0].due(60));
+        data.works.push(Work {
+            uid: uid(),
+            ..Default::default()
+        });
+        assert!(!data.works[1].due(60));
+        assert!(
+            !data
+                .public(Path::new("."), false)
+                .to_string()
+                .contains("test-only")
+        );
+        data.works[0].running = true;
+        let d = Data::load(json!(data)).unwrap();
+        assert!(!d.works[0].enabled && !d.works[0].running);
+        assert_eq!(d.works[0].runs[0]["state"], "error");
+        assert!(d.works[1].runs.is_empty());
+    }
+    #[test]
+    fn per_node_issues_clear_after_binding() {
+        let mut d = Data::load(json!({})).unwrap();
+        let here = env::current_dir().unwrap();
+        let root = here.parent().unwrap();
+        let w = &d.works[0];
+        assert_eq!(d.problems(w, root)["issue"].len(), 2);
+        d.apps.insert("tapd".into(), Binding::default());
+        assert_eq!(d.problems(w, root)["issue"].len(), 1);
+        d.projects
+            .insert("tapd/45336192".into(), here.to_string_lossy().into());
+        assert!(d.check(w, root).is_ok());
+        assert!(d.problems(w, root).is_empty());
+        assert!(directory(root, "/").is_err());
+        assert!(folders(root, &json!({"path":"/"})).is_err());
+        let mut draft = w.clone();
+        draft.graph.edges.remove(1);
+        assert!(draft.graph.validate(false).is_ok());
+        assert!(d.problems(&draft, root).contains_key("condition"));
+        assert!(d.check(&draft, root).is_err());
+    }
+    #[test]
+    fn invalid_edges_and_unscanned_repair() {
+        let mut g = Graph::legacy(&Value::Null);
+        g.edges.push(graph::Edge {
+            source: "record".into(),
+            port: "out".into(),
+            target: "issue".into(),
+        });
+        assert!(g.validate(false).is_err());
+        g.edges.pop();
+        g.nodes[1].kind = "repair".into();
+        assert!(g.validate(true).is_err());
+        g.edges[0].target = "missing".into();
+        assert!(g.validate(false).is_err());
+    }
+    #[tokio::test]
+    async fn cannot_select_unbound_project() {
+        let mut s = Service {
+            root: env::current_dir().unwrap(),
+            data: Data::load(json!({})).unwrap(),
+            ticket: None,
+            im: None,
+            busy: Default::default(),
+            tests: vec![],
+        };
+        let w = &s.data.works[0];
+        let mut v =
+            json!({"op":"save","uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph});
+        v["flow"]["project"] = json!("123");
+        assert!(action(&mut s, v).await.is_err());
+        assert_eq!(s.data.works[0].flow.project, "45336192");
+    }
 }

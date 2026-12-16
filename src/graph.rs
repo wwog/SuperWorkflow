@@ -87,9 +87,11 @@ impl Graph {
                 matches!(
                     n.kind.as_str(),
                     "timer"
+                        | "send"
                         | "issue"
                         | "condition"
                         | "approval"
+                        | "transition"
                         | "repair"
                         | "record"
                         | "skip"
@@ -147,10 +149,15 @@ impl Graph {
             seen += 1;
             let n = self.node(id)?;
             let input = sourced.get(id).copied().unwrap_or(false);
-            if run && matches!(n.kind.as_str(), "condition" | "repair" | "prompt") {
+            if run
+                && matches!(
+                    n.kind.as_str(),
+                    "condition" | "transition" | "repair" | "prompt" | "send"
+                )
+            {
                 ensure!(
                     input,
-                    "判断、提示词与修复节点的每条输入路径都需要先读取缺陷"
+                    "判断、发送、提示词与修复节点的每条输入路径都需要先读取缺陷"
                 );
             }
             if run && matches!(n.kind.as_str(), "condition" | "approval") {
@@ -174,5 +181,166 @@ impl Graph {
         }
         ensure!(seen == self.nodes.len(), "不能形成循环连线");
         Ok(())
+    }
+}
+
+impl Data {
+    // Draft validation is deliberately non-fatal: report every missing prerequisite at its node.
+    pub fn problems(&self, w: &Work, root: &Path) -> BTreeMap<String, Vec<Value>> {
+        let g = &w.graph;
+        let f = &w.flow;
+        let mut issues = BTreeMap::new();
+        let mut reached = HashSet::new();
+        let mut sourced = HashSet::new();
+        for _ in 0..g.nodes.len() {
+            for n in &g.nodes {
+                let inputs: Vec<_> = g.edges.iter().filter(|e| e.target == n.id).collect();
+                if n.kind == "timer"
+                    || (!inputs.is_empty() && inputs.iter().all(|e| reached.contains(&e.source)))
+                {
+                    reached.insert(n.id.clone());
+                    if n.kind == "issue"
+                        || (!inputs.is_empty()
+                            && inputs.iter().all(|e| sourced.contains(&e.source)))
+                    {
+                        sourced.insert(n.id.clone());
+                    }
+                }
+            }
+        }
+        for n in &g.nodes {
+            let mut errors = vec![];
+            let mut add = |message: &str, to: &str| errors.push(json!({"message":message,"to":to}));
+            if !reached.contains(&n.id) {
+                add(
+                    if g.edges.iter().any(|e| e.target == n.id) {
+                        "上游未连接触发器"
+                    } else {
+                        "请连接前置节点"
+                    },
+                    "",
+                );
+            } else if matches!(
+                n.kind.as_str(),
+                "condition" | "transition" | "repair" | "prompt" | "send"
+            ) && !sourced.contains(&n.id)
+            {
+                add("请先连接缺陷扫描节点", "");
+            }
+            match n.kind.as_str() {
+                "timer" if g.next(&n.id, "out").is_none() => add("请连接下一步", ""),
+                "condition" if g.next(&n.id, "yes").is_none() => add("请连接「是」分支", ""),
+                "approval" if g.next(&n.id, "yes").is_none() => add("请连接审批通过后的步骤", ""),
+                "issue" => {
+                    if !self.apps.contains_key(&f.source) {
+                        add(
+                            &format!("未连接 {}，去连接", f.source.to_uppercase()),
+                            &f.source,
+                        );
+                    }
+                    if f.mode != "new" && f.actionable.is_empty() {
+                        add("请选择待处理状态", "edit");
+                    }
+                    if f.source == "jira"
+                        && (f.issue_type.is_empty()
+                            || !f.issue_type.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        add("请选择 Jira 缺陷类型", "edit");
+                    }
+                }
+                "send" => {
+                    if let Some(b) = self.apps.get("im") {
+                        if let Err(e) = cards::model(&n.text, &b.account) {
+                            add(&e.to_string(), "edit");
+                        }
+                    } else {
+                        add("未连接 TMM，去连接", "im");
+                    }
+                }
+                "repair" if !self.apps.contains_key("codex") => {
+                    add("未连接 Codex CLI，去连接", "codex")
+                }
+                "prompt" if !self.apps.contains_key(&f.cli) => add("请选择已绑定的工具", "edit"),
+                "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),
+                "note" if n.text.trim().is_empty() => add("请填写备注内容", "edit"),
+                _ => {}
+            }
+            if matches!(n.kind.as_str(), "issue" | "transition" | "repair")
+                && self.bound(f, root).is_err()
+            {
+                if f.project.is_empty() {
+                    add("请选择已绑定的看板项目", "edit");
+                } else {
+                    add("未绑定有效目录，去选择", "project");
+                }
+            }
+            if !errors.is_empty() {
+                issues.insert(n.id.clone(), errors);
+            }
+        }
+        issues
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_requires_issue_input_and_tmm_binding() {
+        let mut g = Graph {
+            nodes: vec![
+                serde_json::from_value(json!({"id":"t","kind":"timer","x":0,"y":0,"text":""}))
+                    .unwrap(),
+                serde_json::from_value(json!({"id":"s","kind":"send","x":0,"y":0,"text":"{}"}))
+                    .unwrap(),
+            ],
+            edges: vec![Edge {
+                source: "t".into(),
+                target: "s".into(),
+                port: "out".into(),
+            }],
+        };
+        assert!(g.validate(true).is_err());
+        g.nodes.insert(
+            1,
+            serde_json::from_value(json!({"id":"i","kind":"issue","x":0,"y":0,"text":""})).unwrap(),
+        );
+        g.edges = vec![
+            Edge {
+                source: "t".into(),
+                target: "i".into(),
+                port: "out".into(),
+            },
+            Edge {
+                source: "i".into(),
+                target: "s".into(),
+                port: "out".into(),
+            },
+        ];
+        g.validate(true).unwrap();
+        let work = Work {
+            graph: g,
+            ..Default::default()
+        };
+        let mut data = Data::default();
+        data.apps.insert(
+            "tapd".into(),
+            Binding {
+                info: "项目 45336192 可访问".into(),
+                ..Default::default()
+            },
+        );
+        let issues = data.problems(&work, Path::new("."));
+        assert!(
+            issues["s"]
+                .iter()
+                .any(|v| v["message"].as_str().unwrap_or("").contains("TMM"))
+        );
+        assert!(
+            issues["i"]
+                .iter()
+                .any(|v| v["message"].as_str().unwrap_or("").contains("目录"))
+        );
     }
 }
