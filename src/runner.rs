@@ -73,6 +73,88 @@ pub struct AgentWait {
     pub at: u64,
     pub job: Box<Job>,
 }
+
+fn next_step_target(work: &Work, next: Option<&str>) -> (Value, Value) {
+    let id = next.filter(|value| !value.is_empty());
+    let name = id
+        .and_then(|id| work.graph.node(id).ok())
+        .map(|node| json!(schema::node_name(&node.kind)))
+        .unwrap_or(Value::Null);
+    (id.map(|id| json!(id)).unwrap_or(Value::Null), name)
+}
+
+fn resolve_pending_step(
+    work: &Work,
+    job: &mut Job,
+    statuses: &[&str],
+    status: &str,
+    branch: Option<&str>,
+    message: Option<&str>,
+    next: Option<&str>,
+) {
+    let Some(step) = job.steps.iter_mut().rev().find(|step| {
+        step["status"]
+            .as_str()
+            .is_some_and(|value| statuses.contains(&value))
+    }) else {
+        return;
+    };
+    step["status"] = json!(status);
+    step["branch"] = branch
+        .filter(|value| !value.is_empty())
+        .map(|value| json!(value))
+        .unwrap_or(Value::Null);
+    if let Some(message) = message {
+        step["message"] = json!(message);
+    }
+    let (next_id, next_name) = next_step_target(work, next);
+    step["nextNodeId"] = next_id;
+    step["nextNodeName"] = next_name;
+    step["finishedAt"] = json!(now());
+    if let Some(input) = step.get("input").cloned() {
+        let output = job.data.clone();
+        step["delta"] = schema::diff(&input, &output);
+        step["output"] = output;
+    }
+}
+
+fn resolve_prior_pending_cards(work: &Work, job: &mut Job) {
+    let pending: Vec<(usize, String, Option<String>, String)> = job
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step["status"].as_str() == Some("pending"))
+        .map(|(index, step)| {
+            let branch = step["branch"].as_str().unwrap_or("out").to_owned();
+            let next = step["nextNodeId"].as_str().map(str::to_owned);
+            let message = if step["kind"].as_str() == Some("approval") {
+                "审批通过".to_owned()
+            } else {
+                "已收到卡片响应".to_owned()
+            };
+            (index, branch, next, message)
+        })
+        .collect();
+    for (index, branch, next, message) in pending {
+        job.steps[index]["status"] = json!("success");
+        job.steps[index]["branch"] = if branch.is_empty() {
+            Value::Null
+        } else {
+            json!(branch)
+        };
+        job.steps[index]["message"] = json!(message);
+        job.steps[index]["finishedAt"] = json!(now());
+        let (next_id, next_name) = next_step_target(work, next.as_deref());
+        job.steps[index]["nextNodeId"] = next_id;
+        job.steps[index]["nextNodeName"] = next_name;
+        if let Some(input) = job.steps[index].get("input").cloned() {
+            let output = job.data.clone();
+            job.steps[index]["delta"] = schema::diff(&input, &output);
+            job.steps[index]["output"] = output;
+        }
+    }
+}
+
 pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     let i = s.data.index(v)?;
     let w = &s.data.works[i];
@@ -99,6 +181,15 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         } else {
             "审批已拒绝".to_owned()
         };
+        resolve_pending_step(
+            &rejected,
+            &mut j,
+            &["pending"],
+            "skip",
+            None,
+            Some(&msg),
+            None,
+        );
         let run = json!({
             "workflowUid": rejected.uid,
             "taskId": j.task_id,
@@ -162,6 +253,21 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             "yes"
         };
         j.cursor = w.graph.next(j.cursor.as_deref().unwrap(), port);
+        let next_cursor = j.cursor.clone();
+        let resolved = if port == "out" {
+            "已收到卡片响应"
+        } else {
+            "审批通过"
+        };
+        resolve_pending_step(
+            &work,
+            &mut j,
+            &["pending"],
+            "success",
+            Some(port),
+            Some(resolved),
+            next_cursor.as_deref(),
+        );
         j.trace.push("审批通过".into());
         j
     } else if op == "issue" {
@@ -354,6 +460,22 @@ pub fn resume_agent(
         job.trace.push(job.message.clone());
     }
     job.refresh_data(&work.flow);
+    resolve_prior_pending_cards(&work, &mut job);
+    let branch = if success {
+        wait.success_port.as_str()
+    } else {
+        wait.error_port.as_str()
+    };
+    let resolved_message = job.message.clone();
+    resolve_pending_step(
+        &work,
+        &mut job,
+        &["pending_agent"],
+        if success { "success" } else { "error" },
+        Some(branch),
+        Some(&resolved_message),
+        cursor.as_deref(),
+    );
     work.active_task = Some(job.task_id.clone());
     work.running = true;
     let kind = if success {
@@ -1174,6 +1296,103 @@ mod tests {
             branch_after_agent(&work, &wait, false, &mut trace).unwrap(),
             Some("failed".into())
         );
+    }
+
+    #[test]
+    fn agent_resume_resolves_pending_card_and_agent_steps() {
+        let graph = Graph {
+            nodes: vec![
+                serde_json::from_value(
+                    json!({"id":"send","kind":"send","x":0,"y":0,"text":""}),
+                )
+                .unwrap(),
+                serde_json::from_value(
+                    json!({"id":"repair","kind":"repair","x":0,"y":0,"text":""}),
+                )
+                .unwrap(),
+                serde_json::from_value(
+                    json!({"id":"done","kind":"record","x":0,"y":0,"text":""}),
+                )
+                .unwrap(),
+            ],
+            edges: vec![
+                graph::Edge {
+                    source: "send".into(),
+                    target: "repair".into(),
+                    port: "out".into(),
+                },
+                graph::Edge {
+                    source: "repair".into(),
+                    target: "done".into(),
+                    port: "yes".into(),
+                },
+            ],
+        };
+        let work = Work {
+            graph,
+            ..Default::default()
+        };
+        let mut job = Job {
+            task_id: "task-agent".into(),
+            bug: json!({"id":"bug1","title":"sample"}),
+            repair_status: "running".into(),
+            output: "Agent 已入队".into(),
+            steps: vec![
+                json!({
+                    "nodeId":"send","kind":"send","name":"发送卡片",
+                    "status":"pending","branch":"out","message":"等待 TMM 卡片响应",
+                    "nextNodeId":"repair","nextNodeName":"Agent 开发",
+                    "input":{},"output":{}
+                }),
+                json!({
+                    "nodeId":"repair","kind":"repair","name":"Agent 开发",
+                    "status":"pending_agent","branch":"yes","message":"已入队",
+                    "nextNodeId":"done","nextNodeName":"记录结果",
+                    "input":{},"output":{}
+                }),
+            ],
+            ..Default::default()
+        };
+        job.repair_status = "completed".into();
+        job.output = "Agent 修复完成".into();
+        job.message = "Agent 修复完成 · 已合并到目标分支".into();
+        job.refresh_data(&work.flow);
+        resolve_prior_pending_cards(&work, &mut job);
+        let message = job.message.clone();
+        resolve_pending_step(
+            &work,
+            &mut job,
+            &["pending_agent"],
+            "success",
+            Some("yes"),
+            Some(&message),
+            Some("done"),
+        );
+        assert_eq!(job.steps[0]["status"], "success");
+        assert_eq!(job.steps[0]["branch"], "out");
+        assert_eq!(job.steps[1]["status"], "success");
+        assert_eq!(job.steps[1]["branch"], "yes");
+        assert_eq!(job.steps[1]["nextNodeId"], "done");
+        assert_eq!(job.steps[1]["output"]["repair"]["status"], "completed");
+        assert_eq!(
+            job.steps[1]["output"]["repair"]["output"],
+            "Agent 修复完成"
+        );
+
+        let mut failed = job.clone();
+        failed.steps[1]["status"] = json!("pending_agent");
+        resolve_pending_step(
+            &work,
+            &mut failed,
+            &["pending_agent"],
+            "error",
+            Some(""),
+            Some("Agent 执行失败"),
+            None,
+        );
+        assert_eq!(failed.steps[1]["status"], "error");
+        assert_eq!(failed.steps[1]["branch"], Value::Null);
+        assert_eq!(failed.steps[1]["nextNodeId"], Value::Null);
     }
 
     #[test]

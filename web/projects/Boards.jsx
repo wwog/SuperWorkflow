@@ -56,7 +56,7 @@ export function DirectoryCandidates() {
         <button
           className="candidate"
           key={source + key}
-          onClick={() => open("project", { source, project: key })}
+          onClick={() => open("projects", { source, project: key })}
         >
           <Mark id={source} />
           <div>

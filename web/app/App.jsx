@@ -13,7 +13,6 @@ import {
   Pencil,
   Plus,
   Settings,
-  MessageSquare,
   SquareTerminal,
   ArrowLeft,
   LoaderCircle,
@@ -33,6 +32,7 @@ import { names, tools } from "../applications/catalog";
 import { Applications } from "../applications/Applications";
 import { Panel } from "./Panel";
 import { useRuntime, Inbox, Badge } from "../runtime/Runtime";
+import { Archives } from "../runs/Archives";
 export function App() {
   const runtime = useRuntime();
   const agentCount = runtime.data?.projects.reduce(
@@ -67,10 +67,14 @@ export function App() {
   const view = page.view;
   function open(view, selected) {
     if (view === "works") view = null;
-    if (routes.includes(view) || !view) {
-      const hash = ["task", "agent"].includes(view)
-        ? "#" + view + "/" + selected
-        : "#" + (view || "works");
+    if (view === "runs" || view === "task") view = "history";
+    if (routes.includes(view) || !view || view === "history") {
+      const hash =
+        view === "history"
+          ? "#history" + (selected ? "/" + selected : "")
+          : view === "agent"
+            ? "#agent/" + selected
+            : "#" + (view || "works");
       if (location.hash !== hash)
         history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
     }
@@ -124,6 +128,7 @@ export function App() {
       if (
         e.key === "Escape" &&
         !document.querySelector("dialog[open]") &&
+        !document.querySelector(".issueDrawer") &&
         location.hash !== "#ssh"
       ) {
         const hash = location.hash.slice(1);
@@ -139,7 +144,7 @@ export function App() {
     };
   }, []);
   useEffect(() => {
-    if (view === "runs" && w) {
+    if (view === "history" && w) {
       const at = Math.max(
         Number(localStorage.getItem("read-" + w.uid) || 0),
         w.latestRun?.at || 0,
@@ -225,7 +230,7 @@ export function App() {
         "已启用调度，下次执行 " +
           date(res.works.find((x) => x.uid === w.uid).next),
       );
-    else if (res && op !== "pause") open("runs");
+    else if (res && op !== "pause") open("history");
   }
   const full = routes.includes(view);
   const binding = Object.hasOwn(names, view);
@@ -233,20 +238,20 @@ export function App() {
   const section =
     view === "agent"
       ? "agents"
-      : view === "task"
-        ? "runs"
+      : view === "history"
+        ? "works"
         : names[view]
           ? "apps"
-          : view === "project"
-            ? "projects"
-            : full
-              ? view
-              : "works";
+          : full
+            ? view
+            : "works";
   return (
     <Context.Provider
       value={{
         runtime,
         w,
+        view,
+        selected: page.selected,
         s: { ...s, catalog, label },
         open,
         send,
@@ -259,7 +264,10 @@ export function App() {
     >
       <div
         className={
-          "shell " + (collapsed ? "collapsed " : "") + (full ? "full" : "")
+          "shell " +
+          (collapsed ? "collapsed " : "") +
+          (full ? "full " : "") +
+          (view === "history" ? "history" : "")
         }
       >
         <header inert={binding}>
@@ -291,12 +299,35 @@ export function App() {
               />
               {w ? (
                 <>
-                  <button className="title" onClick={() => open("name")}>
-                    {w.flow.name}
-                    <Pencil size={14} />
-                  </button>
+                  {view === "history" ? (
+                    <button
+                      className="title historyTitle"
+                      onClick={() => open(null)}
+                      title="返回工作流画板"
+                    >
+                      <History size={15} />
+                      执行历史
+                      <small>{w.flow.name}</small>
+                    </button>
+                  ) : (
+                    <button className="title" onClick={() => open("name")}>
+                      {w.flow.name}
+                      <Pencil size={14} />
+                    </button>
+                  )}
 
                   <div className="spacer" />
+                  <button
+                    className={
+                      "historyToggle " + (view === "history" ? "active" : "")
+                    }
+                    onClick={() =>
+                      open(view === "history" ? null : "history")
+                    }
+                  >
+                    <History size={15} />
+                    {view === "history" ? "返回画板" : "执行历史"}
+                  </button>
                   <button
                     className="toggle"
                     disabled={
@@ -312,7 +343,7 @@ export function App() {
                   <button
                     className="primary"
                     onClick={() =>
-                      w.pending || w.running ? open("runs") : run("run")
+                      w.pending || w.running ? open("history") : run("run")
                     }
                   >
                     <Play size={15} fill="currentColor" />
@@ -340,8 +371,6 @@ export function App() {
             [ClipboardCheck, "待审批", "approvals"],
             [LayoutGrid, "应用", "apps"],
             [FolderGit2, "项目", "projects"],
-            [MessageSquare, "测试", "test"],
-            [History, "记录", "runs"],
             [SquareTerminal, "SSH", "ssh"],
             [Settings, "设置", "settings"],
           ].map(([I, n, to]) => (
@@ -371,7 +400,7 @@ export function App() {
         {full ? (
           <div className="fullPage" inert={binding}>
             <div className={"content " + base}>
-              {view !== "runs" && <h1>{titles[base]}</h1>}
+              <h1>{titles[base]}</h1>
               {base === "apps" && (
                 <p>
                   管理服务端连接 · 已连接{" "}
@@ -382,19 +411,6 @@ export function App() {
                   }{" "}
                   / {Object.keys(names).length}
                 </p>
-              )}
-              {view === "runs" && w && (
-                <select
-                  aria-label="选择工作流"
-                  value={w.uid}
-                  onChange={(e) => choose(e.target.value, "runs")}
-                >
-                  {s.works.map((x) => (
-                    <option value={x.uid} key={x.uid}>
-                      {x.flow.name}
-                    </option>
-                  ))}
-                </select>
               )}
               {binding ? (
                 <Applications />
@@ -415,7 +431,9 @@ export function App() {
                   className="chip right"
                   onClick={() =>
                     open(
-                      w.pending || w.running || !w.problem ? "runs" : "check",
+                      w.pending || w.running || !w.problem
+                        ? "history"
+                        : "check",
                     )
                   }
                 >
@@ -426,27 +444,37 @@ export function App() {
               </>
             ) : (
               <main className="emptyMain">
-                <div className="emptyWorkspace">
-                  <span className="emptyIcon">
-                    <Workflow size={24} />
-                  </span>
-                  <h2>暂无工作流</h2>
-                  <p>创建一条工作流，开始自动扫描、自检和消息通知。</p>
-                  <button className="primary" onClick={() => open("create")}>
-                    <Plus size={15} />
-                    新建工作流
-                  </button>
-                  {s.archives?.length > 0 && (
-                    <button className="wide" onClick={() => open("runs")}>
-                      查看已归档记录（{s.archives.length}）
+                {view === "history" ? (
+                  <div className="emptyWorkspace historyEmptyPage">
+                    <h2>执行历史</h2>
+                    <Archives />
+                  </div>
+                ) : (
+                  <div className="emptyWorkspace">
+                    <span className="emptyIcon">
+                      <Workflow size={24} />
+                    </span>
+                    <h2>暂无工作流</h2>
+                    <p>创建一条工作流，开始自动扫描、自检和消息通知。</p>
+                    <button className="primary" onClick={() => open("create")}>
+                      <Plus size={15} />
+                      新建工作流
                     </button>
-                  )}
-                </div>
+                    {s.archives?.length > 0 && (
+                      <button
+                        className="wide"
+                        onClick={() => open("history")}
+                      >
+                        查看已归档记录（{s.archives.length}）
+                      </button>
+                    )}
+                  </div>
+                )}
               </main>
             )}
           </>
         )}
-        {view && (!full || binding) && (
+        {view && view !== "history" && (!full || binding) && (
           <div
             className={"shade " + (binding ? "bindingShade" : "")}
             onClick={() => open(binding ? "apps" : null)}

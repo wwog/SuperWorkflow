@@ -7,17 +7,14 @@ export const titles = {
   create: "新建工作流",
   edit: "节点设置",
   apps: "应用连接",
-  projects: "项目绑定",
-  runs: "运行记录",
-  task: "任务运行日志",
+  projects: "项目",
+  history: "执行历史",
   check: "运行自检",
-  test: "双向通信测试",
   ssh: "SSH",
   settings: "设置",
   timer: "触发设置",
   issue: "缺陷扫描",
   condition: "变更判断",
-  project: "绑定看板项目",
   nodes: "添加节点",
   cli: "修复提示词",
   name: "工作流设置",
@@ -34,28 +31,26 @@ export const routes = [
   "approvals",
   "apps",
   "projects",
-  "project",
-  "runs",
-  "task",
   "check",
-  "test",
   "ssh",
   "settings",
   ...Object.keys(names),
 ];
 export const parents = {
   agent: "agents",
-  project: "projects",
-  task: "runs",
 };
 export function readPage() {
   const hash = location.hash.slice(1);
   if (hash.startsWith("agent/"))
     return { view: "agent", selected: hash.slice(6) };
+  if (hash.startsWith("history/"))
+    return { view: "history", selected: hash.slice(8) };
   if (hash.startsWith("task/"))
-    return { view: "task", selected: hash.slice(5) };
+    return { view: "history", selected: hash.slice(5) };
+  if (hash === "history" || hash === "runs") return { view: "history" };
+  if (hash === "project") return { view: "projects" };
   return {
     view:
-      routes.includes(hash) && !["task", "agent"].includes(hash) ? hash : null,
+      routes.includes(hash) && !["agent"].includes(hash) ? hash : null,
   };
 }

@@ -1,0 +1,796 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  History,
+  LoaderCircle,
+  Paperclip,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import { useApp } from "../app/context";
+import { date } from "../shared/date";
+import { useCanvas } from "../workflow/canvasContext";
+import { Archives } from "./Archives";
+
+export const historyStates = {
+  hit: "已完成",
+  pending: "等待响应",
+  pending_agent: "Agent 运行中",
+  skip: "已跳过",
+  error: "失败",
+};
+
+export const stepStates = {
+  success: "完成",
+  pending: "等待响应",
+  pending_agent: "Agent 运行中",
+  skip: "跳过",
+  error: "失败",
+};
+
+const triggerLabels = {
+  定时: "定时触发",
+  手动: "手动触发",
+  手动事项: "手动触发",
+  审批: "审批触发",
+  启动: "启动触发",
+  恢复: "重启恢复",
+  执行: "开始执行",
+};
+
+const entityMap = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+};
+
+export function plainText(value) {
+  return String(value ?? "").replace(
+    /&(amp|lt|gt|quot|apos|#39);/g,
+    (_, key) => entityMap[key] || `&${key};`,
+  );
+}
+
+export function oneLine(value, max = 96) {
+  const text = plainText(value)
+    .replace(/[#>*_`]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+
+function displayTime(value) {
+  if (value == null || value === "") return "—";
+  return typeof value === "number" ? date(value) : String(value);
+}
+
+export function shortTime(value) {
+  if (!value) return "—";
+  const at = new Date(value * 1000);
+  if (Number.isNaN(at.getTime())) return "—";
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+}
+
+export function triggerLabel(item) {
+  const base =
+    triggerLabels[item?.triggerKind] || item?.triggerKind || "执行触发";
+  return item?.trigger && item.trigger !== item.triggerKind
+    ? `${base} · ${item.trigger}`
+    : base;
+}
+
+export function branchLabel(step) {
+  const branch = step?.branch;
+  if (!branch) {
+    return ["skip", "error"].includes(step?.status) ? "已中止" : "";
+  }
+  if (step.kind === "repair") {
+    return branch === "no" ? "错误分支" : "完成分支";
+  }
+  if (step.kind === "check") {
+    return branch === "no" ? "异常分支" : "通过分支";
+  }
+  if (step.kind === "condition") {
+    return branch === "yes" ? "是分支" : branch === "no" ? "否分支" : branch;
+  }
+  if (step.kind === "approval") {
+    return branch === "yes" ? "通过分支" : branch;
+  }
+  if (branch === "out") return "默认出口";
+  if (branch === "yes") return "通过分支";
+  if (branch === "no") return "否分支";
+  return branch;
+}
+
+export function issuesFromStep(step) {
+  const output = step?.output || {};
+  if (Array.isArray(output.issues) && output.issues.length) {
+    return output.issues;
+  }
+  if (output.issue && output.issue.id) return [output.issue];
+  return [];
+}
+
+export function stepSummary(step) {
+  const kind = step?.kind;
+  const message = plainText(step?.message || "");
+  const issues = issuesFromStep(step);
+  const repair = step?.output?.repair || {};
+  let text = message;
+  switch (kind) {
+    case "timer":
+      text = message || "已触发";
+      break;
+    case "issue":
+      text = issues.length
+        ? `读取 ${issues.length} 条缺陷`
+        : message || "未发现匹配缺陷";
+      break;
+    case "condition":
+      text = branchLabel(step) || message || "判断条件";
+      break;
+    case "send":
+      text =
+        step?.status === "pending"
+          ? "等待发送卡片响应"
+          : message || (issues.length ? `发送 ${issues.length} 条缺陷` : "发送卡片");
+      break;
+    case "repair":
+      if (step?.status === "pending_agent" || repair.status === "running") {
+        text = message || "Agent 执行中";
+      } else if (repair.output) {
+        text = repair.output;
+      } else {
+        text = message || "Agent 开发";
+      }
+      break;
+    case "record":
+    case "note":
+      text = message || "记录结果";
+      break;
+    case "prompt":
+      text = step?.output?.prompt ? "已生成提示词" : message || "修复提示词";
+      break;
+    case "transition":
+      text = message || "状态流转";
+      break;
+    case "approval":
+      text =
+        step?.status === "pending"
+          ? "等待审批"
+          : message || "人工审批";
+      break;
+    case "check":
+      text = message || (step?.branch === "no" ? "自检异常" : "自检通过");
+      break;
+    case "skip":
+      text = message || "跳过本次";
+      break;
+    default:
+      text = message || step?.name || "已执行";
+  }
+  return {
+    text: oneLine(text),
+    full: text,
+    issues: ["issue", "send"].includes(kind) ? issues : [],
+    branch: branchLabel(step),
+    status: step?.status || "success",
+  };
+}
+
+function finishedAt(value) {
+  return value ? date(value) : "未记录";
+}
+
+function DeltaFields({ delta }) {
+  const added = delta?.added || [];
+  const changed = delta?.changed || [];
+  const removed = delta?.removed || [];
+  if (!added.length && !changed.length && !removed.length) return null;
+  return (
+    <div className="tipDelta">
+      {added.map((path) => (
+        <code key={"a-" + path}>+{path}</code>
+      ))}
+      {changed.map((path) => (
+        <code key={"c-" + path}>~{path}</code>
+      ))}
+      {removed.map((path) => (
+        <code key={"r-" + path}>-{path}</code>
+      ))}
+    </div>
+  );
+}
+
+export function HoverTip({ content, children, className = "" }) {
+  const trigger = useRef(null);
+  const timer = useRef();
+  const [position, setPosition] = useState(null);
+
+  function cancelClose() {
+    clearTimeout(timer.current);
+  }
+
+  function scheduleClose() {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setPosition(null), 130);
+  }
+
+  function open() {
+    cancelClose();
+    const rect = trigger.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.max(180, Math.min(380, window.innerWidth - 24));
+    const left = Math.min(
+      window.innerWidth - width - 12,
+      Math.max(12, rect.left),
+    );
+    const below = rect.bottom + 10;
+    const top =
+      below + 260 > window.innerHeight
+        ? Math.max(12, rect.top - 270)
+        : below;
+    setPosition({ left, top, width });
+  }
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  return (
+    <span
+      ref={trigger}
+      className={"hoverTipTrigger " + className}
+      onMouseEnter={open}
+      onMouseLeave={scheduleClose}
+      onFocus={open}
+      onBlur={scheduleClose}
+      tabIndex={0}
+    >
+      {children}
+      {position &&
+        createPortal(
+          <div
+            className="hoverTip"
+            role="tooltip"
+            style={position}
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+            onWheel={(event) => event.stopPropagation()}
+          >
+            {content}
+          </div>,
+          document.body,
+        )}
+    </span>
+  );
+}
+
+function StepTip({ step }) {
+  const summary = stepSummary(step);
+  const repair = step?.output?.repair;
+  const issues = summary.issues;
+  const status = step?.status || "success";
+  return (
+    <div className="stepTip">
+      <div className="stepTipHead">
+        <strong>{step?.name || step?.kind || "节点"}</strong>
+        <span className={`tipState ${status}`}>
+          {stepStates[status] || status}
+        </span>
+      </div>
+      {summary.branch && (
+        <small className="stepTipRoute">
+          {summary.branch}
+          {step?.nextNodeName ? ` → ${step.nextNodeName}` : " → 流程结束"}
+        </small>
+      )}
+      {step?.message && (step?.kind !== "issue" || !issues.length) && (
+        <pre className="tipMessage">{plainText(step.message)}</pre>
+      )}
+      {repair?.output &&
+        step?.kind !== "record" &&
+        !String(step?.message || "").includes(repair.output) && (
+          <pre className="tipMessage">{plainText(repair.output)}</pre>
+        )}
+      {issues.length > 0 && (
+        <div className="tipIssues">
+          {issues.map((issue) => (
+            <div className="tipIssue" key={issue.id}>
+              <strong>
+                #{issue.id} {plainText(issue.title)}
+              </strong>
+              <small>
+                {[issue.status, issue.priority, issue.owner]
+                  .filter(Boolean)
+                  .join(" · ") || "暂无状态信息"}
+              </small>
+              {issue.description && (
+                <p>{plainText(issue.description)}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <DeltaFields delta={step?.delta} />
+      <small className="tipTime">
+        {finishedAt(step?.startedAt)} → {finishedAt(step?.finishedAt)}
+      </small>
+    </div>
+  );
+}
+
+export function RunNodeSummary({ steps = [] }) {
+  const { openIssue } = useCanvas();
+  if (!steps.length) {
+    return <div className="nodeHistoryEmpty">本次未执行</div>;
+  }
+  return (
+    <div className="nodeHistoryList">
+      {steps.map((step, index) => {
+        const summary = stepSummary(step);
+        return (
+          <HoverTip
+            key={`${step.startedAt || index}-${step.nodeId || index}-${index}`}
+            content={<StepTip step={step} />}
+          >
+            <div className={`nodeHistorySummary ${summary.status}`}>
+              <div className="nodeHistoryTop">
+                <span className={`stepDot ${summary.status}`} />
+                <span>{summary.text}</span>
+              </div>
+              {summary.branch && (
+                <small className="nodeHistoryBranch">{summary.branch}</small>
+              )}
+              {summary.issues.length > 0 && (
+                <div className="nodeIssueList nodrag nowheel">
+                  {summary.issues.map((issue) => (
+                    <button
+                      type="button"
+                      className="nodeIssueChip"
+                      key={issue.id}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openIssue?.(issue);
+                      }}
+                    >
+                      <span className={`bugDot ${issue.status || ""}`} />
+                      <span>#{issue.id}</span>
+                      <strong>{oneLine(issue.title, 28)}</strong>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </HoverTip>
+        );
+      })}
+    </div>
+  );
+}
+
+function HistoryIssueRow({ issue, onIssue }) {
+  return (
+    <button
+      type="button"
+      className="historyIssueRow"
+      onClick={() => onIssue(issue)}
+    >
+      <span className={`bugDot ${issue.status || ""}`} />
+      <span className="historyIssueText">
+        <strong>
+          #{issue.id} {oneLine(issue.title, 42)}
+        </strong>
+        <small>
+          {[issue.status, issue.priority, issue.owner]
+            .filter(Boolean)
+            .join(" · ") || "暂无状态信息"}
+        </small>
+      </span>
+      <ChevronRight size={14} />
+    </button>
+  );
+}
+
+function HistoryBranch({
+  item,
+  active,
+  detail,
+  onSelect,
+  onFocusNode,
+  onIssue,
+}) {
+  const latest = detail?.taskId === item.taskId ? detail.records?.at(-1) : null;
+  const steps = (active && latest?.steps) || item.steps || [];
+  const fullIssues =
+    (latest?.data?.issues?.length ? latest.data.issues : null) ||
+    (latest?.bug?.id ? [latest.bug] : null) ||
+    item.issues ||
+    [];
+  const total = steps.length || item.stepCount || 0;
+  const done = steps.length
+    ? steps.filter((step) =>
+        ["success", "skip", "error"].includes(step.status),
+      ).length
+    : item.doneSteps || 0;
+  const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const state = latest?.state || item.state;
+  const title = latest?.bug?.title || item.title || item.msg;
+  return (
+    <article className={"historyBranch " + (active ? "active" : "")}>
+      <button
+        type="button"
+        className="historyBranchHead"
+        aria-expanded={active}
+        onClick={() => onSelect(item.taskId)}
+      >
+        <span className={`historyNodeDot ${state || ""}`} />
+        <span className="historyBranchMain">
+          <small className="historyBranchTime">
+            {shortTime(item.triggerAt)} · {triggerLabel(item)}
+          </small>
+          <strong>{oneLine(title, 30)}</strong>
+          <span className="historyBranchMeta">
+            <em className={`historyPill ${state || ""}`}>
+              {historyStates[state] || state || "已记录"}
+            </em>
+            <span>
+              {done}/{total} 步
+            </span>
+            {fullIssues.length > 1 && <span>{fullIssues.length} 条缺陷</span>}
+          </span>
+          <span className="historyProgress" aria-hidden="true">
+            <i style={{ width: percent + "%" }} />
+          </span>
+        </span>
+        <ChevronDown
+          size={15}
+          className={active ? "historyChevron open" : "historyChevron"}
+        />
+      </button>
+      {active && (
+        <div className="historyBranchBody">
+          {steps.length ? (
+            <div className="historyTreeSteps">
+              {steps.map((step, index) => {
+                const summary = stepSummary(step);
+                return (
+                  <button
+                    type="button"
+                    className="historyTreeStep"
+                    key={`${step.nodeId || "node"}-${index}`}
+                    onClick={() => onFocusNode(step.nodeId)}
+                    title="在画板中定位节点"
+                  >
+                    <span className="treeRail" />
+                    <span className={`stepDot ${summary.status}`} />
+                    <span className="historyStepText">
+                      <strong>{step.name || step.kind || "节点"}</strong>
+                      <small>{summary.text}</small>
+                    </span>
+                    <span className={`historyStepTag ${summary.status}`}>
+                      {summary.branch || stepStates[summary.status]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="historyEmptyLine">正在读取节点步骤…</div>
+          )}
+          {fullIssues.length > 0 && (
+            <div className="historyIssueSection">
+              <small>关联缺陷 · {fullIssues.length}</small>
+              {fullIssues.map((issue) => (
+                <HistoryIssueRow
+                  key={issue.id}
+                  issue={issue}
+                  onIssue={onIssue}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function HistoryDock({
+  data,
+  loading,
+  error,
+  selectedId,
+  detail,
+  onSelect,
+  onFocusNode,
+  onIssue,
+  onClose,
+  onRefresh,
+}) {
+  const { w, s, send } = useApp();
+  const [collapsed, setCollapsed] = useState(false);
+  const [acting, setActing] = useState(false);
+  const items = data?.items || [];
+
+  async function decide(op) {
+    if (!w?.pending) return;
+    setActing(true);
+    try {
+      await send({ op, ticket: w.pending.id });
+    } finally {
+      setActing(false);
+    }
+  }
+
+  return (
+    <aside className={"historyDock " + (collapsed ? "collapsed" : "")}>
+      <div className="historyDockHead">
+        <span className="historyDockIcon">
+          <History size={16} />
+        </span>
+        <div>
+          <strong>执行历史</strong>
+          <small>{data?.total ?? items.length} 条执行分支</small>
+        </div>
+        <button
+          type="button"
+          className="icon"
+          onClick={onRefresh}
+          title="刷新执行历史"
+        >
+          <RefreshCw size={15} className={loading ? "spinning" : ""} />
+        </button>
+        <button
+          type="button"
+          className="icon"
+          onClick={() => setCollapsed((value) => !value)}
+          title={collapsed ? "展开历史" : "收起历史"}
+        >
+          <ChevronDown
+            size={16}
+            className={collapsed ? "historyChevron" : "historyChevron open"}
+          />
+        </button>
+        <button
+          type="button"
+          className="icon"
+          onClick={onClose}
+          title="返回画板"
+        >
+          <X size={16} />
+        </button>
+      </div>
+      {!collapsed && (
+        <div className="historyDockBody">
+          {w?.pending && (
+            <div className="historyPending">
+              <b className="warn">
+                {w.pending.card ? "等待卡片响应" : "待审批"}
+              </b>
+              <strong>{w.pending.message}</strong>
+              {w.pending.bug?.title && <small>{w.pending.bug.title}</small>}
+              {w.pending.card ? (
+                <small>请在原 TMM 会话中处理</small>
+              ) : (
+                <div className="historyPendingActions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={acting}
+                    onClick={() => decide("approve")}
+                  >
+                    通过并继续
+                  </button>
+                  <button
+                    type="button"
+                    className="wide danger"
+                    disabled={acting}
+                    onClick={() => decide("reject")}
+                  >
+                    拒绝并结束
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {error && <p className="danger">{error}</p>}
+          {!items.length && !loading && (
+            <div className="historyEmptyLine">暂无执行历史</div>
+          )}
+          {loading && !items.length && (
+            <div className="historyEmptyLine">
+              <LoaderCircle size={14} className="spinning" />
+              正在读取执行历史…
+            </div>
+          )}
+          <div className="historyTree">
+            {items.map((item) => (
+              <HistoryBranch
+                key={item.taskId}
+                item={item}
+                active={item.taskId === selectedId}
+                detail={detail}
+                onSelect={onSelect}
+                onFocusNode={onFocusNode}
+                onIssue={onIssue}
+              />
+            ))}
+          </div>
+          {!!s.archives?.length && (
+            <div className="historyArchives">
+              <Archives collapsible />
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function MetaItem({ label, children }) {
+  return (
+    <div className="issueMetaItem">
+      <small>{label}</small>
+      <strong>{children || "—"}</strong>
+    </div>
+  );
+}
+
+export function IssueDrawer({ issue, onClose }) {
+  useEffect(() => {
+    if (!issue) return;
+    const close = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [issue, onClose]);
+  if (!issue) return null;
+  const assets = Array.isArray(issue.assets) ? issue.assets : [];
+  const description = plainText(issue.description || "").trim();
+  return createPortal(
+    <>
+      <div className="issueDrawerShade" onClick={onClose} />
+      <aside
+        className="issueDrawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={"缺陷详情 " + issue.id}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="issueDrawerHead">
+          <div className="issueBadges">
+            <b className="issueTypeTag">BUG</b>
+            <code>#{issue.id}</code>
+            {issue.status && <span>{issue.status}</span>}
+            {issue.priority && <span>{issue.priority}</span>}
+            {issue.severity && <span>{issue.severity}</span>}
+          </div>
+          <button
+            type="button"
+            className="icon"
+            onClick={onClose}
+            aria-label="关闭缺陷详情"
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div className="issueTitleRow">
+          <h2>{plainText(issue.title) || "未命名缺陷"}</h2>
+          {issue.url && (
+            <a
+              href={issue.url}
+              target="_blank"
+              rel="noreferrer"
+              className="issueExternal"
+              title="在来源看板打开"
+            >
+              <ExternalLink size={16} />
+            </a>
+          )}
+        </div>
+        <div className="issueMetaGrid">
+          <MetaItem label="处理人">{issue.owner}</MetaItem>
+          <MetaItem label="创建人">{issue.reporter}</MetaItem>
+          <MetaItem label="状态">{issue.status}</MetaItem>
+          <MetaItem label="优先级">{issue.priority}</MetaItem>
+          <MetaItem label="严重程度">{issue.severity}</MetaItem>
+          <MetaItem label="来源">{issue.source}</MetaItem>
+          <MetaItem label="项目">{issue.project}</MetaItem>
+          <MetaItem label="创建时间">
+            {displayTime(issue.created)}
+          </MetaItem>
+          <MetaItem label="最后修改">
+            {displayTime(issue.modified)}
+          </MetaItem>
+          <MetaItem label="触发事件">{issue.event}</MetaItem>
+        </div>
+        <section className="issueSection">
+          <h3>
+            <Activity size={15} />
+            状态与处理
+          </h3>
+          <div className="issueStatusCard">
+            <span className="issueStatusPill">
+              {issue.status || "未知状态"}
+            </span>
+            {issue.owner && <small>处理人 · {issue.owner}</small>}
+            {issue.priority && <small>优先级 · {issue.priority}</small>}
+          </div>
+        </section>
+        <section className="issueSection">
+          <h3>
+            <FileText size={15} />
+            缺陷描述
+          </h3>
+          <pre className="issueDescription">
+            {description || "暂无文字描述"}
+          </pre>
+        </section>
+        <section className="issueSection">
+          <h3>
+            <Paperclip size={15} />
+            资源（{assets.length}）
+          </h3>
+          {assets.length ? (
+            <div className="issueAssets">
+              {assets.map((asset, index) => {
+                const href =
+                  typeof asset === "string" && /^https?:\/\//.test(asset)
+                    ? asset
+                    : "";
+                const label =
+                  typeof asset === "string"
+                    ? asset
+                    : asset?.name || asset?.title || `资源 ${index + 1}`;
+                return href ? (
+                  <a
+                    key={index}
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="issueAsset"
+                  >
+                    <Paperclip size={14} />
+                    {label}
+                  </a>
+                ) : (
+                  <span className="issueAsset" key={index}>
+                    <Paperclip size={14} />
+                    {label}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="issueDescription emptyDescription">暂无资源</div>
+          )}
+        </section>
+        {issue.url && (
+          <a
+            className="issueOpenButton"
+            href={issue.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            在来源看板打开
+            <ExternalLink size={15} />
+          </a>
+        )}
+      </aside>
+    </>,
+    document.body,
+  );
+}

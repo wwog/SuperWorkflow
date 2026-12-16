@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn finished_run_remains_recoverable_after_wait_ack() {
+    let db = Runtime::memory();
+    let id = add(&db, "p", "flow", "subject", "1", Scenario::Success, "p");
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE agent_runs SET phase='finished',outcome='succeeded',code=NULL,response='done',ended=3 WHERE id=?",
+            [&id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.has_run(&id));
+    let finished = db.finished_run(&id).unwrap().expect("finished run");
+    assert_eq!(finished.0, id);
+    assert_eq!(finished.1, "flow");
+    assert_eq!(finished.2, "succeeded");
+    assert_eq!(finished.4, "done");
+    db.ack_workflow_wait(&id).unwrap();
+    assert!(db.finished_workflow_waits().unwrap().is_empty());
+    assert!(db.finished_run(&id).unwrap().is_some());
+}
+
 fn add(
     db: &Runtime,
     project: &str,

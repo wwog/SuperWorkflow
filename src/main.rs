@@ -770,6 +770,11 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
             let limit = v["limit"].as_i64().unwrap_or(20);
             return s.store.list_runs(uid, page, limit);
         }
+        "history" => {
+            let uid = field(&v, "uid")?;
+            let limit = v["limit"].as_i64().unwrap_or(100);
+            return s.store.workflow_history(uid, limit);
+        }
         "task" => {
             let task_id = field(&v, "taskId")?.to_owned();
             let records = s.store.task_runs(&task_id)?;
@@ -780,6 +785,9 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
                 .position(|w| {
                     w.active_task.as_deref() == Some(task_id.as_str())
                         || w.pending.as_ref().is_some_and(|job| job.task_id == task_id)
+                        || w.pending_agents
+                            .iter()
+                            .any(|wait| wait.job.task_id == task_id)
                 })
                 .or_else(|| {
                     let uid = records
@@ -810,12 +818,26 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
                         })
                     })
                     .unwrap_or(Value::Null);
+                let agent = w
+                    .pending_agents
+                    .iter()
+                    .find(|wait| wait.job.task_id == task_id)
+                    .map(|wait| {
+                        json!({
+                            "runId": wait.run_id,
+                            "nodeId": wait.node_id,
+                            "at": wait.at,
+                        })
+                    })
+                    .unwrap_or(Value::Null);
                 json!({
                     "uid": w.uid,
                     "name": w.flow.name,
                     "problem": problem,
                     "active": w.active_task.as_deref() == Some(task_id.as_str()),
+                    "running": w.running,
                     "pending": pending,
+                    "agent": agent,
                 })
             });
             return Ok(json!({
@@ -1328,7 +1350,7 @@ async fn main() -> Result<()> {
     }
     for work in &mut data.works {
         work.pending_agents
-            .retain(|wait| runtime.has_workflow_wait(&wait.run_id));
+            .retain(|wait| runtime.has_run(&wait.run_id));
     }
     if let Ok(models) = cli::models().await
         && !models.is_empty()
@@ -1489,35 +1511,48 @@ async fn main() -> Result<()> {
                     let _ = s.data.persist();
                 }
             }
-            if let Ok(finished) = s.runtime.finished_workflow_waits() {
-                for (run_id, workflow_uid, outcome, code, response) in finished {
-                    let Some(index) = s.data.works.iter().position(|w| w.uid == workflow_uid)
-                    else {
+            let mut finished = BTreeMap::new();
+            if let Ok(rows) = s.runtime.finished_workflow_waits() {
+                for row in rows {
+                    finished.insert(row.0.clone(), row);
+                }
+            }
+            for work in &s.data.works {
+                for wait in &work.pending_agents {
+                    if finished.contains_key(&wait.run_id) {
+                        continue;
+                    }
+                    if let Ok(Some(row)) = s.runtime.finished_run(&wait.run_id) {
+                        finished.insert(row.0.clone(), row);
+                    }
+                }
+            }
+            for (run_id, workflow_uid, outcome, code, response) in finished.into_values() {
+                let Some(index) = s.data.works.iter().position(|w| w.uid == workflow_uid) else {
+                    let _ = s.runtime.ack_workflow_wait(&run_id);
+                    continue;
+                };
+                let work = &s.data.works[index];
+                if work.running || work.pending.is_some() {
+                    continue;
+                }
+                if !work.pending_agents.iter().any(|wait| wait.run_id == run_id) {
+                    let _ = s.runtime.ack_workflow_wait(&run_id);
+                    continue;
+                }
+                match runner::resume_agent(
+                    &mut s,
+                    worker.clone(),
+                    &workflow_uid,
+                    &run_id,
+                    &outcome,
+                    &code,
+                    &response,
+                ) {
+                    Ok(()) => {
                         let _ = s.runtime.ack_workflow_wait(&run_id);
-                        continue;
-                    };
-                    let work = &s.data.works[index];
-                    if !work.enabled || work.running || work.pending.is_some() {
-                        continue;
                     }
-                    if !work.pending_agents.iter().any(|wait| wait.run_id == run_id) {
-                        let _ = s.runtime.ack_workflow_wait(&run_id);
-                        continue;
-                    }
-                    match runner::resume_agent(
-                        &mut s,
-                        worker.clone(),
-                        &workflow_uid,
-                        &run_id,
-                        &outcome,
-                        &code,
-                        &response,
-                    ) {
-                        Ok(()) => {
-                            let _ = s.runtime.ack_workflow_wait(&run_id);
-                        }
-                        Err(error) => eprintln!("恢复 Agent 后续分支失败: {error}"),
-                    }
+                    Err(error) => eprintln!("恢复 Agent 后续分支失败: {error}"),
                 }
             }
         }
@@ -1693,7 +1728,7 @@ mod tests {
                     "state": "hit",
                     "kind": "手动",
                     "msg": "执行完成",
-                    "steps": [{"nodeId":"issue","input":{"issue":null},"output":{"issue":{"id":"BUG-1"}}}],
+                    "steps": [{"nodeId":"issue","kind":"issue","name":"缺陷扫描","status":"success","message":"读取缺陷","input":{"issue":null},"output":{"issue":{"id":"BUG-1"}}}],
                     "data": {"large":"not in list"},
                 }),
             )
@@ -1730,6 +1765,18 @@ mod tests {
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["taskId"], "task-1");
         assert!(page["items"][0].get("steps").is_none());
+
+        let history = route(
+            state.clone(),
+            json!({"op":"history","uid":"workflow-1","limit":10}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(history["total"], 1);
+        assert_eq!(history["items"][0]["taskId"], "task-1");
+        assert_eq!(history["items"][0]["state"], "hit");
+        assert_eq!(history["items"][0]["steps"][0]["nodeId"], "issue");
+        assert_eq!(history["items"][0]["steps"][0]["status"], "success");
 
         let task = route(state, json!({"op":"task","taskId":"task-1"}))
             .await

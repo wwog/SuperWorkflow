@@ -150,7 +150,7 @@ export function ProjectIssues({ info, source, project }) {
           <button
             type="button"
             onClick={() =>
-              open("project", {
+              open("projects", {
                 source,
                 project,
                 path: info.path,

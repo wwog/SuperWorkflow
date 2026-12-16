@@ -476,6 +476,117 @@ impl Store {
         }))
     }
 
+    pub fn workflow_history(&self, workflow_uid: &str, limit: i64) -> Result<Value> {
+        let conn = self.lock()?;
+        let limit = limit.clamp(1, 200);
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT task_id) FROM run_records WHERE workflow_uid=?1",
+            [workflow_uid],
+            |row| row.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "WITH latest AS (
+                SELECT task_id, MAX(id) AS id
+                FROM run_records WHERE workflow_uid=?1 GROUP BY task_id
+             )
+             SELECT r.task_id, r.payload,
+                (SELECT MIN(at) FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id),
+                (SELECT COUNT(*) FROM run_records c WHERE c.workflow_uid=?1 AND c.task_id=r.task_id),
+                (SELECT kind FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id ORDER BY id ASC LIMIT 1)
+             FROM latest JOIN run_records r ON r.id=latest.id
+             ORDER BY latest.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![workflow_uid, limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (task_id, raw, trigger_at, record_count, trigger_kind) = row?;
+            let payload: Value = serde_json::from_str(&raw)?;
+            let data = &payload["data"];
+            let issues: Vec<Value> = data["issues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(compact_history_bug)
+                .collect();
+            let issues = if issues.is_empty() && payload["bug"].is_object() {
+                vec![compact_history_bug(&payload["bug"])]
+            } else {
+                issues
+            };
+            let steps: Vec<Value> = payload["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|step| {
+                    json!({
+                        "nodeId": step["nodeId"],
+                        "kind": step["kind"],
+                        "name": step["name"],
+                        "status": step["status"],
+                        "branch": step["branch"],
+                        "message": step["message"],
+                        "startedAt": step["startedAt"],
+                        "finishedAt": step["finishedAt"],
+                        "nextNodeId": step["nextNodeId"],
+                        "nextNodeName": step["nextNodeName"],
+                    })
+                })
+                .collect();
+            let done_steps = steps
+                .iter()
+                .filter(|step| {
+                    matches!(
+                        step["status"].as_str(),
+                        Some("success" | "skip" | "error")
+                    )
+                })
+                .count();
+            let pending_steps = steps
+                .iter()
+                .filter(|step| {
+                    matches!(step["status"].as_str(), Some("pending" | "pending_agent"))
+                })
+                .count();
+            let started_at = data["runtime"]["startedAt"]
+                .as_u64()
+                .unwrap_or(trigger_at.max(0) as u64);
+            let bug = payload["bug"].clone();
+            let title = bug["title"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .or_else(|| payload["msg"].as_str())
+                .unwrap_or("运行记录");
+            items.push(json!({
+                "taskId": task_id,
+                "triggerAt": trigger_at,
+                "startedAt": started_at,
+                "lastAt": payload["at"],
+                "triggerKind": trigger_kind,
+                "trigger": payload["event"],
+                "state": payload["state"],
+                "msg": payload["msg"],
+                "title": title,
+                "issueCount": issues.len(),
+                "issues": issues,
+                "recordCount": record_count,
+                "stepCount": steps.len(),
+                "doneSteps": done_steps,
+                "pendingSteps": pending_steps,
+                "steps": steps,
+                "trace": payload["trace"],
+            }));
+        }
+        Ok(json!({"items": items, "total": total, "limit": limit}))
+    }
+
     pub fn task_runs(&self, task_id: &str) -> Result<Vec<Value>> {
         let conn = self.lock()?;
         let mut stmt =
@@ -743,6 +854,32 @@ fn run_summary(run: &Value) -> Value {
         "stepCount": run["steps"].as_array().map_or(0, Vec::len),
         "hasPrompt": run["prompt"].as_str().is_some_and(|value| !value.is_empty()),
         "hasOutput": run["output"].as_str().is_some_and(|value| !value.is_empty()),
+    })
+}
+
+fn compact_history_bug(bug: &Value) -> Value {
+    let description: String = bug["description"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(1200)
+        .collect();
+    json!({
+        "id": bug["id"],
+        "title": bug["title"],
+        "description": description,
+        "status": bug["status"],
+        "priority": bug["priority"],
+        "severity": bug["severity"],
+        "owner": bug["owner"],
+        "reporter": bug["reporter"],
+        "source": bug["source"],
+        "project": bug["project"],
+        "url": bug["url"],
+        "assets": bug["assets"],
+        "created": bug["created"],
+        "modified": bug["modified"],
+        "event": bug["event"],
     })
 }
 
@@ -1022,6 +1159,73 @@ mod tests {
         assert_eq!(overview.latest_event.unwrap()["event"], "新增");
         store.delete_runs("workflow-1").unwrap();
         assert_eq!(store.run_overview("workflow-1").unwrap().run_count, 0);
+    }
+
+    #[test]
+    fn workflow_history_groups_records_and_reports_branch_progress() {
+        let store = Store::memory().unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid":"workflow-1",
+                    "taskId":"task-a",
+                    "at":100,
+                    "state":"pending",
+                    "kind":"手动事项",
+                    "event":"手动运行",
+                    "msg":"读取 2 条缺陷",
+                    "bug":{"id":"BUG-1","title":"第一条缺陷","status":"new"},
+                    "data":{"runtime":{"startedAt":99},"issues":[
+                        {"id":"BUG-1","title":"第一条缺陷","status":"new","description":"desc 1"},
+                        {"id":"BUG-2","title":"第二条缺陷","status":"open","description":"desc 2"}
+                    ]},
+                    "steps":[
+                        {"nodeId":"issue","kind":"issue","name":"缺陷扫描","status":"success","message":"读取 2 条缺陷"},
+                        {"nodeId":"send","kind":"send","name":"发送卡片","status":"pending","message":"等待响应"}
+                    ]
+                }),
+            )
+            .unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid":"workflow-1",
+                    "taskId":"task-a",
+                    "at":120,
+                    "state":"hit",
+                    "kind":"Agent 完成",
+                    "event":"手动运行",
+                    "msg":"Agent 修复完成",
+                    "bug":{"id":"BUG-1","title":"第一条缺陷","status":"new"},
+                    "data":{"runtime":{"startedAt":99},"issues":[
+                        {"id":"BUG-1","title":"第一条缺陷","status":"new","description":"desc 1"},
+                        {"id":"BUG-2","title":"第二条缺陷","status":"open","description":"desc 2"}
+                    ]},
+                    "steps":[
+                        {"nodeId":"issue","kind":"issue","name":"缺陷扫描","status":"success","message":"读取 2 条缺陷"},
+                        {"nodeId":"send","kind":"send","name":"发送卡片","status":"success","branch":"out","message":"已收到卡片响应"},
+                        {"nodeId":"repair","kind":"repair","name":"Agent 开发","status":"success","branch":"yes","message":"Agent 修复完成"},
+                        {"nodeId":"record","kind":"record","name":"记录结果","status":"success","message":"完成"}
+                    ]
+                }),
+            )
+            .unwrap();
+        let history = store.workflow_history("workflow-1", 100).unwrap();
+        assert_eq!(history["total"], 1);
+        let item = &history["items"][0];
+        assert_eq!(item["taskId"], "task-a");
+        assert_eq!(item["triggerAt"], 100);
+        assert_eq!(item["startedAt"], 99);
+        assert_eq!(item["state"], "hit");
+        assert_eq!(item["recordCount"], 2);
+        assert_eq!(item["issueCount"], 2);
+        assert_eq!(item["stepCount"], 4);
+        assert_eq!(item["doneSteps"], 4);
+        assert_eq!(item["pendingSteps"], 0);
+        assert_eq!(item["steps"][1]["branch"], "out");
+        assert_eq!(item["issues"][1]["id"], "BUG-2");
     }
 
     #[test]

@@ -16,8 +16,21 @@ import { specs, status } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
 import { readCard } from "../cards/model";
+import { useCanvas } from "./canvasContext";
+import { RunNodeSummary } from "../runs/History";
+
+function brief(text) {
+  const value = String(text || "")
+    .replace(/&(amp|lt|gt|quot|apos|#39);/g, " ")
+    .replace(/[#>*_`]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return value.length > 64 ? value.slice(0, 63) + "…" : value;
+}
+
 export function Card({ data, selected }) {
   const { w, s, open, faults = [] } = useApp(),
+    { historyMode } = useCanvas(),
     f = w.flow,
     n = data.node,
     k = n.kind;
@@ -28,6 +41,8 @@ export function Card({ data, selected }) {
   );
   const edit = () => open("edit", n);
   const compact = ["record", "skip"].includes(k) && !n.text;
+  const historySteps = data.historySteps || [];
+  const historyState = historySteps.at(-1)?.status || "unvisited";
   const label =
     k === "timer"
       ? scheduled(f)
@@ -70,6 +85,7 @@ export function Card({ data, selected }) {
         (faults.includes(n.id) ? "faulted " : "") +
         (selected ? "chosen " : "") +
         (compact ? "short " : "") +
+        (historyMode ? "historyNode " + historyState + " " : "") +
         k +
         "Node"
       }
@@ -89,11 +105,19 @@ export function Card({ data, selected }) {
           </i>
         )}
         <strong>{label}</strong>
-        <button title={"设置" + label} className="icon nodrag" onClick={edit}>
-          <Ellipsis size={18} />
-        </button>
+        {!historyMode && (
+          <button
+            title={"设置" + label}
+            className="icon nodrag"
+            onClick={edit}
+          >
+            <Ellipsis size={18} />
+          </button>
+        )}
       </div>
-      {k === "timer" ? (
+      {historyMode ? (
+        <RunNodeSummary steps={historySteps} />
+      ) : k === "timer" ? (
         <>
           <button className="inset nodrag" onClick={edit}>
             <Clock3 size={16} />
@@ -122,7 +146,10 @@ export function Card({ data, selected }) {
               onClick={() =>
                 project || !f.project
                   ? edit()
-                  : open("project", { source: f.source, project: f.project })
+                  : open("projects", {
+                      source: f.source,
+                      project: f.project,
+                    })
               }
             >
               <span>看板项目</span>
@@ -183,17 +210,26 @@ export function Card({ data, selected }) {
       ) : (
         !compact && (
           <>
-            <button className="summary nodrag" onClick={edit}>
-              {k === "send"
-                ? readCard(n.text).name || "选择 TMM 会话"
-                : n.text || desc}
+            <button
+              className="summary nodrag"
+              onClick={edit}
+              title={n.text || desc}
+            >
+              <span className="summaryText">
+                {k === "send"
+                  ? readCard(n.text).name || "选择 TMM 会话"
+                  : brief(n.text || desc)}
+              </span>
+              {k !== "send" && n.text && (
+                <small className="templateTag">模版</small>
+              )}
             </button>
             {k === "send" && conn("im")}
             {k === "repair" && conn("codex")}
             {k === "approval" && w.pending && (
               <button
                 className="connection nodrag"
-                onClick={() => open("runs")}
+                onClick={() => open("history")}
               >
                 去审批 <ChevronRight />
               </button>
@@ -201,7 +237,7 @@ export function Card({ data, selected }) {
           </>
         )
       )}
-      {errors.length > 0 && (
+      {!historyMode && errors.length > 0 && (
         <div className="errors nodrag" role="alert">
           {errors.map(({ to, message }) => (
             <button
@@ -212,7 +248,7 @@ export function Card({ data, selected }) {
                   ? edit()
                   : open(
                       to,
-                      to === "project"
+                      to === "projects"
                         ? { source: f.source, project: f.project }
                         : undefined,
                     )

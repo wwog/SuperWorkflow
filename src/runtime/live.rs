@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 use scheduler::{Outcome, finish};
 use workspace::{Merge, Workspace};
 
@@ -147,6 +148,38 @@ impl Runtime {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
+    pub fn has_run(&self, run: &str) -> bool {
+        self.db()
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=?)",
+                    [run],
+                    |row| row.get::<_, bool>(0),
+                )
+                .ok()
+            })
+            .unwrap_or(false)
+    }
+    pub fn finished_run(&self, run: &str) -> Result<Option<FinishedWait>> {
+        let db = self.db()?;
+        Ok(db
+            .query_row(
+                "SELECT r.id,r.workflow,r.outcome,coalesce(r.code,''),coalesce(r.response,'')
+                 FROM agent_runs r WHERE r.id=? AND r.outcome IS NOT NULL",
+                [run],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
     pub fn ack_workflow_wait(&self, run: &str) -> Result<()> {
         self.write(|tx| {
             tx.execute(
@@ -155,19 +188,6 @@ impl Runtime {
             )?;
             Ok(())
         })
-    }
-    pub fn has_workflow_wait(&self, run: &str) -> bool {
-        self.db()
-            .ok()
-            .and_then(|db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM workflow_waits WHERE run=? AND acked IS NULL)",
-                    [run],
-                    |row| row.get::<_, bool>(0),
-                )
-                .ok()
-            })
-            .unwrap_or(false)
     }
 }
 

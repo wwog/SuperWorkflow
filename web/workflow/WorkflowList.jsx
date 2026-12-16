@@ -91,8 +91,8 @@ export function WorkflowList() {
                     >
                       复制
                     </button>
-                    <button onClick={() => choose(x.uid, "runs")}>
-                      {x.pending ? "审批" : "记录"}
+                    <button onClick={() => choose(x.uid, "history")}>
+                      执行历史
                     </button>
                     <button
                       className="danger"
