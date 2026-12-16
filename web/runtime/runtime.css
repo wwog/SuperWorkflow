@@ -1,0 +1,149 @@
+aside button,
+.rtInbox {
+  position: relative;
+}
+.rtBadge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background: #7456ca;
+  color: white;
+  font-size: 10px;
+  line-height: 16px;
+}
+.rtInbox > button {
+  width: 36px;
+  height: 36px;
+}
+.rtPopover {
+  position: absolute;
+  right: 0;
+  top: 42px;
+  width: min(360px, 90vw);
+  padding: 12px;
+  max-height: 70vh;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 12px 40px #0008;
+  border: 1px solid var(--line-soft);
+}
+.rtPopover > button {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.rtPopover .unread {
+  color: var(--purple);
+}
+.content.agents,
+.content.agent,
+.content.approvals {
+  max-width: 960px;
+}
+.rtCard,
+.rtRun {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.rtRun {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  text-align: left;
+  width: 100%;
+  gap: 14px;
+}
+.rtRun > div {
+  min-width: 0;
+}
+.rtRun small,
+.rtCard small,
+.rtPopover small {
+  display: block;
+  color: var(--dim);
+  margin-top: 4px;
+}
+.rtCard summary {
+  cursor: pointer;
+}
+.rtCard details {
+  margin-top: 12px;
+  color: #c7c4d3;
+}
+.rtCard pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.rtBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: 12px 0;
+}
+.rtBar button,
+.rtBar select {
+  padding: 6px 12px;
+  border: 1px solid var(--line-soft);
+  width: auto;
+  max-width: 100%;
+}
+.rtBar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.content .rtBar .primary {
+  margin: 0;
+}
+.rtTabs button {
+  color: #b8b6c3;
+}
+.rtTabs button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: #5c4d85;
+  color: #cbbcff;
+}
+.rtStatus {
+  background: var(--surface-raised);
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rtStatus.running,
+.rtStatus.queued_resume {
+  color: #b6a5ff;
+}
+.rtStatus.waiting_approval,
+.rtStatus.deferred {
+  color: #f1c17a;
+}
+.rtStatus.succeeded {
+  color: #7cd2af;
+}
+.rtStatus.failed {
+  color: #ff9393;
+}
+@media (max-width: 650px) {
+  aside {
+    justify-content: flex-start;
+  }
+  aside button {
+    min-width: 55px;
+  }
+  .rtRun {
+    padding: 12px;
+    gap: 8px;
+  }
+}

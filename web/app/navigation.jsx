@@ -1,5 +1,8 @@
 import { names } from "../applications/catalog";
 export const titles = {
+  agents: "Agent 队列",
+  agent: "Agent 任务详情",
+  approvals: "待审批",
   works: "所有工作流",
   create: "新建工作流",
   edit: "节点设置",
@@ -26,6 +29,9 @@ export const modes = {
   both: "新增或回到待处理",
 };
 export const routes = [
+  "agents",
+  "agent",
+  "approvals",
   "apps",
   "projects",
   "project",
@@ -38,12 +44,18 @@ export const routes = [
   ...Object.keys(names),
 ];
 export const parents = {
+  agent: "agents",
   project: "projects",
   task: "runs",
 };
 export function readPage() {
   const hash = location.hash.slice(1);
+  if (hash.startsWith("agent/"))
+    return { view: "agent", selected: hash.slice(6) };
   if (hash.startsWith("task/"))
     return { view: "task", selected: hash.slice(5) };
-  return { view: routes.includes(hash) && hash !== "task" ? hash : null };
+  return {
+    view:
+      routes.includes(hash) && !["task", "agent"].includes(hash) ? hash : null,
+  };
 }

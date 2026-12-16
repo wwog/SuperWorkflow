@@ -85,6 +85,7 @@ mod store;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
 mod qr;
 mod runner;
+mod runtime;
 mod schema;
 use graph::Graph;
 fn uid() -> String {
@@ -146,6 +147,7 @@ struct Service {
     data: Data,
     root: PathBuf,
     store: store::Store,
+    runtime: Arc<runtime::Runtime>,
     im: Option<Mailbox>,
     ticket: Option<qr::Ticket>,
     busy: std::collections::HashSet<String>,
@@ -719,6 +721,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
     let announce_cache_reset = op == "state" && s.cache_reset;
     match op {
+        op if op.starts_with("runtime_") => return runtime::api::route(&s, &v, now() as i64),
         "node_docs" => return Ok(schema::catalog()),
         "node_data" => {
             let i = s.data.index(&v)?;
@@ -1165,18 +1168,19 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
     }
     Ok(response)
 }
+fn local_host(headers: &HeaderMap) -> bool {
+    headers
+        .get("host")
+        .and_then(|x| x.to_str().ok())
+        .is_some_and(|h| matches!(h, "localhost:4317" | "127.0.0.1:4317"))
+}
 async fn api(
     State(state): State<Shared>,
     axum::Extension(gate): axum::Extension<access::Gate>,
     headers: HeaderMap,
     Json(v): Json<Value>,
 ) -> impl IntoResponse {
-    if headers.get("x-workflow").is_none_or(|v| v != "1")
-        || headers
-            .get("host")
-            .and_then(|x| x.to_str().ok())
-            .is_none_or(|h| !matches!(h, "localhost:4317" | "127.0.0.1:4317"))
-    {
+    if headers.get("x-workflow").is_none_or(|v| v != "1") || !local_host(&headers) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"请使用本地服务地址"})),
@@ -1266,6 +1270,13 @@ async fn main() -> Result<()> {
         .create(".superworkflow")?;
     let (store, cache_reset) = store::Store::open(Path::new(".superworkflow/boards.db"))?;
 
+    let runtime = Arc::new(runtime::Runtime::open(Path::new(
+        ".superworkflow/runtime.db",
+    ))?);
+    let host_limit = env::var("SW_AGENT_HOST_LIMIT")
+        .unwrap_or_else(|_| "8".into())
+        .parse::<i64>()?;
+    ensure!(host_limit > 0, "SW_AGENT_HOST_LIMIT 必须大于零");
     let gate = Arc::new(Mutex::new(access::Access::load()?));
     let cleanup = gate.clone();
     let _ = *START;
@@ -1295,12 +1306,25 @@ async fn main() -> Result<()> {
         data,
         root,
         store,
+        runtime: runtime.clone(),
         im,
         ticket: None,
         busy: Default::default(),
         tests: vec![],
         cache_reset,
     }));
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            timer.tick().await;
+            let db = runtime.clone();
+            match tokio::task::spawn_blocking(move || db.tick(now() as i64, host_limit)).await {
+                Ok(Ok(())) => (),
+                Ok(Err(e)) => eprintln!("Agent 队列调度失败: {e}"),
+                Err(e) => eprintln!("Agent 调度任务异常: {e}"),
+            }
+        }
+    });
     let startup = {
         let guard = state.lock().await;
         guard.im.clone().zip(guard.data.apps.get("im").cloned())
@@ -1384,6 +1408,10 @@ async fn main() -> Result<()> {
         listener,
         Router::new()
             .route("/api", post(api))
+            .route(
+                "/api/runtime/events",
+                axum::routing::get(runtime::api::events),
+            )
             .layer(axum::Extension(gate))
             .fallback(asset)
             .with_state(state),
@@ -1523,6 +1551,7 @@ mod tests {
             im: None,
             busy: Default::default(),
             tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
         };
         let w = &s.data.works[0];
@@ -1565,6 +1594,7 @@ mod tests {
             ticket: None,
             busy: Default::default(),
             tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: true,
         }));
         let first = route(state.clone(), json!({"op":"state"})).await.unwrap();

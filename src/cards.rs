@@ -674,7 +674,13 @@ impl Wait {
     }
 
     #[cfg(any(feature = "mailbox", test))]
-    fn accept(&self, chat: &str, quoted: &str, sender: &str, body: &Value) -> Option<Action> {
+    pub(crate) fn accept(
+        &self,
+        chat: &str,
+        quoted: &str,
+        sender: &str,
+        body: &Value,
+    ) -> Option<Action> {
         if self.expires <= now()
             || chat != self.chat
             || quoted != self.amid
@@ -1028,6 +1034,7 @@ mod tests {
             busy: Default::default(),
             ticket: None,
             tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
         }));
         for op in ["approve", "card_ok"] {

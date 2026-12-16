@@ -12,8 +12,12 @@ import { Projects } from "../projects/Projects";
 import { Binding } from "../applications/Binding";
 import { WorkflowEditor } from "../workflow/WorkflowEditor";
 import { NodeEditor } from "../workflow/NodeEditor";
+import { Agents, Agent, Approvals } from "../runtime/Runtime";
 export function Panel({ view, selected }) {
   const { toast, w } = useApp();
+  if (view === "agents") return <Agents />;
+  if (view === "agent") return <Agent key={selected} id={selected} />;
+  if (view === "approvals") return <Approvals />;
   if (view === "settings") return <Security toast={toast} />;
   if (view === "ssh") return <Ssh />;
   if (view === "test") return <CommunicationTest />;

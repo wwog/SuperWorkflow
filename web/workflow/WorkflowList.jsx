@@ -6,7 +6,7 @@ import { date } from "../shared/date";
 import { status } from "./model";
 import { timer } from "./schedule";
 export function WorkflowList() {
-  const { w, s, open, choose, create, send, toast } = useApp();
+  const { runtime, w, s, open, choose, create, send, toast } = useApp();
   const [q, search] = useState(""),
     [menu, toggle] = useState("");
   async function remove(work) {
@@ -38,6 +38,7 @@ export function WorkflowList() {
         {s.works
           .filter((x) => x.flow.name.toLowerCase().includes(q.toLowerCase()))
           .map((x) => {
+            const queue = runtime.data?.workflows.find((q) => q.uid === x.uid);
             const selected = x.uid === w?.uid;
             const last = x.latestRun;
             const event = x.latestEvent;
@@ -58,6 +59,8 @@ export function WorkflowList() {
                   <div>
                     <span className="signal" data-status={status(x)} />
                     {status(x)}
+                    {!!queue?.active && <b>Agent {queue.active}</b>}
+                    {queue?.latest === "failed" && <b>演练失败</b>}
                     {unseen && <b>新</b>}
                   </div>
                   <small>

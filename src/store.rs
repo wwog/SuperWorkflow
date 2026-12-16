@@ -340,6 +340,13 @@ impl Store {
         }))
     }
 
+    // Event IDs restart when the derived board cache is rebuilt.
+    pub fn event_epoch(&self) -> Result<String> {
+        Ok(self
+            .lock()?
+            .query_row("SELECT epoch FROM event_epoch WHERE id=1", [], |r| r.get(0))?)
+    }
+
     pub fn select_events(&self, flow: &Flow, cursor: i64, limit: usize) -> Result<EventScan> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -629,7 +636,9 @@ impl Store {
 
 fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS projects (
+        "CREATE TABLE IF NOT EXISTS event_epoch (id INTEGER PRIMARY KEY, epoch TEXT NOT NULL);
+        INSERT OR IGNORE INTO event_epoch VALUES(1,hex(randomblob(16)));
+        CREATE TABLE IF NOT EXISTS projects (
             source TEXT NOT NULL,
             project TEXT NOT NULL,
             initial_sync_at INTEGER NOT NULL DEFAULT 0,

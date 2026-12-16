@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import {
   Workflow,
+  Bot,
+  ClipboardCheck,
   PanelLeft,
   LayoutGrid,
   FolderGit2,
@@ -30,7 +32,13 @@ import { useMeta } from "../projects/Boards";
 import { names, tools } from "../applications/catalog";
 import { Applications } from "../applications/Applications";
 import { Panel } from "./Panel";
+import { useRuntime, Inbox, Badge } from "../runtime/Runtime";
 export function App() {
+  const runtime = useRuntime();
+  const agentCount = runtime.data?.projects.reduce(
+    (n, q) => n + q.total - q.waiting,
+    0,
+  );
   const [s, set] = useState(),
     [id, select] = useState(localStorage.workflow),
     [page, show] = useState(readPage),
@@ -60,8 +68,9 @@ export function App() {
   function open(view, selected) {
     if (view === "works") view = null;
     if (routes.includes(view) || !view) {
-      const hash =
-        view === "task" ? "#task/" + selected : "#" + (view || "works");
+      const hash = ["task", "agent"].includes(view)
+        ? "#" + view + "/" + selected
+        : "#" + (view || "works");
       if (location.hash !== hash)
         history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
     }
@@ -222,18 +231,21 @@ export function App() {
   const binding = Object.hasOwn(names, view);
   const base = binding ? "apps" : view;
   const section =
-    view === "task"
-      ? "runs"
-      : names[view]
-        ? "apps"
-        : view === "project"
-          ? "projects"
-          : full
-            ? view
-            : "works";
+    view === "agent"
+      ? "agents"
+      : view === "task"
+        ? "runs"
+        : names[view]
+          ? "apps"
+          : view === "project"
+            ? "projects"
+            : full
+              ? view
+              : "works";
   return (
     <Context.Provider
       value={{
+        runtime,
         w,
         s: { ...s, catalog, label },
         open,
@@ -319,10 +331,13 @@ export function App() {
               )}
             </>
           )}
+          <Inbox />
         </header>
         <aside inert={binding}>
           {[
             [Workflow, "工作流", "works"],
+            [Bot, "Agent", "agents"],
+            [ClipboardCheck, "待审批", "approvals"],
             [LayoutGrid, "应用", "apps"],
             [FolderGit2, "项目", "projects"],
             [MessageSquare, "测试", "test"],
@@ -332,11 +347,16 @@ export function App() {
           ].map(([I, n, to]) => (
             <button
               key={n}
+              title={to === "agents" ? "Agent 队列" : n}
               className={section === to ? "active" : ""}
               onClick={() => open(to)}
             >
               <I size={21} />
               {n}
+              {to === "agents" && <Badge count={agentCount} />}
+              {to === "approvals" && (
+                <Badge count={runtime.data?.approvals.length} />
+              )}
             </button>
           ))}
           <div className="spacer" />
