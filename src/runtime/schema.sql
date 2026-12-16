@@ -40,11 +40,6 @@ CREATE TABLE dispatch_ledger (
     run TEXT NOT NULL UNIQUE REFERENCES agent_runs(id),
     PRIMARY KEY(workflow,flow_revision,subject_type,subject,version)
 );
-CREATE TABLE scan_cursors (
-    workflow TEXT NOT NULL, flow_revision INTEGER NOT NULL,
-    epoch TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL,
-    PRIMARY KEY(workflow,flow_revision)
-);
 CREATE TABLE run_attempts (
     seq INTEGER PRIMARY KEY, run TEXT NOT NULL REFERENCES agent_runs(id),
     workflow TEXT NOT NULL, owner TEXT NOT NULL, started INTEGER NOT NULL,

@@ -220,7 +220,7 @@ Agent 开发节点已改为异步入队：入队后工作流结束当前执行�
 - `src/access.rs` 校验登录会话。安全密码用随机盐和 PBKDF2-HMAC-SHA256 派生，文件保存在 `.superworkflow/password.json`。登录成功后分配 256 位随机 Token，通过 HttpOnly Cookie 返回；数据库 `.superworkflow/auth.db` 只保存 Token 的 SHA-256 哈希、创建时间和过期时间。会话固定 24 小时到期，服务重启后继续有效，退出登录删除当前 Token，修改密码清除全部 Token。
 - `src/ssh.rs` 在安全密码复验通过后，通过伪终端启动系统 SSH 客户端，只连接 127.0.0.1。终端绑定当前登录会话，停止轮询超过 60 秒后回收。
 
-- `src/cli.rs` 负责读取本机模型、隔离验证。`src/runtime/` 负责项目调度、Codex app-server、原生开发工具、审批、Git 预检、冲突修正与通知。绑定时重新校验可选列表，模型成功响应后服务端才保存 `apps.codex.model`。失败不会覆盖旧模型。
+- `src/cli.rs` 负责读取本机模型目录及其真实支持的思考程度、隔离验证。`src/runtime/` 负责项目调度、Codex app-server、原生开发工具、审批、Git 预检、冲突修正与通知。绑定时重新校验模型及思考程度，成功响应后服务端才保存 `apps.codex.model` 和 `apps.codex.effort`。失败不会覆盖旧配置。
 
 ## 项目目录与凭据
 

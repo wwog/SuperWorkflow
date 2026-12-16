@@ -297,7 +297,7 @@ impl Data {
         Ok(())
     }
     fn public(&self, root: &Path, online: bool, store: &store::Store) -> Value {
-        let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"model":b.model,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
+        let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"model":b.model,"effort":b.effort,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
         let projects = self
             .projects
             .iter()
@@ -611,7 +611,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let shape = |g: &Graph| {
                 g.nodes
                     .iter()
-                    .map(|n| (&n.id, &n.kind, &n.text, &n.policy))
+                    .map(|n| (&n.id, &n.kind, &n.text, &n.owner, &n.policy))
                     .map(|n| json!(n))
                     .collect::<Vec<_>>()
             };
@@ -732,18 +732,7 @@ fn test_json(run: &TestRun) -> Value {
         "replied_at": run.replied_at
     })
 }
-async fn route(state: Shared, mut v: Value) -> Result<Value> {
-    if field(&v, "op")? == "runtime_repair" {
-        let preferred = state
-            .lock()
-            .await
-            .data
-            .apps
-            .get("codex")
-            .map(|binding| binding.model.clone())
-            .unwrap_or_default();
-        v["model"] = json!(cli::resolve_model(&preferred).await?);
-    }
+async fn route(state: Shared, v: Value) -> Result<Value> {
     let mut s = state.lock().await;
     let op = field(&v, "op")?;
     let announce_cache_reset = op == "state" && s.cache_reset;
@@ -772,8 +761,9 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
         }
         "history" => {
             let uid = field(&v, "uid")?;
-            let limit = v["limit"].as_i64().unwrap_or(100);
-            return s.store.workflow_history(uid, limit);
+            let before = v["before"].as_i64();
+            let limit = v["limit"].as_i64().unwrap_or(20);
+            return s.store.workflow_history(uid, before, limit);
         }
         "task" => {
             let task_id = field(&v, "taskId")?.to_owned();
@@ -970,26 +960,43 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
             let kind = field(&v, "app")?;
             agent_kind(kind)?;
             drop(s);
-            return Ok(json!({"models":cli::models().await?}));
+            return Ok(json!({"models":cli::model_options().await?}));
         }
         "bind" | "probe" if v["app"] == "codex" => {
             let kind = field(&v, "app")?;
-            let old = s.data.apps.get(kind).map(|b| b.model.clone());
-            let model = if v["op"] == "bind" {
-                field(&v["binding"], "model")?.to_owned()
+            let old = s
+                .data
+                .apps
+                .get(kind)
+                .map(|b| (b.model.clone(), b.effort.clone()));
+            let (requested_model, requested_effort) = if v["op"] == "bind" {
+                (
+                    field(&v["binding"], "model")?.to_owned(),
+                    v["binding"]["effort"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
             } else {
                 old.clone().context("未绑定工具")?
             };
             drop(s);
             let info = providers::probe(kind, &Binding::default(), "").await?;
-            cli::verify(&model).await?;
+            let options = cli::model_options().await?;
+            let (model, effort) =
+                cli::validate(&options, &requested_model, &requested_effort)?;
+            cli::verify(&model, &effort).await?;
             s = state.lock().await;
             ensure!(
-                s.data.apps.get(kind).map(|b| b.model.clone()) == old,
+                s.data
+                    .apps
+                    .get(kind)
+                    .map(|b| (b.model.clone(), b.effort.clone()))
+                    == old,
                 "工具配置已更改，请刷新后重试"
             );
             let mut next = s.data.clone();
-            if old.as_ref() != Some(&model) {
+            if old.as_ref() != Some(&(model.clone(), effort.clone())) {
                 for w in &mut next.works {
                     if w.graph.has("repair") || w.graph.has("prompt") {
                         ensure!(
@@ -1006,6 +1013,7 @@ async fn route(state: Shared, mut v: Value) -> Result<Value> {
                 Binding {
                     info,
                     model,
+                    effort,
                     ..Default::default()
                 },
             );
@@ -1352,23 +1360,25 @@ async fn main() -> Result<()> {
         work.pending_agents
             .retain(|wait| runtime.has_run(&wait.run_id));
     }
-    if let Ok(models) = cli::models().await
-        && !models.is_empty()
+    if let Ok(options) = cli::model_options().await
         && let Some(binding) = data.apps.get_mut("codex")
-        && !models.iter().any(|model| model == &binding.model)
+        && let Ok((model, effort)) =
+            cli::select(&options, &binding.model, &binding.effort)
     {
-        binding.model = models[0].clone();
+        binding.model = model;
+        binding.effort = effort;
     }
     if env::args().any(|arg| arg == "--verify-agent")
         && data.apps.get("codex").is_none_or(|a| a.model.is_empty())
     {
         let info = providers::probe("codex", &Binding::default(), "").await?;
-        let model = cli::resolve_model(cli::DEFAULT_MODEL).await?;
-        cli::verify(&model).await?;
+        let (model, effort) = cli::resolve_config(cli::DEFAULT_MODEL, "").await?;
+        cli::verify(&model, &effort).await?;
         data.apps.insert(
             "codex".into(),
             Binding {
                 model,
+                effort,
                 info,
                 ..Default::default()
             },
@@ -1391,32 +1401,6 @@ async fn main() -> Result<()> {
         tests: vec![],
         cache_reset,
     }));
-    // Optional local startup intake follows the same validation as the Web queue.
-    if let Some((project, prompt)) = env::args()
-        .skip_while(|a| a != "--enqueue")
-        .skip(1)
-        .collect::<Vec<_>>()
-        .split_first()
-    {
-        let path = state
-            .lock()
-            .await
-            .data
-            .projects
-            .get(project)
-            .cloned()
-            .context("未绑定的项目")?;
-        let result = route(
-            state.clone(),
-            json!({"op":"runtime_repair","project":project,
-            "path":path,"token":uid(),"prompt":prompt.join(" "),"approveMerge":true}),
-        )
-        .await?;
-        println!(
-            "Agent http://127.0.0.1:4317/#agent/{}",
-            field(&result, "id")?
-        );
-    }
     let agent_state = state.clone();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(1));

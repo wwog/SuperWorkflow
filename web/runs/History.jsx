@@ -403,8 +403,9 @@ function HistoryBranch({
   item,
   index,
   active,
+  collapsed,
   detail,
-  onSelect,
+  onToggle,
   onFocusNode,
   onIssue,
 }) {
@@ -435,13 +436,14 @@ function HistoryBranch({
   const remainingIssues = fullIssues.filter(
     (issue) => !listedIssues.has(issue.id),
   );
+  const expanded = active && !collapsed;
   return (
     <article className={"historyBranch " + (active ? "active" : "")}>
       <button
         type="button"
         className="historyBranchHead"
-        aria-expanded={active}
-        onClick={() => onSelect(item.taskId)}
+        aria-expanded={expanded}
+        onClick={() => onToggle(item)}
       >
         <span className={`historyNodeDot ${state || ""}`} />
         <span className="historyBranchMain">
@@ -465,10 +467,10 @@ function HistoryBranch({
         </span>
         <ChevronDown
           size={15}
-          className={active ? "historyChevron open" : "historyChevron"}
+          className={expanded ? "historyChevron open" : "historyChevron"}
         />
       </button>
-      {active && (
+      {expanded && (
         <div className="historyBranchBody">
           {steps.length ? (
             <div className="historyTreeSteps">
@@ -553,6 +555,7 @@ function HistoryBranch({
 export function HistoryDock({
   data,
   loading,
+  loadingMore,
   error,
   selectedId,
   detail,
@@ -561,11 +564,53 @@ export function HistoryDock({
   onIssue,
   onClose,
   onRefresh,
+  onLoadMore,
 }) {
   const { w, send } = useApp();
   const [collapsed, setCollapsed] = useState(false);
+  const [collapsedBranches, setCollapsedBranches] = useState(() => new Set());
   const [acting, setActing] = useState(false);
   const items = data?.items || [];
+  const bodyRef = useRef(null);
+
+  function handleScroll(event) {
+    const body = event.currentTarget;
+    if (
+      data?.hasMore &&
+      !loadingMore &&
+      body.scrollHeight - body.scrollTop - body.clientHeight < 160
+    ) {
+      onLoadMore?.();
+    }
+  }
+
+  useEffect(() => {
+    setCollapsedBranches((current) => {
+      if (!current.has(selectedId)) return current;
+      const next = new Set(current);
+      next.delete(selectedId);
+      return next;
+    });
+  }, [selectedId]);
+
+  function toggleBranch(item) {
+    if (item.taskId !== selectedId) {
+      onSelect(item.taskId);
+      setCollapsedBranches((current) => {
+        if (!current.has(item.taskId)) return current;
+        const next = new Set(current);
+        next.delete(item.taskId);
+        return next;
+      });
+      return;
+    }
+    setCollapsedBranches((current) => {
+      const next = new Set(current);
+      if (next.has(item.taskId)) next.delete(item.taskId);
+      else next.add(item.taskId);
+      return next;
+    });
+  }
 
   async function decide(op) {
     if (!w?.pending) return;
@@ -616,7 +661,11 @@ export function HistoryDock({
         </button>
       </div>
       {!collapsed && (
-        <div className="historyDockBody">
+        <div
+          className="historyDockBody"
+          ref={bodyRef}
+          onScroll={handleScroll}
+        >
           {w?.pending && (
             <div className="historyPending">
               <b className="warn">
@@ -665,13 +714,32 @@ export function HistoryDock({
                 item={item}
                 index={index}
                 active={item.taskId === selectedId}
+                collapsed={collapsedBranches.has(item.taskId)}
                 detail={detail}
-                onSelect={onSelect}
+                onToggle={toggleBranch}
                 onFocusNode={onFocusNode}
                 onIssue={onIssue}
               />
             ))}
           </div>
+          {!!items.length && (
+            <div className="historyMore">
+              {data?.hasMore ? (
+                loadingMore ? (
+                  <>
+                    <LoaderCircle size={14} className="spinning" />
+                    正在加载更多…
+                  </>
+                ) : (
+                  <button type="button" onClick={onLoadMore}>
+                    下滑加载更多
+                  </button>
+                )
+              ) : (
+                <span>已加载全部 {items.length} 条</span>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

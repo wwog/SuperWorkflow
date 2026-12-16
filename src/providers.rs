@@ -9,6 +9,7 @@ use tokio::time::timeout;
 #[serde(default)]
 pub struct Binding {
     pub model: String,
+    pub effort: String,
     pub url: String,
     pub account: String,
     pub secret: String,
@@ -104,6 +105,75 @@ pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result
         )
     }
 }
+
+pub fn account_identifiers(source: &str, binding: &Binding, profile: &Value) -> Vec<String> {
+    let values = match source {
+        "tapd" => profile.get("data").unwrap_or(profile),
+        _ => profile,
+    };
+    let keys: &[&str] = match source {
+        "tapd" => &["name", "nick", "id", "email", "user_email"],
+        _ => &["displayName", "emailAddress", "accountId", "name"],
+    };
+    let mut accounts = Vec::new();
+    let mut push = |value: &str| {
+        let value = value.trim();
+        if !value.is_empty()
+            && !accounts
+                .iter()
+                .any(|known: &String| known.eq_ignore_ascii_case(value))
+        {
+            accounts.push(value.to_owned());
+        }
+    };
+    for key in keys {
+        if let Some(value) = values[*key].as_str() {
+            push(value);
+            if source == "tapd"
+                && key.contains("email")
+                && let Some((local, _)) = value.split_once('@')
+            {
+                push(local);
+            }
+        }
+    }
+    push(&binding.account);
+    push(&binding.info);
+    accounts
+}
+
+pub async fn current_accounts(source: &str, binding: &Binding) -> Result<Vec<String>> {
+    let profile = match source {
+        "tapd" => {
+            let body = fetch(request("https://api.tapd.cn/users/info".into(), binding)?).await?;
+            ensure!(
+                body["status"] == 1 || body["status"] == "1",
+                "TAPD 无法读取当前登录账户"
+            );
+            body
+        }
+        "jira" => {
+            fetch(request(
+                format!("{}/rest/api/2/myself", https(&binding.url)?),
+                binding,
+            )?)
+            .await?
+        }
+        _ => bail!("该事项来源不支持账户识别"),
+    };
+    let accounts = account_identifiers(source, binding, &profile);
+    ensure!(!accounts.is_empty(), "无法识别当前登录账户");
+    Ok(accounts)
+}
+
+pub fn owner_matches(owner: &Value, accounts: &[String]) -> bool {
+    let owner = owner.as_str().unwrap_or_default().trim();
+    owner.is_empty()
+        || accounts
+            .iter()
+            .any(|account| account.trim().eq_ignore_ascii_case(owner))
+}
+
 fn auth_failure(name: &str, error: anyhow::Error) -> anyhow::Error {
     let message = error.to_string();
     if let Some(code) = ["401", "403"]
@@ -337,5 +407,38 @@ mod tests {
         assert!(tapd_bug(&v, "45336193", "1145336192001011673").is_err());
         assert!(tapd_bug(&v, "45336192", "1145336192001011672").is_err());
         assert!(tapd_bug(&json!({"status":0}), "1", "2").is_err());
+    }
+
+    #[test]
+    fn owner_filter_accepts_login_account_and_unassigned_only() {
+        let tapd_binding = Binding::default();
+        let tapd_profile = json!({
+            "status": 1,
+            "data": {
+                "id": "2015551610",
+                "name": "郭俊宏",
+                "nick": "郭俊宏",
+                "email": "guojunhong@example.invalid"
+            }
+        });
+        let tapd_accounts = account_identifiers("tapd", &tapd_binding, &tapd_profile);
+        assert!(owner_matches(&json!("郭俊宏"), &tapd_accounts));
+        assert!(owner_matches(&Value::Null, &tapd_accounts));
+        assert!(owner_matches(&json!(""), &tapd_accounts));
+        assert!(!owner_matches(&json!("其他处理人"), &tapd_accounts));
+
+        let jira_binding = Binding {
+            account: "user@example.invalid".into(),
+            ..Default::default()
+        };
+        let jira_profile = json!({
+            "displayName": "Charlotte",
+            "emailAddress": "user@example.invalid",
+            "accountId": "account-123"
+        });
+        let jira_accounts = account_identifiers("jira", &jira_binding, &jira_profile);
+        assert!(owner_matches(&json!("Charlotte"), &jira_accounts));
+        assert!(owner_matches(&json!("account-123"), &jira_accounts));
+        assert!(!owner_matches(&json!("Someone else"), &jira_accounts));
     }
 }

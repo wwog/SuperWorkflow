@@ -340,13 +340,6 @@ impl Store {
         }))
     }
 
-    // Event IDs restart when the derived board cache is rebuilt.
-    pub fn event_epoch(&self) -> Result<String> {
-        Ok(self
-            .lock()?
-            .query_row("SELECT epoch FROM event_epoch WHERE id=1", [], |r| r.get(0))?)
-    }
-
     pub fn select_events(&self, flow: &Flow, cursor: i64, limit: usize) -> Result<EventScan> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -476,9 +469,14 @@ impl Store {
         }))
     }
 
-    pub fn workflow_history(&self, workflow_uid: &str, limit: i64) -> Result<Value> {
+    pub fn workflow_history(
+        &self,
+        workflow_uid: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Value> {
         let conn = self.lock()?;
-        let limit = limit.clamp(1, 200);
+        let limit = limit.clamp(1, 100);
         let total: i64 = conn.query_row(
             "SELECT COUNT(DISTINCT task_id) FROM run_records WHERE workflow_uid=?1",
             [workflow_uid],
@@ -489,25 +487,27 @@ impl Store {
                 SELECT task_id, MAX(id) AS id
                 FROM run_records WHERE workflow_uid=?1 GROUP BY task_id
              )
-             SELECT r.task_id, r.payload,
+             SELECT r.task_id, latest.id, r.payload,
                 (SELECT MIN(at) FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id),
                 (SELECT COUNT(*) FROM run_records c WHERE c.workflow_uid=?1 AND c.task_id=r.task_id),
                 (SELECT kind FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id ORDER BY id ASC LIMIT 1)
              FROM latest JOIN run_records r ON r.id=latest.id
-             ORDER BY latest.id DESC LIMIT ?2",
+             WHERE (?2 IS NULL OR latest.id < ?2)
+             ORDER BY latest.id DESC LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![workflow_uid, limit], |row| {
+        let rows = stmt.query_map(params![workflow_uid, before, limit + 1], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
         let mut items = Vec::new();
         for row in rows {
-            let (task_id, raw, trigger_at, record_count, trigger_kind) = row?;
+            let (task_id, cursor, raw, trigger_at, record_count, trigger_kind) = row?;
             let payload: Value = serde_json::from_str(&raw)?;
             let data = &payload["data"];
             let issues: Vec<Value> = data["issues"]
@@ -566,6 +566,7 @@ impl Store {
                 .unwrap_or("运行记录");
             items.push(json!({
                 "taskId": task_id,
+                "cursor": cursor,
                 "triggerAt": trigger_at,
                 "startedAt": started_at,
                 "lastAt": payload["at"],
@@ -584,7 +585,22 @@ impl Store {
                 "trace": payload["trace"],
             }));
         }
-        Ok(json!({"items": items, "total": total, "limit": limit}))
+        let has_more = items.len() > limit as usize;
+        if has_more {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if has_more {
+            items.last().and_then(|item| item["cursor"].as_i64())
+        } else {
+            None
+        };
+        Ok(json!({
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "hasMore": has_more,
+            "nextCursor": next_cursor,
+        }))
     }
 
     pub fn task_runs(&self, task_id: &str) -> Result<Vec<Value>> {
@@ -747,9 +763,7 @@ impl Store {
 
 fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS event_epoch (id INTEGER PRIMARY KEY, epoch TEXT NOT NULL);
-        INSERT OR IGNORE INTO event_epoch VALUES(1,hex(randomblob(16)));
-        CREATE TABLE IF NOT EXISTS projects (
+        "CREATE TABLE IF NOT EXISTS projects (
             source TEXT NOT NULL,
             project TEXT NOT NULL,
             initial_sync_at INTEGER NOT NULL DEFAULT 0,
@@ -1212,8 +1226,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        let history = store.workflow_history("workflow-1", 100).unwrap();
+        let history = store.workflow_history("workflow-1", None, 100).unwrap();
         assert_eq!(history["total"], 1);
+        assert_eq!(history["hasMore"], false);
         let item = &history["items"][0];
         assert_eq!(item["taskId"], "task-a");
         assert_eq!(item["triggerAt"], 100);
@@ -1226,6 +1241,54 @@ mod tests {
         assert_eq!(item["pendingSteps"], 0);
         assert_eq!(item["steps"][1]["branch"], "out");
         assert_eq!(item["issues"][1]["id"], "BUG-2");
+    }
+
+    #[test]
+    fn workflow_history_pages_newest_first_with_cursor() {
+        let store = Store::memory().unwrap();
+        for index in 0..5 {
+            store
+                .add_run(
+                    "workflow-1",
+                    &json!({
+                        "workflowUid":"workflow-1",
+                        "taskId":format!("task-{index}"),
+                        "at":100 + index,
+                        "state":"hit",
+                        "kind":"定时",
+                        "steps":[]
+                    }),
+                )
+                .unwrap();
+        }
+        let first = store.workflow_history("workflow-1", None, 2).unwrap();
+        assert_eq!(first["total"], 5);
+        assert_eq!(first["hasMore"], true);
+        let first_ids: Vec<_> = first["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["taskId"].as_str().unwrap())
+            .collect();
+        assert_eq!(first_ids, vec!["task-4", "task-3"]);
+        let cursor = first["nextCursor"].as_i64().unwrap();
+        let second = store
+            .workflow_history("workflow-1", Some(cursor), 2)
+            .unwrap();
+        assert_eq!(second["hasMore"], true);
+        let second_ids: Vec<_> = second["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["taskId"].as_str().unwrap())
+            .collect();
+        assert_eq!(second_ids, vec!["task-2", "task-1"]);
+        let last = store
+            .workflow_history("workflow-1", second["nextCursor"].as_i64(), 2)
+            .unwrap();
+        assert_eq!(last["hasMore"], false);
+        assert_eq!(last["items"].as_array().unwrap().len(), 1);
+        assert_eq!(last["items"][0]["taskId"], "task-0");
     }
 
     #[test]

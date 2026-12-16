@@ -1,8 +1,20 @@
 import { useEffect, useState, useRef } from "react";
-import { Bell, Pause, Play, ChevronRight, CheckCheck } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  Bell,
+  Pause,
+  Play,
+  ChevronRight,
+  ChevronLeft,
+  CheckCheck,
+  LoaderCircle,
+  MessageSquare,
+  X,
+} from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
 import { date } from "../shared/date";
+import { effortLabel } from "../shared/effort";
 import { Pagination } from "../shared/Pagination";
 import { MemberPicker } from "../cards/MemberPicker";
 import "./runtime.css";
@@ -112,7 +124,9 @@ export function Inbox() {
             <div className="spacer" />
             <button
               disabled={!data?.unread || pending}
-              onClick={() => act({ op: "runtime_read", event: items[0].event })}
+              onClick={() =>
+                items[0] && act({ op: "runtime_read", event: items[0].event })
+              }
             >
               <CheckCheck size={15} />
               全部已读
@@ -125,6 +139,8 @@ export function Inbox() {
               className={n.event > data.read ? "unread" : ""}
               onClick={() => {
                 show(false);
+                if (n.event > data.read)
+                  act({ op: "runtime_read", event: n.event });
                 open("agent", n.run);
               }}
             >
@@ -140,14 +156,6 @@ export function Inbox() {
   );
 }
 
-const scenarios = {
-  success: "成功",
-  approval: "等待审批",
-  failure: "验证失败",
-  cooldown: "共享额度冷却 30 秒",
-  timeout: "运行超时",
-  report_failure: "报告投递失败",
-};
 const stages = {
   prepare_worktree: "创建工作区",
   agent_turn: "Agent 执行",
@@ -229,12 +237,6 @@ function useQuery(body) {
     };
   }, [key, runtime.data]);
   return state.key === key ? state : {};
-}
-
-function subject(run) {
-  return run.subjectType === "manual"
-    ? "手动 · " + run.subject.slice(0, 8)
-    : run.subject;
 }
 
 function Status({ run }) {
@@ -372,21 +374,12 @@ function Approval({ item }) {
           {item.name} · v{item.flowRevision}
         </strong>
         <span className="rtStatus waiting_approval">
-          {item.kind === "agent"
-            ? "Agent 权限审批"
-            : item.evidence
-              ? "合并审批"
-              : "工作流关卡 · 演练"}
+          {item.kind === "agent" ? "Agent 权限审批" : "合并审批"}
         </span>
         <div className="spacer" />
         <small>{date(item.expires)} 到期</small>
       </div>
-      <p>
-        {item.response}{" "}
-        {item.kind !== "agent" &&
-          !item.evidence &&
-          "批准后仅恢复模拟执行，不会修改代码。"}
-      </p>
+      {item.response && <p>{item.response}</p>}
       {item.kind === "agent" && (
         <>
           <pre>{item.command || "额外权限请求"}</pre>
@@ -416,7 +409,7 @@ function Approval({ item }) {
         </>
       )}
       <small>
-        {item.project} · {subject(item)}
+        {item.project} · {item.subject}
       </small>
       {item.kind !== "agent" && (
         <details>
@@ -467,168 +460,12 @@ export function Approvals() {
   );
 }
 
-function Repair({ project }) {
-  const { s, open, toast } = useApp();
-  const [prompt, write] = useState("");
-  const [approveMerge, review] = useState(false);
-  const [act, pending] = useAction();
-  const [token, next] = useState(() => crypto.randomUUID());
-  async function start() {
-    if (!prompt.trim() || pending) return;
-    const result = await act({
-      op: "runtime_repair",
-      project: project.key,
-      path: project.path,
-      prompt,
-      approveMerge,
-      token,
-    });
-    if (result) {
-      next(crypto.randomUUID());
-      write("");
-      toast("已加入修复队列");
-      open("agent", result.id);
-    }
-  }
-  return (
-    <div className="rtCard">
-      <div className="rtBar">
-        <strong>新建修复任务</strong>
-        <div className="spacer" />
-        <span className="rtStatus running">
-          {s.apps.codex?.model || "当前路由模型"} · 中等
-        </span>
-      </div>
-      <small>{project.path}</small>
-      <textarea
-        aria-label="修复要求"
-        rows={3}
-        value={prompt}
-        disabled={pending}
-        placeholder="描述要解决的问题、涉及的文件和验收条件…"
-        onChange={(e) => {
-          write(e.target.value);
-          next(crypto.randomUUID());
-        }}
-      />
-      <small>
-        Codex 在独立工作区开发并运行测试。Git 发现冲突时，Agent
-        会在另一工作区解决冲突并重新验证。
-      </small>
-      <div className="rtBar">
-        <label>
-          <input
-            type="checkbox"
-            checked={approveMerge}
-            onChange={(e) => review(e.target.checked)}
-          />
-          合并前审批
-        </label>
-        <small>
-          {approveMerge ? "批准后合并" : "验证通过后自动合并到当前分支"}
-        </small>
-        <div className="spacer" />
-        {!s.installed.codex ? (
-          <button onClick={() => open("codex")}>连接 Codex</button>
-        ) : (
-          <button
-            disabled={pending || !prompt.trim() || !project.valid}
-            className="primary"
-            onClick={start}
-          >
-            {pending ? "提交中…" : "加入修复队列"}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
 function description(r) {
-  return r.scenario === "codex"
-    ? r.model + " · 中等"
-    : scenarios[r.scenario] + "演练";
-}
-function Rehearsal({ project }) {
-  const { s, toast } = useApp();
-  const [act, pending] = useAction();
-  const works = s.works.filter(
-    (w) => w.flow.source + "/" + w.flow.project === project,
-  );
-  const [id, select] = useState("");
-  const [scenario, change] = useState("approval");
-  const work = works.find((w) => w.uid === id) || works[0];
-  async function enqueue(scan) {
-    const result = await act({
-      op: scan ? "runtime_scan" : "runtime_enqueue",
-      project,
-      uid: work.uid,
-      revision: work.revision,
-      token: crypto.randomUUID(),
-      scenario,
-    });
-    if (result)
-      toast(
-        scan
-          ? "本次匹配 " +
-              result.count +
-              " 条" +
-              (result.full ? "，队列已满，剩余事件下次继续" : "")
-          : "演练已入队",
-      );
-  }
-  return (
-    <details className="rtCard">
-      <summary>添加演练任务</summary>
-      {work ? (
-        <>
-          <p>
-            使用工作流快照模拟调度，不执行节点。扫描仅处理本地缓存，每次最多匹配
-            100 条，使用独立游标。冷却会影响所有项目的共享模拟额度。
-          </p>
-          <div className="rtBar">
-            <select
-              aria-label="演练工作流"
-              value={work.uid}
-              onChange={(e) => select(e.target.value)}
-            >
-              {works.map((w) => (
-                <option key={w.uid} value={w.uid}>
-                  {w.flow.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="演练场景"
-              value={scenario}
-              onChange={(e) => change(e.target.value)}
-            >
-              {Object.entries(scenarios).map(([v, n]) => (
-                <option key={v} value={v}>
-                  {n}
-                </option>
-              ))}
-            </select>
-            <button
-              className="primary"
-              disabled={pending}
-              onClick={() => enqueue(false)}
-            >
-              单次入队
-            </button>
-            <button disabled={pending} onClick={() => enqueue(true)}>
-              扫描缓存事件
-            </button>
-          </div>
-        </>
-      ) : (
-        <p>请先为此项目配置工作流。</p>
-      )}
-    </details>
-  );
+  return (r.model || "当前路由模型") + " · " + effortLabel(r.effort);
 }
 
 function Queue({ q }) {
-  const { open, s } = useApp();
+  const { open } = useApp();
   const [filter, choose] = useState("all");
   const [page, turn] = useState(1);
   const [act, pending] = useAction();
@@ -672,12 +509,6 @@ function Queue({ q }) {
           {q.paused ? "恢复队列" : "暂停领取"}
         </button>
       </div>
-      {s.projects.some((p) => p.key === q.project) && (
-        <>
-          <Repair project={s.projects.find((p) => p.key === q.project)} />
-          <Rehearsal project={q.project} />
-        </>
-      )}
       <div className="rtBar rtTabs">
         {[
           ["all", "全部"],
@@ -714,7 +545,7 @@ function Queue({ q }) {
               >
                 <Status run={r} />
                 <div>
-                  <strong>{r.name}</strong> · {subject(r)}
+                  <strong>{r.name}</strong> · {r.subject}
                   <small>
                     {date(r.started || r.created)} · {description(r)}{" "}
                     {r.report && " · 报告" + reports[r.report]}
@@ -767,7 +598,7 @@ export function Agents() {
         每个项目独立调度，等待审批期间释放执行名额。
       </p>
       {!q ? (
-        <div className="rtCard">绑定看板项目后即可运行队列演练。</div>
+        <div className="rtCard">绑定看板项目后即可查看 Agent 队列。</div>
       ) : (
         <>
           <div className="rtBar rtTabs">
@@ -792,14 +623,300 @@ export function Agents() {
   );
 }
 
+const workNodeStatus = {
+  succeeded: "已完成",
+  running: "进行中",
+  waiting: "等待中",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function eventPreview(event) {
+  const detail = event.detail;
+  if (typeof detail === "string") return detail;
+  if (!detail || typeof detail !== "object") return "";
+  switch (event.kind) {
+    case "agent.tool":
+    case "agent.tool_result":
+      return (
+        detail.command ||
+        detail.paths?.join("、") ||
+        detail.path ||
+        detail.name ||
+        ""
+      );
+    case "prepare_worktree":
+      return [detail.branch, (detail.base || "").slice(0, 10)]
+        .filter(Boolean)
+        .join(" · ");
+    case "verify":
+      return detail.checks?.join(" · ") || (detail.commit || "").slice(0, 10);
+    case "merge":
+      return (detail.commit || "").slice(0, 10);
+    case "merge.conflict":
+      return detail.conflicts?.join("、") || "";
+    case "run.outcome":
+      return [
+        detail.status,
+        detail.durationMs != null
+          ? Math.round(detail.durationMs / 1000) + " 秒"
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    case "report.delivery":
+      return detail.status || "";
+    default:
+      return detail.project
+        ? [detail.project, detail.subject].filter(Boolean).join(" · ")
+        : "";
+  }
+}
+
+function StreamEvent({ event }) {
+  const label = events[event.kind] || event.kind;
+  const body = typeof event.detail === "string" ? event.detail : "";
+  const preview = eventPreview(event);
+  const failed =
+    event.detail?.status === "failed" ||
+    (event.detail?.exitCode != null && event.detail.exitCode !== 0);
+  const group =
+    event.kind === "agent.response"
+      ? "response"
+      : event.kind.startsWith("agent.tool")
+        ? "tool"
+        : "";
+  return (
+    <article
+      className={
+        "streamEvent " + group + (failed ? " failed" : "")
+      }
+    >
+      <div className="streamEventHead">
+        <span className="streamEventDot" />
+        <strong>{label}</strong>
+        {event.kind === "agent.tool_result" && (
+          <em className={failed ? "danger" : ""}>
+            {event.detail?.exitCode != null
+              ? "退出码 " + event.detail.exitCode
+              : event.detail?.status || ""}
+          </em>
+        )}
+        <small>{date(event.at)}</small>
+      </div>
+      {body ? (
+        <p className="streamBubble">{body}</p>
+      ) : preview ? (
+        <div className="streamSummary">{preview}</div>
+      ) : null}
+      {event.detail != null && !body && (
+        <details className="streamRaw">
+          <summary>查看详情</summary>
+          <pre>{JSON.stringify(event.detail, null, 2)}</pre>
+        </details>
+      )}
+    </article>
+  );
+}
+
+function AgentStream({ id, node, title, onClose }) {
+  const { runtime } = useApp();
+  const [page, setPage] = useState(1);
+  const [state, setState] = useState({
+    items: [],
+    total: 0,
+    page: 1,
+    pages: 1,
+    loading: true,
+    error: "",
+  });
+  const body = useRef();
+  useEffect(() => {
+    setPage(1);
+  }, [id, node]);
+  useEffect(() => {
+    let live = true;
+    setState((current) => ({ ...current, loading: true, error: "" }));
+    request({ op: "runtime_events", id, node, page, limit: 50 })
+      .then((result) => {
+        if (!live) return;
+        setState({
+          items: result.items || [],
+          total: result.total || 0,
+          page: result.page || page,
+          pages: result.pages || 1,
+          loading: false,
+          error: "",
+        });
+      })
+      .catch((error) => {
+        if (live)
+          setState((current) => ({
+            ...current,
+            loading: false,
+            error: error.message,
+          }));
+      });
+    return () => {
+      live = false;
+    };
+  }, [id, node, page, runtime.data]);
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+  }, [page, node]);
+  useEffect(() => {
+    const close = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [onClose]);
+  return createPortal(
+    <>
+      <div className="agentStreamShade" onClick={onClose} />
+      <section
+        className="agentStreamPanel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Agent 消息流"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="agentStreamHead">
+          <div>
+            <span className="agentStreamIcon">
+              <MessageSquare size={17} />
+            </span>
+            <span>
+              <strong>Agent 消息流</strong>
+              <small>
+                {title} · 共 {state.total} 条
+              </small>
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon"
+            onClick={onClose}
+            aria-label="关闭消息流"
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div className="agentStreamBody" ref={body}>
+          {state.error && <p className="danger">{state.error}</p>}
+          {state.loading && !state.items.length && (
+            <div className="streamEmpty">
+              <LoaderCircle size={16} className="spinning" />
+              正在读取消息流…
+            </div>
+          )}
+          {!state.loading &&
+            !state.items.length &&
+            !state.error && (
+              <div className="streamEmpty">当前节点暂无消息</div>
+            )}
+          {state.items.map((event) => (
+            <StreamEvent key={event.seq} event={event} />
+          ))}
+        </div>
+        <footer className="agentStreamFoot">
+          <small>
+            {state.loading
+              ? "同步中…"
+              : `第 ${state.page} / ${state.pages} 页 · 每页 50 条`}
+          </small>
+          <div className="spacer" />
+          <button
+            type="button"
+            disabled={page <= 1 || state.loading}
+            onClick={() => setPage(1)}
+          >
+            最早
+          </button>
+          <button
+            type="button"
+            disabled={page <= 1 || state.loading}
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+          >
+            <ChevronLeft size={14} />
+            上一页
+          </button>
+          <button
+            type="button"
+            disabled={page >= state.pages || state.loading}
+            onClick={() =>
+              setPage((current) => Math.min(state.pages, current + 1))
+            }
+          >
+            下一页
+            <ChevronRight size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={page >= state.pages || state.loading}
+            onClick={() => setPage(state.pages)}
+          >
+            最新
+          </button>
+        </footer>
+      </section>
+    </>,
+    document.body,
+  );
+}
+
+function WorkNode({ node, onOpen }) {
+  const metrics = node.metrics || {};
+  const duration =
+    node.startedAt && node.finishedAt
+      ? Math.max(0, node.finishedAt - node.startedAt)
+      : null;
+  return (
+    <button
+      type="button"
+      className={`workNode ${node.status || ""}`}
+      onClick={onOpen}
+    >
+      <span className="workNodeRail">
+        <i />
+      </span>
+      <span className="workNodeMain">
+        <span className="workNodeHead">
+          <strong>{node.label}</strong>
+          <em className={`workNodeStatus ${node.status || ""}`}>
+            {workNodeStatus[node.status] || node.status}
+          </em>
+        </span>
+        <span className="workNodeMeta">
+          {node.startedAt && <span>{date(node.startedAt)}</span>}
+          {duration != null && <span>耗时 {duration} 秒</span>}
+          <span>{node.eventCount || 0} 条消息</span>
+          {metrics.tools > 0 && <span>{metrics.tools} 次工具调用</span>}
+          {metrics.responses > 0 && <span>{metrics.responses} 条响应</span>}
+          {metrics.checks > 0 && <span>{metrics.checks} 项验证</span>}
+          {metrics.conflicts > 0 && <span>{metrics.conflicts} 次冲突</span>}
+        </span>
+        {node.summary && (
+          <span className="workNodeSummary">{node.summary}</span>
+        )}
+      </span>
+      <ChevronRight size={16} />
+    </button>
+  );
+}
+
 export function Agent({ id }) {
   const {
     runtime: { data },
   } = useApp();
   const { value, error } = useQuery({ op: "runtime_detail", id });
   const [act, pending] = useAction();
+  const [stream, setStream] = useState(null);
   if (error || !value) return <p>{error || "正在加载…"}</p>;
-  const { run: r, plan } = value;
+  const { run: r, plan, nodes = [] } = value;
   const approval = data?.approvals.find((a) => a.run === id);
   return (
     <>
@@ -824,17 +941,11 @@ export function Agent({ id }) {
             )}
         </div>
         <p>
-          {r.project} · {subject(r)}
+          {r.project} · {r.subject}
         </p>
         <small>
           入队 {date(r.created)} · 已领取 {r.attempt} 次
-          {r.scenario === "codex"
-            ? r.cleaned
-              ? " · 工作区已清理"
-              : r.merged
-                ? " · 已合并"
-                : ""
-            : " · 演练未创建 worktree"}
+          {r.cleaned ? " · 工作区已清理" : r.merged ? " · 已合并" : ""}
         </small>
         {r.started && (
           <small>
@@ -848,18 +959,14 @@ export function Agent({ id }) {
         )}
         {r.resumeAt && <p>预计 {date(r.resumeAt)} 恢复</p>}
         {r.response && <p>{r.response}</p>}
-        {r.scenario === "codex" && (
-          <p>
-            {plan.input.repo} · {plan.input.branch} ·{" "}
-            {plan.input.approval ? "合并前审批" : "自动合并"}
-          </p>
-        )}
-        {r.scenario === "codex" && (
-          <details>
-            <summary>修复要求</summary>
-            <pre>{plan.input.prompt}</pre>
-          </details>
-        )}
+        <p>
+          {plan.input.repo} · {plan.input.branch} ·{" "}
+          {plan.input.approval ? "合并前审批" : "自动合并"}
+        </p>
+        <details>
+          <summary>修复要求</summary>
+          <pre>{plan.input.prompt}</pre>
+        </details>
         {r.stage === "waiting_clean" && (
           <p>原工作区有修改或已切换分支，系统每 10 秒重新检查。</p>
         )}
@@ -872,47 +979,52 @@ export function Agent({ id }) {
         {r.report && <p>本地报告{reports[r.report]}</p>}
       </div>
       {approval && <Approval item={approval} />}
-      <div className="rtCard">
-        <strong>事件时间线</strong>
-        {value.events.map((e, i) => (
-          <details key={i}>
-            <summary>
-              {date(e.at)}　{events[e.kind] || e.kind}
-              {e.kind === "agent.tool" && (
-                <span className="rtCommand">
-                  {" "}
-                  {e.detail.command ||
-                    e.detail.paths?.join("、") ||
-                    e.detail.path ||
-                    e.detail.name}
-                </span>
-              )}
-              {e.kind === "agent.tool_result" && (
-                <span className={e.detail.status === "failed" ? "danger" : ""}>
-                  {" "}
-                  ·{" "}
-                  {e.detail.exitCode != null
-                    ? "退出码 " + e.detail.exitCode
-                    : e.detail.status}
-                </span>
-              )}
-              {e.detail?.files && <span> · {e.detail.files.join("、")}</span>}
-              {e.kind === "merge.conflict" && (
-                <span> · {e.detail.conflicts.join("、")}</span>
-              )}
-            </summary>
-            <pre>
-              {typeof e.detail === "string"
-                ? e.detail
-                : JSON.stringify(e.detail, null, 2)}
-            </pre>
-          </details>
-        ))}
-        <details>
+      <div className="rtCard workNodes">
+        <div className="workNodesHead">
+          <div>
+            <strong>工作节点</strong>
+            <small>
+              {nodes.length} 个节点 · 共 {value.eventCount || 0} 条消息
+            </small>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setStream({ id: "all", title: "全部消息流" })
+            }
+          >
+            <MessageSquare size={15} />
+            全部消息流
+          </button>
+        </div>
+        {nodes.length ? (
+          <div className="workNodeList">
+            {nodes.map((node) => (
+              <WorkNode
+                key={node.id}
+                node={node}
+                onOpen={() =>
+                  setStream({ id: node.id, title: node.label })
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="workNodesEmpty">暂无工作节点</p>
+        )}
+        <details className="workSnapshot">
           <summary>运行快照</summary>
           <pre>{JSON.stringify(plan, null, 2)}</pre>
         </details>
       </div>
+      {stream && (
+        <AgentStream
+          id={id}
+          node={stream.id}
+          title={stream.title}
+          onClose={() => setStream(null)}
+        />
+      )}
     </>
   );
 }

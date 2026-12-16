@@ -107,7 +107,14 @@ fn deliver(tx: &Transaction, at: i64) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, event, n, outcome, scenario) in rows {
-        let status = if scenario != "report_failure" {
+        #[cfg(test)]
+        let simulated_failure = scenario == "report_failure";
+        #[cfg(not(test))]
+        let simulated_failure = {
+            let _ = scenario;
+            false
+        };
+        let status = if !simulated_failure {
             "sent"
         } else if n >= 3 {
             "failed"
@@ -188,7 +195,7 @@ pub(super) fn request(
         if evidence.is_some() {
             "合并等待审批"
         } else {
-            "演练等待审批"
+            "等待审批"
         },
     )
 }
@@ -382,44 +389,76 @@ fn advance(tx: &Transaction, owner: &str, at: i64) -> Result<()> {
         if plan["executor"] == "codex" {
             continue;
         }
-        ensure!(plan["executor"] == "rehearsal", "未知的执行器");
-        let scenario: Scenario = serde_json::from_value(plan["scenario"].clone())?;
-        if at < started + 3 {
-            tx.execute("UPDATE agent_runs SET heartbeat=?,lease_until=? WHERE id=? AND lease_owner=? AND revision=?",
-                params![at,at+LEASE,id,owner,rev])?;
-            continue;
+        #[cfg(test)]
+        advance_test(tx, owner, at, &id, rev, &provider, attempt, started, &plan)?;
+        #[cfg(not(test))]
+        {
+            let _ = (owner, at, attempt, started, &provider, &plan);
+            finish(
+                tx,
+                &id,
+                rev,
+                Outcome::Failed("unsupported_executor"),
+                at,
+            )?;
         }
-        let response = match scenario {
-            Scenario::Approval if attempt == 1 => "已生成模拟候选，等待审批。",
-            Scenario::Cooldown if attempt == 1 => "模拟额度不足，等待共享额度恢复。",
-            Scenario::Failure => "模拟验证未通过。",
-            Scenario::Timeout => "模拟运行时限已耗尽。",
-            _ => "演练完成，未调用模型、修改代码或发送外部消息。",
-        };
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn advance_test(
+    tx: &Transaction,
+    owner: &str,
+    at: i64,
+    id: &str,
+    rev: i64,
+    provider: &str,
+    attempt: i64,
+    started: i64,
+    plan: &Value,
+) -> Result<()> {
+    ensure!(plan["executor"] == "test", "未知的执行器");
+    let scenario: Scenario = serde_json::from_value(plan["scenario"].clone())?;
+    if at < started + 3 {
         tx.execute(
-            "UPDATE agent_runs SET response=? WHERE id=? AND revision=? AND lease_owner=?",
-            params![response, id, rev, owner],
+            "UPDATE agent_runs SET heartbeat=?,lease_until=? WHERE id=? AND lease_owner=? AND revision=?",
+            params![at, at + LEASE, id, owner, rev],
         )?;
-        emit(tx, Some(&id), "agent.response", json!(response), at)?;
-        match scenario {
-            Scenario::Approval if attempt == 1 => request(tx, &id, rev, at, None)?,
-            Scenario::Cooldown if attempt == 1 => {
-                tx.execute(
-                    "INSERT INTO provider_capacity VALUES(?,?) ON CONFLICT(provider)
-                    DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)",
-                    params![provider, at + 30],
-                )?;
-                release(tx, &id, "provider_usage_limit", at)?;
-                tx.execute(
-                    "UPDATE agent_runs SET phase='queued_resume',lease_owner=NULL,lease_until=NULL,
-                    revision=revision+1 WHERE id=? AND revision=? AND phase='running'",
-                    params![id, rev],
-                )?;
-            }
-            Scenario::Failure => finish(tx, &id, rev, Outcome::Failed("verification_failed"), at)?,
-            Scenario::Timeout => finish(tx, &id, rev, Outcome::Failed("wall_time_limit"), at)?,
-            _ => finish(tx, &id, rev, Outcome::Succeeded, at)?,
+        return Ok(());
+    }
+    let response = match scenario {
+        Scenario::Approval if attempt == 1 => "已生成模拟候选，等待审批。",
+        Scenario::Cooldown if attempt == 1 => "模拟额度不足，等待共享额度恢复。",
+        Scenario::Failure => "模拟验证未通过。",
+        Scenario::Timeout => "模拟运行时限已耗尽。",
+        Scenario::Codex => "Codex 任务由独立工作器执行。",
+        _ => "模拟执行完成。",
+    };
+    tx.execute(
+        "UPDATE agent_runs SET response=? WHERE id=? AND revision=? AND lease_owner=?",
+        params![response, id, rev, owner],
+    )?;
+    emit(tx, Some(id), "agent.response", json!(response), at)?;
+    match scenario {
+        Scenario::Approval if attempt == 1 => request(tx, id, rev, at, None)?,
+        Scenario::Cooldown if attempt == 1 => {
+            tx.execute(
+                "INSERT INTO provider_capacity VALUES(?,?) ON CONFLICT(provider)
+                DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)",
+                params![provider, at + 30],
+            )?;
+            release(tx, id, "provider_usage_limit", at)?;
+            tx.execute(
+                "UPDATE agent_runs SET phase='queued_resume',lease_owner=NULL,lease_until=NULL,
+                revision=revision+1 WHERE id=? AND revision=? AND phase='running'",
+                params![id, rev],
+            )?;
         }
+        Scenario::Failure => finish(tx, id, rev, Outcome::Failed("verification_failed"), at)?,
+        Scenario::Timeout => finish(tx, id, rev, Outcome::Failed("wall_time_limit"), at)?,
+        _ => finish(tx, id, rev, Outcome::Succeeded, at)?,
     }
     Ok(())
 }

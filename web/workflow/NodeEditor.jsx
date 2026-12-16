@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Trash2, ArrowRight, HelpCircle } from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
+import { effortLabel } from "../shared/effort";
 import { MemberPicker } from "../cards/MemberPicker";
 import { specs } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
@@ -16,6 +17,7 @@ export function NodeEditor({ selected }) {
     f = w.flow;
   const [draft, set] = useState(f);
   const [text, write] = useState(selected.text || "");
+  const [owner, writeOwner] = useState(selected.owner || "");
   const [dataInfo, showData] = useState(null);
   const [scenario, setScenario] = useState("success");
   const [help, showHelp] = useState(false);
@@ -100,7 +102,14 @@ export function NodeEditor({ selected }) {
         graph: {
           ...g,
           nodes: g.nodes.map((a) =>
-            a.id === n.id ? { ...n, text, policy: nextPolicy } : a,
+            a.id === n.id
+              ? {
+                  ...n,
+                  text,
+                  owner: k === "transition" ? owner.trim() : n.owner || "",
+                  policy: nextPolicy,
+                }
+              : a,
           ),
         },
       })
@@ -202,6 +211,8 @@ export function NodeEditor({ selected }) {
               transition
               text={text}
               write={write}
+              owner={owner}
+              writeOwner={writeOwner}
             />
           ) : k === "skip" ? (
             <p>执行至此时结束当前分支。</p>
@@ -224,7 +235,11 @@ export function NodeEditor({ selected }) {
                 <>
                   <p>
                     使用 {names.codex} · {s.apps.codex?.model || "当前路由模型"}
-                    （中等）在独立工作区开发并测试。Git 自动合并，遇到冲突由
+                    （
+                    {s.apps.codex?.effort
+                      ? effortLabel(s.apps.codex.effort)
+                      : "默认思考程度"}
+                    ）在独立工作区开发并测试。Git 自动合并，遇到冲突由
                     Agent 解决。完成后走「完成」分支，执行失败走「错误」分支。
                   </p>
                   <label>

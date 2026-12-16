@@ -48,6 +48,8 @@ pub struct Node {
     pub y: f64,
     #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     #[serde(default, skip_serializing_if = "NodePolicy::is_empty")]
     pub policy: NodePolicy,
 }
@@ -91,6 +93,7 @@ impl Graph {
                 x: layout[i][0].as_f64().unwrap_or(x as f64),
                 y: layout[i][1].as_f64().unwrap_or(y as f64),
                 text: String::new(),
+                owner: String::new(),
                 policy: NodePolicy::default(),
             });
         }
@@ -157,6 +160,7 @@ impl Graph {
                 ) && !n.id.is_empty()
                     && ids.insert(&n.id)
                     && n.text.len() < 8000
+                    && n.owner.len() <= 128
                     && n.x.abs() < 100000.
                     && n.y.abs() < 100000.,
                 "节点类型、标识或内容无效"
@@ -472,5 +476,22 @@ mod tests {
                 .iter()
                 .any(|v| v["message"].as_str().unwrap_or("").contains("TMM"))
         );
+    }
+
+    #[test]
+    fn transition_node_round_trips_optional_owner() {
+        let node: Node = serde_json::from_value(json!({
+            "id":"s","kind":"transition","x":0,"y":0,"text":"resolved","owner":"郭俊宏"
+        }))
+        .unwrap();
+        assert_eq!(node.owner, "郭俊宏");
+        let saved = serde_json::to_value(&node).unwrap();
+        assert_eq!(saved["owner"], "郭俊宏");
+        let legacy: Node = serde_json::from_value(json!({
+            "id":"s2","kind":"transition","x":0,"y":0,"text":"resolved"
+        }))
+        .unwrap();
+        assert!(legacy.owner.is_empty());
+        assert!(serde_json::to_value(&legacy).unwrap().get("owner").is_none());
     }
 }

@@ -129,7 +129,15 @@ export function BoardPreview({ source, project }) {
     </div>
   );
 }
-export function BoardFields({ draft: d, set, transition, write, text }) {
+export function BoardFields({
+  draft: d,
+  set,
+  transition,
+  write,
+  text,
+  owner = "",
+  writeOwner,
+}) {
   const { s, open } = useApp();
   const meta = useMeta(s.apps[d.source] ? d.source : null, d.project);
   const types = meta.types || [];
@@ -165,6 +173,21 @@ export function BoardFields({ draft: d, set, transition, write, text }) {
             {items}
           </select>
         </label>
+        <label>
+          更改处理人（可选）
+          <input
+            value={owner}
+            placeholder={
+              d.source === "jira"
+                ? "Jira 账号 ID（accountId），留空不修改"
+                : "TAPD 用户名（current_owner），留空不修改"
+            }
+            onChange={(e) => writeOwner?.(e.target.value)}
+          />
+        </label>
+        <small className="fieldHint">
+          填写后会在流转状态时一并更新处理人；留空则只修改状态。
+        </small>
         {text && meta.links && (
           <p>
             允许的起点　
@@ -185,7 +208,7 @@ export function BoardFields({ draft: d, set, transition, write, text }) {
           {d.source === "jira"
             ? "根据当前事项的可用转换查找唯一目标。"
             : "根据项目工作流规则验证起点与终点。"}{" "}
-          缺少必填项时停止，建议放在人工审批后。
+          配置处理人后还会同步修改负责人，缺少必填项时停止，建议放在人工审批后。
         </p>
       </>
     );

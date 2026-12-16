@@ -23,6 +23,148 @@ fn finished_run_remains_recoverable_after_wait_ack() {
     assert!(db.finished_run(&id).unwrap().is_some());
 }
 
+#[test]
+fn runtime_detail_returns_compact_work_nodes_and_paginates_messages() {
+    let db = Runtime::memory();
+    let id = add(&db, "p", "flow", "subject", "1", Scenario::Codex, "codex");
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE agent_runs SET phase='finished',outcome='succeeded',ended=1000 WHERE id=?",
+            [&id],
+        )?;
+        emit(tx, Some(&id), "run.running", Value::Null, 1)?;
+        emit(
+            tx,
+            Some(&id),
+            "prepare_worktree",
+            json!({"branch":"main","base":"abcdef1234567890"}),
+            2,
+        )?;
+        emit(
+            tx,
+            Some(&id),
+            "agent.response",
+            json!("开始检查项目"),
+            3,
+        )?;
+        for index in 0..120 {
+            emit(
+                tx,
+                Some(&id),
+                "agent.tool",
+                json!({"command":format!("command {index}")}),
+                10 + index * 2,
+            )?;
+            emit(
+                tx,
+                Some(&id),
+                "agent.tool_result",
+                json!({"exitCode":0,"status":"completed"}),
+                11 + index * 2,
+            )?;
+        }
+        emit(
+            tx,
+            Some(&id),
+            "agent.response",
+            json!("修复完成"),
+            300,
+        )?;
+        emit(tx, Some(&id), "commit_candidate", Value::Null, 301)?;
+        emit(tx, Some(&id), "git.candidate", json!("candidate123"), 302)?;
+        emit(tx, Some(&id), "prepare_merge", json!("candidate123"), 303)?;
+        emit(
+            tx,
+            Some(&id),
+            "verify",
+            json!({"checks":["check one","check two"]}),
+            304,
+        )?;
+        emit(
+            tx,
+            Some(&id),
+            "merge",
+            json!({"commit":"merge1234567890"}),
+            305,
+        )?;
+        emit(tx, Some(&id), "cleanup_worktree", Value::Null, 306)?;
+        emit(
+            tx,
+            Some(&id),
+            "git.cleanup",
+            json!({"removed":true}),
+            307,
+        )?;
+        emit(
+            tx,
+            Some(&id),
+            "run.outcome",
+            json!({"status":"succeeded","durationMs":43000}),
+            308,
+        )?;
+        emit(
+            tx,
+            Some(&id),
+            "report.delivery",
+            json!({"status":"sent"}),
+            309,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let conn = db.db().unwrap();
+    let detail = api::detail(&conn, &id).unwrap();
+    assert!(detail.get("events").is_none());
+    assert_eq!(detail["eventCount"], 254);
+    let ids: Vec<_> = detail["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "queue",
+            "prepare",
+            "agent",
+            "candidate",
+            "merge",
+            "cleanup",
+            "outcome"
+        ]
+    );
+    let agent_node = detail["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "agent")
+        .unwrap();
+    assert_eq!(agent_node["eventCount"], 242);
+    assert_eq!(agent_node["metrics"]["responses"], 2);
+    assert_eq!(agent_node["metrics"]["tools"], 120);
+    assert_eq!(agent_node["summary"], "修复完成");
+    assert_eq!(agent_node["status"], "succeeded");
+
+    let page = api::events_page(
+        &conn,
+        &json!({"id":id,"node":"agent","page":1,"limit":50}),
+    )
+    .unwrap();
+    assert_eq!(page["total"], 242);
+    assert_eq!(page["pages"], 5);
+    assert_eq!(page["items"].as_array().unwrap().len(), 50);
+    let last_page = api::events_page(
+        &conn,
+        &json!({"id":id,"node":"agent","page":5,"limit":50}),
+    )
+    .unwrap();
+    assert_eq!(last_page["items"].as_array().unwrap().len(), 42);
+    let all = api::events_page(&conn, &json!({"id":id,"node":"all","page":1,"limit":50}))
+        .unwrap();
+    assert_eq!(all["total"], 254);
+}
+
 fn add(
     db: &Runtime,
     project: &str,
@@ -322,73 +464,6 @@ fn stale_runtime_cache_is_deleted_and_rebuilt() {
 }
 
 #[test]
-fn scan_backpressure_replay_and_cache_rebuild_do_not_lose_events() {
-    let mut s = Service {
-        data: Data::load(json!({"projects":{"tapd/45336192":"/fixture"}}), None).unwrap(),
-        root: ".".into(),
-        store: store::Store::memory().unwrap(),
-        runtime: Arc::new(Runtime::memory()),
-        im: None,
-        ticket: None,
-        tests: vec![],
-        cache_reset: false,
-    };
-    let sync = |store: &store::Store, ids: &[&str]| {
-        let rows = ids
-            .iter()
-            .map(|id| boards::Row {
-                id: id.to_string(),
-                title: "bug".into(),
-                issue_type: "bug".into(),
-                status: "new".into(),
-                created: 100,
-                modified: 120,
-            })
-            .collect::<Vec<_>>();
-        store.sync_project("tapd", "45336192", &rows, 100).unwrap();
-    };
-    sync(&s.store, &[]);
-    sync(&s.store, &["a", "b"]);
-    let scan = json!({"op":"runtime_scan","uid":s.data.works[0].uid,"project":"tapd/45336192","revision":0,"scenario":"success"});
-    s.runtime
-        .db()
-        .unwrap()
-        .execute(
-            "INSERT INTO project_queues(project,max_pending) VALUES('tapd/45336192',1)",
-            [],
-        )
-        .unwrap();
-    assert_eq!(api::route(&s, &scan, 1).unwrap()["full"], true);
-    assert_eq!(scalar(&s.runtime, "SELECT count(*) FROM agent_runs"), 1);
-    s.runtime.tick(1, 2).unwrap();
-    s.runtime.tick(4, 2).unwrap();
-    assert_eq!(api::route(&s, &scan, 5).unwrap()["count"], 1);
-    assert_eq!(s.data.works[0].event_cursor, 0);
-    s.runtime
-        .db()
-        .unwrap()
-        .execute_batch(
-            "UPDATE project_queues SET max_pending=100; UPDATE scan_cursors SET cursor=0",
-        )
-        .unwrap();
-    api::route(&s, &scan, 6).unwrap();
-    assert_eq!(scalar(&s.runtime, "SELECT count(*) FROM agent_runs"), 2);
-    s.store = store::Store::memory().unwrap();
-    sync(&s.store, &[]);
-    sync(&s.store, &["c"]);
-    assert_eq!(api::route(&s, &scan, 7).unwrap()["count"], 1);
-    assert_eq!(scalar(&s.runtime, "SELECT count(*) FROM agent_runs"), 3);
-    let page = api::route(
-        &s,
-        &json!({"op":"runtime_list","project":"tapd/45336192","filter":"queued"}),
-        7,
-    )
-    .unwrap();
-    assert_eq!(page["total"], 2);
-    assert_eq!(page["items"][0]["subject"], "b");
-}
-
-#[test]
 fn rejection_and_cancellation_cannot_resume_or_be_replayed() {
     for action in ["decline", "cancel"] {
         let db = Runtime::memory();
@@ -447,6 +522,7 @@ async fn real_codex_transport() {
             &ws,
             "把 example.txt 中的 HELLO 修改为 WORLD。必须执行 node --version 和 git status --short，并用 node 实际断言结果。",
             cli::DEFAULT_MODEL,
+            "high",
             |kind, v| {
                 if kind=="agent.tool_result" && v["exitCode"]==0 && v["command"].as_str().is_some_and(|s|s.contains("node")) { ran_node=true; }
                 if kind != "heartbeat" {
@@ -511,6 +587,27 @@ async fn queued_merge(conflict: bool) {
     git(&["commit", "-qm", "baseline"]);
     let mut old = git(&["rev-parse", "HEAD"]);
     let runtime = Arc::new(Runtime::memory());
+    let (model, effort) = cli::resolve_config("", "").await.unwrap();
+    let mut work = Work {
+        uid: "workflow/test-repair".into(),
+        ..Default::default()
+    };
+    work.flow.name = "合并恢复验证".into();
+    work.flow.source = "tapd".into();
+    work.flow.project = "123".into();
+    let bug = json!({"id":"TEST-1","modified":"version-1"});
+    let id = runtime
+        .repair_with_policy(
+            &work,
+            repo.to_str().unwrap(),
+            &bug,
+            "修改 app.js 中的 value 常量，从 10 改成 20，不改其他内容。执行 node --check app.js 验证。",
+            conflict,
+            AgentPolicy::default(),
+            &model,
+            &effort,
+        )
+        .unwrap();
     let svc = Service {
         data: Data::load(json!({"projects":{"tapd/123":repo}}), None).unwrap(),
         root,
@@ -521,20 +618,12 @@ async fn queued_merge(conflict: bool) {
         tests: vec![],
         cache_reset: false,
     };
-    let job = api::route(
-        &svc,
-        &json!({"op":"runtime_repair","project":"tapd/123","token":uid(),"path":repo,
-        "prompt":"修改 app.js 中的 value 常量，从 10 改成 20，不改其他内容。执行 node --check app.js 验证。","approveMerge":conflict}),
-        now() as i64,
-    )
-    .unwrap();
     let state = Arc::new(Mutex::new(svc));
-    let id = job["id"].as_str().unwrap();
     let mut approvals = 0;
     for _ in 0..210 {
         runtime.tick(now() as i64, 2).unwrap();
         runtime.dispatch(&state).unwrap();
-        if phase(&runtime, id) == "waiting_approval" {
+        if phase(&runtime, &id) == "waiting_approval" {
             assert!(conflict && approvals < 2);
             assert_eq!(git(&["rev-parse", "HEAD"]), old);
             let decision = pending(&runtime);
@@ -562,7 +651,7 @@ async fn queued_merge(conflict: bool) {
                 .unwrap();
             approvals += 1;
         }
-        if phase(&runtime, id) == "finished" {
+        if phase(&runtime, &id) == "finished" {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

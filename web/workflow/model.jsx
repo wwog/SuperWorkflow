@@ -17,7 +17,12 @@ import { scheduled } from "./schedule";
 import { defaultCard } from "../cards/model";
 export const specs = {
   timer: ["触发器", CalendarClock, "orange", "按周期或手动运行"],
-  issue: ["缺陷扫描", Box, "tapd", "读取 TAPD 或 Jira 事项"],
+  issue: [
+    "缺陷扫描",
+    Box,
+    "tapd",
+    "读取当前账户或未分配处理人的 TAPD / Jira 事项",
+  ],
   condition: ["变更判断", Split, "purple", "按状态和变更分支"],
   check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
   approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
@@ -29,7 +34,12 @@ export const specs = {
   ],
   prompt: ["修复提示词", FileCheck2, "purple", "生成可复制的提示词"],
   note: ["备注", StickyNote, "orange", "将说明写入运行记录"],
-  transition: ["状态流转", ArrowRightLeft, "mint", "更新看板状态"],
+  transition: [
+    "状态流转",
+    ArrowRightLeft,
+    "mint",
+    "更新看板状态，可同时更改处理人",
+  ],
   send: ["发送卡片", MessageSquare, "mint", "将缺陷汇总到 TMM 会话"],
   record: ["记录结果", FileCheck2, "mint", "保存本次处理结果"],
   skip: ["跳过本次", SkipForward, "", "结束当前分支"],

@@ -340,14 +340,21 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
         }
         "check" => data["check"] = sample_check(success),
         "transition" if !node.text.trim().is_empty() => {
+            let target = node.text.trim();
+            let owner = node.owner.trim();
             if data["issue"].is_object() {
-                data["issue"]["status"] = json!(node.text.trim());
+                data["issue"]["status"] = json!(target);
+                if !owner.is_empty() {
+                    data["issue"]["owner"] = json!(owner);
+                }
             }
-            if let Some(first) = data["issues"]
-                .as_array_mut()
-                .and_then(|items| items.first_mut())
-            {
-                first["status"] = json!(node.text.trim());
+            if let Some(items) = data["issues"].as_array_mut() {
+                for issue in items {
+                    issue["status"] = json!(target);
+                    if !owner.is_empty() {
+                        issue["owner"] = json!(owner);
+                    }
+                }
             }
         }
         "prompt" => {
@@ -745,7 +752,7 @@ pub fn node_doc(kind: &str) -> Value {
         "issue" => {
             sections.push(json!({
                 "title": "读取并归一化问题",
-                "body": "从 TAPD 或 Jira 读取匹配事件后，服务端会补齐固定字段：id、title、description、status、owner、assets 等。下游不需要判断看板品牌，字段始终为同一结构。",
+                "body": "从 TAPD 或 Jira 读取匹配事件后，服务端会补齐固定字段：id、title、description、status、owner、assets 等。自动扫描只处理负责人为当前登录账户或未分配负责人的事项；下游不需要判断看板品牌，字段始终为同一结构。",
                 "examples": [
                     doc_example("直接引用当前问题", "text", "{issue.id} · {issue.title}"),
                     doc_example("遍历全部问题", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.owner}</p>{{/each}}")
@@ -815,10 +822,10 @@ pub fn node_doc(kind: &str) -> Value {
         "transition" => {
             sections.push(json!({
                 "title": "更新当前问题状态",
-                "body": "状态流转成功后，服务端会同步更新 issue.status 与 issues 中对应项，后续节点读到的是流转后的状态。",
+                "body": "状态流转成功后，服务端会同步更新 issue.status 与 issues 中对应项；配置处理人时同时更新 issue.owner 与 issues[].owner，后续节点读到的是流转后的状态和处理人。",
                 "examples": []
             }));
-            "更新 issue.status 与 issues 中对应项。"
+            "更新 issue.status 与 issues 中对应项，配置处理人时同步更新 owner。"
         }
         "approval" => {
             sections.push(json!({
@@ -852,6 +859,9 @@ pub fn node_doc(kind: &str) -> Value {
     if matches!(kind, "send" | "record") {
         tips.push("旧版 {bug.title}、{bugs[0].title} 与 bug/bugs 循环仍兼容；新模板建议使用 issue/issues。");
         tips.push("布尔字段在模板中显示为「是」或「否」，数组默认用顿号连接。");
+    }
+    if kind == "issue" {
+        tips.push("自动扫描仅处理处理人为当前登录账户或处理人为空的事项；手动选择事项不受此限制。");
     }
     json!({
         "kind": kind,
@@ -1348,6 +1358,7 @@ mod tests {
                     x: 0.,
                     y: 0.,
                     text: String::new(),
+                    owner: String::new(),
                     policy: graph::NodePolicy::default(),
                 },
                 graph::Node {
@@ -1356,6 +1367,7 @@ mod tests {
                     x: 0.,
                     y: 0.,
                     text: String::new(),
+                    owner: String::new(),
                     policy: graph::NodePolicy::default(),
                 },
             ],
@@ -1389,6 +1401,44 @@ mod tests {
             true
         );
         assert_eq!(result["template"]["rendered"], "# 会话列表没有刷新\nnew");
+    }
+
+    #[test]
+    fn transition_preview_updates_status_and_owner() {
+        let flow = Flow {
+            source: "tapd".into(),
+            project: "P1".into(),
+            ..Default::default()
+        };
+        let graph = Graph {
+            nodes: vec![
+                serde_json::from_value(json!({
+                    "id":"i","kind":"issue","x":0,"y":0,"text":""
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "id":"t","kind":"transition","x":0,"y":0,
+                    "text":"resolved","owner":"郭俊宏"
+                }))
+                .unwrap(),
+            ],
+            edges: vec![graph::Edge {
+                source: "i".into(),
+                target: "t".into(),
+                port: "out".into(),
+            }],
+        };
+        let work = Work {
+            uid: "w".into(),
+            flow,
+            graph,
+            ..Default::default()
+        };
+        let result = preview(&work, Some("t"), None, None, None).unwrap();
+        assert_eq!(result["outputs"]["data"]["issue"]["status"], "resolved");
+        assert_eq!(result["outputs"]["data"]["issue"]["owner"], "郭俊宏");
+        assert_eq!(result["outputs"]["data"]["issues"][0]["status"], "resolved");
+        assert_eq!(result["outputs"]["data"]["issues"][0]["owner"], "郭俊宏");
     }
 
     #[test]

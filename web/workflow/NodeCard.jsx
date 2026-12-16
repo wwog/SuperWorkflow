@@ -58,6 +58,7 @@ export function Card({ data, selected }) {
     check: "自检",
     approval: "审批",
     repair: "Agent",
+    transition: "状态",
     send: "TMM · 22",
     record: "输出",
     prompt: "输出",
@@ -205,6 +206,16 @@ export function Card({ data, selected }) {
           <div className="branches">
             <b>是</b>
             <b>否</b>
+          </div>
+        </>
+      ) : k === "transition" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text ? "流转至 " + n.text : "选择目标状态"}
+          </button>
+          <div className="transitionOwner nodrag">
+            <span>处理人</span>
+            <b>{n.owner || "保持不变"}</b>
           </div>
         </>
       ) : (

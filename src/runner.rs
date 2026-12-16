@@ -741,11 +741,21 @@ async fn execute_node(
                 } else {
                     scan
                 };
+                let accounts = if scan.selected.is_empty() {
+                    Vec::new()
+                } else {
+                    providers::current_accounts(&f.source, b).await?
+                };
                 let next_cursor = scan.next_cursor;
                 let mut selected = vec![];
+                let mut owner_skipped = 0;
                 for matched in scan.selected {
                     let bug =
                         providers::issue(&f.source, b, &f.project, &matched.event.issue_id).await?;
+                    if !providers::owner_matches(&bug["owner"], &accounts) {
+                        owner_skipped += 1;
+                        continue;
+                    }
                     if bug["status"] != matched.event.to_status
                         || !f.matches(field(&bug, "title")?, &matched.event.to_status)
                     {
@@ -755,7 +765,11 @@ async fn execute_node(
                 }
                 let Some((event, bug)) = selected.first() else {
                     w.event_cursor = next_cursor;
-                    *msg = "数据库暂无新的匹配事项".into();
+                    *msg = if owner_skipped > 0 {
+                        "没有处理人为当前账户或空处理人的新事项".into()
+                    } else {
+                        "数据库暂无新的匹配事项".into()
+                    };
                     return Ok(NodeOutcome {
                         port: "",
                         status: "skip",
@@ -999,12 +1013,15 @@ async fn execute_node(
                     .map(|binding| binding.account.clone())
                     .unwrap_or_default(),
             };
-            let preferred = cfg
+            let (preferred, preferred_effort) = cfg
                 .apps
                 .get("codex")
-                .map(|binding| binding.model.as_str())
-                .unwrap_or(cli::DEFAULT_MODEL);
-            let model = cli::resolve_model(preferred).await?;
+                .map(|binding| {
+                    (binding.model.as_str(), binding.effort.as_str())
+                })
+                .unwrap_or((cli::DEFAULT_MODEL, ""));
+            let (model, effort) =
+                cli::resolve_config(preferred, preferred_effort).await?;
             let id = queue.repair_with_policy(
                 w,
                 &path,
@@ -1013,8 +1030,9 @@ async fn execute_node(
                 approval,
                 policy,
                 &model,
+                &effort,
             )?;
-            j.trace.push(format!("Agent {id} · {model} · medium"));
+            j.trace.push(format!("Agent {id} · {model} · {effort}"));
             *msg = format!("已提交 Agent 队列 · {id}");
             j.output = format!("Agent {id} 已入队，等待隔离工作区执行");
             j.repair_status = "running".into();
@@ -1037,12 +1055,19 @@ async fn execute_node(
         }
         "transition" => {
             cfg.bound(f, root)?;
-            let updated = boards::transition(f, &cfg.apps[&f.source], &j.bug, &n.text).await?;
-            db.update_issue_status(&f.source, &f.project, &f.id, &n.text, now())?;
+            let target = n.text.trim();
+            let owner = n.owner.trim();
+            let updated =
+                boards::transition(f, &cfg.apps[&f.source], &j.bug, target, owner).await?;
+            db.update_issue_status(&f.source, &f.project, &f.id, target, now())?;
             j.bug = updated;
             j.bugs = vec![j.bug.clone()];
             j.bugs[0]["event"] = json!(j.event);
-            *msg = format!("状态已流转至 {}", n.text);
+            *msg = if owner.is_empty() {
+                format!("状态已流转至 {target}")
+            } else {
+                format!("状态已流转至 {target}，处理人已更新为 {owner}")
+            };
             j.trace.push(msg.clone());
             "状态流转"
         }

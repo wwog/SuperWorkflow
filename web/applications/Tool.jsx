@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
+import { effortLabel } from "../shared/effort";
 import { has } from "../workflow/model";
 function versionNumber(text) {
   return text?.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || "";
@@ -32,8 +33,10 @@ export function Version({ app, installed, info, onStatus }) {
 export function Tool({ app, installing, install, bind }) {
   const { s, toast } = useApp();
   const installed = s.installed[app];
-  const saved = s.apps[app]?.model || "";
-  const [model, select] = useState(saved);
+  const savedModel = s.apps[app]?.model || "";
+  const savedEffort = s.apps[app]?.effort || "";
+  const [model, select] = useState(savedModel);
+  const [effort, selectEffort] = useState(savedEffort);
   const [models, setModels] = useState([]);
   const [error, fail] = useState("");
   const [latest, setLatest] = useState(null);
@@ -46,10 +49,21 @@ export function Tool({ app, installing, install, bind }) {
     setModels([]);
     fail("");
     request({ op: "models", app })
-      .then(({ models }) => {
+      .then(({ models: list }) => {
         if (!live) return;
-        setModels(models);
-        select((old) => (models.includes(old) ? old : models[0] || ""));
+        const normalized = (list || []).map((item) =>
+          typeof item === "string"
+            ? { id: item, defaultEffort: "", efforts: [] }
+            : item,
+        );
+        setModels(normalized);
+        select((old) =>
+          normalized.some((item) => item.id === old)
+            ? old
+            : normalized.some((item) => item.id === savedModel)
+              ? savedModel
+              : normalized[0]?.id || "",
+        );
       })
       .catch((e) => {
         if (live) fail(e.message);
@@ -58,6 +72,35 @@ export function Tool({ app, installing, install, bind }) {
       live = false;
     };
   }, [app, runnable, revision]);
+  useEffect(() => {
+    const option = models.find((item) => item.id === model);
+    if (!option) return;
+    const levels = option.efforts || [];
+    selectEffort((current) => {
+      if (!levels.length) return "";
+      if (levels.some((item) => item.id === current)) return current;
+      if (levels.some((item) => item.id === savedEffort)) return savedEffort;
+      if (levels.some((item) => item.id === option.defaultEffort))
+        return option.defaultEffort;
+      return levels[0]?.id || "";
+    });
+  }, [models, model, savedEffort]);
+  const selectedModel = models.find((item) => item.id === model);
+  const efforts = selectedModel?.efforts || [];
+  const selectedEffort = efforts.find((item) => item.id === effort);
+  function changeModel(next) {
+    select(next);
+    const option = models.find((item) => item.id === next);
+    const levels = option?.efforts || [];
+    selectEffort((current) => {
+      if (!levels.length) return "";
+      if (levels.some((item) => item.id === current)) return current;
+      if (levels.some((item) => item.id === savedEffort)) return savedEffort;
+      if (levels.some((item) => item.id === option?.defaultEffort))
+        return option.defaultEffort;
+      return levels[0]?.id || "";
+    });
+  }
   async function lookup() {
     check(true);
     try {
@@ -114,7 +157,7 @@ export function Tool({ app, installing, install, bind }) {
             disabled={!models.length}
             onChange={(e) => {
               fail("");
-              select(e.target.value);
+              changeModel(e.target.value);
             }}
           >
             <option value="" disabled>
@@ -124,37 +167,88 @@ export function Tool({ app, installing, install, bind }) {
                   ? "无法读取模型"
                   : "正在读取模型…"}
             </option>
-            {models.map((id) => (
-              <option key={id} value={id}>
-                {id}
+            {models.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.id}
               </option>
             ))}
           </select>
           {error && <p className="danger">{error}</p>}
-          {saved && models.length > 0 && !models.includes(saved) && (
-            <p className="warn">
-              已保存的模型 {saved} 不在当前列表中，请重新选择。
-            </p>
+          {savedModel &&
+            models.length > 0 &&
+            !models.some((item) => item.id === savedModel) && (
+              <p className="warn">
+                已保存的模型 {savedModel} 不在当前列表中，请重新选择。
+              </p>
+            )}
+          <div className="versionRow">
+            思考程度
+            {selectedModel && (
+              <small>支持列表来自当前模型目录</small>
+            )}
+          </div>
+          <select
+            aria-label="思考程度"
+            value={effort}
+            disabled={!efforts.length}
+            onChange={(e) => {
+              fail("");
+              selectEffort(e.target.value);
+            }}
+          >
+            {!efforts.length ? (
+              <option value="">当前模型未提供思考程度选项</option>
+            ) : (
+              <>
+                <option value="" disabled>
+                  选择思考程度
+                </option>
+                {efforts.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {effortLabel(item.id)}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+          {selectedEffort?.description && (
+            <small className="fieldHint">{selectedEffort.description}</small>
           )}
+          {savedEffort &&
+            efforts.length > 0 &&
+            !efforts.some((item) => item.id === savedEffort) && (
+              <p className="warn">
+                已保存的思考程度 {effortLabel(savedEffort)}
+                不被当前模型支持，请重新选择。
+              </p>
+            )}
           <p>
-            验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存到服务端。修复队列固定使用
-            当前路由可用模型 · 中等推理强度。
+            验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存模型与思考程度到服务端。模型和思考程度均来自当前
+            Codex CLI 的真实模型目录。
           </p>
           {s.works.some(
             (w) => w.enabled && (has(w, "repair") || has(w, "prompt")),
           ) &&
-            model !== saved && (
-              <p className="warn">切换模型会暂停使用 Codex 的工作流。</p>
+            (model !== savedModel || effort !== savedEffort) && (
+              <p className="warn">
+                切换模型或思考程度会暂停使用 Codex 的工作流。
+              </p>
             )}
           <button
             className="primary"
-            disabled={!models.includes(model)}
+            disabled={
+              !models.some((item) => item.id === model) ||
+              (efforts.length > 0 &&
+                !efforts.some((item) => item.id === effort))
+            }
             onClick={() => {
               fail("");
-              bind(model, fail);
+              bind(model, effort, fail);
             }}
           >
-            {model && model === saved ? "重新验证模型" : "验证并保存模型"}
+            {model === savedModel && effort === savedEffort
+              ? "重新验证模型"
+              : "验证并保存模型"}
           </button>
         </>
       )}

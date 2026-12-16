@@ -100,7 +100,13 @@ fn route_config(user: &Path, model: &str) -> (String, Vec<(String, String)>) {
 
 // The app-server authenticates in a disposable CODEX_HOME. Its tools run under
 // Codex's native restricted filesystem profile, with a separate writable HOME.
-fn worker(dir: &Path, ws: &workspace::Workspace, login: &Path, model: &str) -> Result<Command> {
+fn worker(
+    dir: &Path,
+    ws: &workspace::Workspace,
+    login: &Path,
+    model: &str,
+    effort: &str,
+) -> Result<Command> {
     ensure!(cfg!(target_os = "macos"), "当前 Worker 需要 macOS 系统沙箱");
     let user = PathBuf::from(env::var("HOME")?);
     let home = dir.join("home");
@@ -111,12 +117,20 @@ fn worker(dir: &Path, ws: &workspace::Workspace, login: &Path, model: &str) -> R
     }
     std::os::unix::fs::symlink(login, config.join("auth.json"))?;
     let (route, route_env) = route_config(&user, model);
-    let mut profile = route;
+    let (mut profile, sections) = match route.find("\n[") {
+        Some(index) => (route[..=index].to_owned(), route[index + 1..].to_owned()),
+        None => (route, String::new()),
+    };
+    if !effort.trim().is_empty() {
+        profile.push_str(&format!(
+            "model_reasoning_effort = {}\n",
+            json!(effort.trim())
+        ));
+    }
     profile.push_str(
         r#"
 default_permissions = "development"
 approval_policy = "on-request"
-model_reasoning_effort = "medium"
 check_for_update_on_startup = false
 [features]
 apps = false
@@ -136,6 +150,7 @@ enabled = false
 "/private/etc/ssl/openssl.cnf" = "read"
 "#,
     );
+    profile.push_str(&sections);
     let mut reads = BTreeSet::from([
         ws.common_dir()?,
         user.join(".rustup"),
@@ -204,6 +219,7 @@ pub(super) async fn run(
     ws: &workspace::Workspace,
     prompt: &str,
     model: &str,
+    effort: &str,
     mut event: impl FnMut(&str, Value) -> Result<()>,
     mut begin_approval: impl FnMut(&str, &Value) -> Result<ApprovalStart>,
     mut poll_approval: impl FnMut(&str) -> Result<Option<String>>,
@@ -227,7 +243,7 @@ pub(super) async fn run(
         .join("auth.json")
         .canonicalize()
         .context("未找到 Codex 登录，请先执行 codex login")?;
-    let mut child = worker(&dir, ws, &login, model)?
+    let mut child = worker(&dir, ws, &login, model, effort)?
         .args(["app-server", "--stdio"])
         .spawn()
         .context("无法启动隔离 Codex")?;
@@ -302,10 +318,14 @@ pub(super) async fn run(
                 );
                 event(
                     "agent.session",
-                    json!({"threadId":thread,"model":model,"effort":"medium","profile":"development"}),
+                    json!({"threadId":thread,"model":model,"effort":effort,"profile":"development"}),
                 )?;
-                send(&mut input,json!({"id":3,"method":"turn/start","params":{"threadId":thread,"model":model,
-                    "effort":"medium","outputSchema":contract(),"input":[{"type":"text","text":prompt,"text_elements":[]}]}})).await?;
+                let mut params = json!({"threadId":thread,"model":model,
+                    "outputSchema":contract(),"input":[{"type":"text","text":prompt,"text_elements":[]}]});
+                if !effort.trim().is_empty() {
+                    params["effort"] = json!(effort.trim());
+                }
+                send(&mut input,json!({"id":3,"method":"turn/start","params":params})).await?;
             }
             None if m["id"] == 3 => {
                 turn = field(&m["result"]["turn"], "id")?.into();
@@ -471,7 +491,7 @@ async fn native_developer_profile() {
     assert!(ws.seed_node_modules().unwrap());
     let sentinel = repo.join("private");
     fs::write(&sentinel, "private").unwrap();
-    let out=worker(&root,&ws,&sentinel,"deepseek-flash").unwrap().current_dir(&ws.path)
+    let out=worker(&root,&ws,&sentinel,"deepseek-flash","high").unwrap().current_dir(&ws.path)
         .args(["sandbox","--","/bin/sh","-ec",r#"
             git status --short
             npm test

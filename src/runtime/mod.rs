@@ -87,13 +87,19 @@ pub struct Runtime {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Scenario {
-    Success,
-    Approval,
-    Failure,
-    Cooldown,
-    ReportFailure,
-    Timeout,
     Codex,
+    #[cfg(test)]
+    Success,
+    #[cfg(test)]
+    Approval,
+    #[cfg(test)]
+    Failure,
+    #[cfg(test)]
+    Cooldown,
+    #[cfg(test)]
+    ReportFailure,
+    #[cfg(test)]
+    Timeout,
 }
 
 struct Input<'a> {
@@ -253,7 +259,12 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
         return Ok(None);
     }
     let id = uid();
-    let plan = json!({"executor":if scenario==Scenario::Codex {"codex"}else{"rehearsal"},"policyVersion":1,"revision":work.revision,
+    let executor = match scenario {
+        Scenario::Codex => "codex",
+        #[cfg(test)]
+        _ => "test",
+    };
+    let plan = json!({"executor":executor,"policyVersion":1,"revision":work.revision,
         "flow":work.flow,"graph":work.graph,"subjectType":subject_type,"version":version,
         "input":snapshot,"scenario":scenario});
     tx.execute(
@@ -282,12 +293,10 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
     )?;
     if scenario == Scenario::Codex {
         tx.execute("INSERT INTO agent_jobs(run) VALUES(?)", [&id])?;
-        if !work.uid.starts_with("manual/") {
-            tx.execute(
-                "INSERT OR IGNORE INTO workflow_waits(run,workflow,created) VALUES(?,?,?)",
-                params![id, work.uid, at],
-            )?;
-        }
+        tx.execute(
+            "INSERT OR IGNORE INTO workflow_waits(run,workflow,created) VALUES(?,?,?)",
+            params![id, work.uid, at],
+        )?;
     }
     emit(
         tx,

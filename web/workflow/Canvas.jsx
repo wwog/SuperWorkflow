@@ -40,11 +40,16 @@ export function Canvas() {
     total: 0,
     loading: false,
     error: "",
+    hasMore: false,
+    nextCursor: null,
   });
+  const [loadingMore, setLoadingMore] = useState(false);
   const [historyId, setHistoryId] = useState(selected || "");
   const [historyDetail, setHistoryDetail] = useState(null);
   const [historyIssue, setHistoryIssue] = useState(null);
   const [historyRefresh, refreshHistory] = useState(0);
+  const historyOwner = useRef(w.uid);
+  const moreLock = useRef(false);
 
   useEffect(() => {
     setHistoryId(selected || "");
@@ -64,21 +69,37 @@ export function Canvas() {
         const result = await request({
           op: "history",
           uid: w.uid,
-          limit: 100,
+          limit: 20,
         });
         if (!live) return;
         const items = result.items || [];
-        setHistory({
-          ...result,
-          items,
-          loading: false,
-          error: "",
+        setHistory((current) => {
+          const base = historyOwner.current === w.uid ? current.items : [];
+          historyOwner.current = w.uid;
+          const fresh = new Set(items.map((item) => item.taskId));
+          const older = base.filter((item) => !fresh.has(item.taskId));
+          const merged = [...items, ...older].sort(
+            (left, right) =>
+              (right.cursor || 0) - (left.cursor || 0),
+          );
+          const total = result.total ?? merged.length;
+          const hasMore = merged.length < total;
+          return {
+            ...current,
+            ...result,
+            items: merged,
+            total,
+            hasMore,
+            nextCursor: hasMore
+              ? merged.at(-1)?.cursor ?? null
+              : null,
+            loading: false,
+            error: "",
+          };
         });
         setHistoryId((current) => {
-          if (current && items.some((item) => item.taskId === current))
-            return current;
-          if (selected && items.some((item) => item.taskId === selected))
-            return selected;
+          if (current) return current;
+          if (selected) return selected;
           return items[0]?.taskId || "";
         });
         const active = items.some((item) =>
@@ -110,6 +131,48 @@ export function Canvas() {
     selected,
     historyRefresh,
   ]);
+
+  async function loadMoreHistory() {
+    if (
+      !historyMode ||
+      moreLock.current ||
+      !history.hasMore ||
+      !history.nextCursor
+    )
+      return;
+    moreLock.current = true;
+    setLoadingMore(true);
+    try {
+      const result = await request({
+        op: "history",
+        uid: w.uid,
+        before: history.nextCursor,
+        limit: 20,
+      });
+      setHistory((current) => {
+        const seen = new Set(current.items.map((item) => item.taskId));
+        const appended = (result.items || []).filter(
+          (item) => !seen.has(item.taskId),
+        );
+        const items = [...current.items, ...appended].sort(
+          (left, right) => (right.cursor || 0) - (left.cursor || 0),
+        );
+        return {
+          ...current,
+          items,
+          total: result.total ?? current.total,
+          hasMore: Boolean(result.hasMore),
+          nextCursor: result.hasMore ? result.nextCursor ?? null : null,
+          error: "",
+        };
+      });
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      moreLock.current = false;
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     if (!historyMode || !historyId) {
@@ -531,6 +594,7 @@ export function Canvas() {
             <HistoryDock
               data={history}
               loading={history.loading}
+              loadingMore={loadingMore}
               error={history.error}
               selectedId={historyId}
               detail={historyDetail}
@@ -542,6 +606,7 @@ export function Canvas() {
                 setHistory((current) => ({ ...current, loading: true }));
                 refreshHistory((value) => value + 1);
               }}
+              onLoadMore={loadMoreHistory}
             />
             <IssueDrawer
               issue={historyIssue}

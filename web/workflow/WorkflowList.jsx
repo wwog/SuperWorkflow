@@ -19,6 +19,15 @@ export function WorkflowList() {
     toggle("");
     toast(count ? `工作流已删除，${count} 条运行记录已归档` : "工作流已删除");
   }
+  async function copyId(uid) {
+    try {
+      await navigator.clipboard.writeText(uid);
+      toggle("");
+      toast("工作流 ID 已复制");
+    } catch (error) {
+      toast(error?.message || "复制工作流 ID 失败");
+    }
+  }
   return (
     <nav className="workList">
       <div className="listTitle">
@@ -62,7 +71,7 @@ export function WorkflowList() {
                     {!!queue?.active && !x.pendingAgents?.length && (
                       <b>Agent {queue.active}</b>
                     )}
-                    {queue?.latest === "failed" && <b>演练失败</b>}
+                    {queue?.latest === "failed" && <b>Agent 失败</b>}
                     {unseen && <b>新</b>}
                   </div>
                   <small>
@@ -82,6 +91,12 @@ export function WorkflowList() {
                       重命名
                     </button>
                     <button
+                      onClick={() => copyId(x.uid)}
+                      title={x.uid}
+                    >
+                      复制 ID
+                    </button>
+                    <button
                       onClick={() =>
                         create({
                           flow: { ...x.flow, name: x.flow.name + " 副本" },
@@ -89,10 +104,7 @@ export function WorkflowList() {
                         })
                       }
                     >
-                      复制
-                    </button>
-                    <button onClick={() => choose(x.uid, "history")}>
-                      执行历史
+                      克隆
                     </button>
                     <button
                       className="danger"

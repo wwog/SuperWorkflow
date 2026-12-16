@@ -179,3 +179,518 @@ aside button,
   color: var(--muted);
   font-family: monospace;
 }
+
+/* Agent work nodes and paginated message stream */
+.workNodesHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.workNodesHead > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.workNodesHead strong {
+  color: #ebe8f3;
+  font-size: 14px;
+}
+
+.workNodesHead small {
+  margin: 0;
+  color: #8f8ea0;
+  font-size: 11.5px;
+}
+
+.workNodesHead button {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 7px 11px;
+  border: 1px solid #3a3948;
+  border-radius: 8px;
+  background: #242132;
+  color: #c9bbf3;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.workNodesHead button:hover {
+  background: #302a43;
+  color: #e2d7ff;
+}
+
+.workNodeList {
+  display: grid;
+  gap: 8px;
+}
+
+.workNode {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 11px;
+  border: 1px solid #30313a;
+  border-radius: 11px;
+  background: #1a1b21;
+  color: #dddbe8;
+  text-align: left;
+}
+
+.workNode:hover {
+  border-color: #514767;
+  background: #22212d;
+}
+
+.workNodeRail {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  width: 12px;
+}
+
+.workNodeRail::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: -22px;
+  left: 5px;
+  width: 1px;
+  background: #333440;
+}
+
+.workNode:last-child .workNodeRail::before {
+  display: none;
+}
+
+.workNodeRail i {
+  position: absolute;
+  top: 5px;
+  left: 1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #8d8d98;
+  box-shadow: 0 0 0 3px #17181e;
+}
+
+.workNode.succeeded .workNodeRail i {
+  background: #56d5a6;
+}
+
+.workNode.running .workNodeRail i {
+  background: #a993ff;
+  box-shadow: 0 0 0 3px #a993ff22;
+}
+
+.workNode.waiting .workNodeRail i {
+  background: #f0b65e;
+}
+
+.workNode.failed .workNodeRail i,
+.workNode.cancelled .workNodeRail i {
+  background: #ff6975;
+}
+
+.workNode > svg {
+  flex: none;
+  margin-top: 3px;
+  color: #7f7d90;
+}
+
+.workNodeMain {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+
+.workNodeHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workNodeHead strong {
+  color: #ebe8f3;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.workNodeStatus {
+  display: inline-flex;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #30313a;
+  color: #b8b5c8;
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.workNodeStatus.succeeded {
+  background: #1c4037;
+  color: #65dfbb;
+}
+
+.workNodeStatus.running {
+  background: #2f2946;
+  color: #c5b4ff;
+}
+
+.workNodeStatus.waiting {
+  background: #443922;
+  color: #ebbe76;
+}
+
+.workNodeStatus.failed,
+.workNodeStatus.cancelled {
+  background: #47262b;
+  color: #ff999e;
+}
+
+.workNodeMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  color: #8c8a9d;
+  font-size: 11px;
+}
+
+.workNodeSummary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #aaa7ba;
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.workNodesEmpty {
+  margin: 0;
+  color: #8f8da0;
+  font-size: 12px;
+}
+
+.workSnapshot {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #2d2e37;
+}
+
+.workSnapshot summary {
+  color: #aaa7bb;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.workSnapshot pre {
+  max-height: 300px;
+  margin: 8px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid #2f3039;
+  border-radius: 8px;
+  background: #15161a;
+  font-size: 11px;
+}
+
+.agentStreamShade {
+  position: fixed;
+  z-index: 11;
+  inset: var(--bar) 0 0 0;
+  background: #0007;
+}
+
+.agentStreamPanel {
+  position: fixed;
+  z-index: 12;
+  top: var(--bar);
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100vw);
+  border-left: 1px solid #3a3945;
+  background: #16171c;
+  box-shadow: -24px 0 60px #0008;
+  color: #dddbe8;
+}
+
+.agentStreamHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid #2d2e37;
+  background: #1b1c22;
+}
+
+.agentStreamHead > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agentStreamHead > div > span:last-child {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.agentStreamHead strong {
+  color: #f0edf7;
+  font-size: 14px;
+}
+
+.agentStreamHead small {
+  margin: 0;
+  color: #9694a8;
+  font-size: 11.5px;
+}
+
+.agentStreamIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: #302a42;
+  color: #c8b9f5;
+}
+
+.agentStreamHead .icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: #aaa8b9;
+}
+
+.agentStreamBody {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 10px;
+  padding: 16px 18px;
+  overflow: auto;
+  background: #121317;
+  user-select: text;
+}
+
+.streamEvent {
+  display: grid;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid #2e2f39;
+  border-radius: 10px;
+  background: #1a1b21;
+}
+
+.streamEvent.response {
+  border-color: #3c3557;
+  background: #1c1a26;
+}
+
+.streamEvent.tool {
+  border-color: #2b3437;
+}
+
+.streamEvent.failed {
+  border-color: #5d343b;
+}
+
+.streamEventHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.streamEventDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8d8d98;
+}
+
+.streamEvent.response .streamEventDot {
+  background: #a993ff;
+}
+
+.streamEvent.tool .streamEventDot {
+  background: #56d5a6;
+}
+
+.streamEvent.failed .streamEventDot {
+  background: #ff6975;
+}
+
+.streamEventHead strong {
+  color: #e3e0ed;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.streamEventHead em {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #2b2c35;
+  color: #9c9aad;
+  font-size: 10px;
+  font-style: normal;
+}
+
+.streamEventHead small {
+  margin: 0 0 0 auto;
+  color: #7f7d91;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.streamBubble {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #272338;
+  color: #e8e3f5;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.streamSummary {
+  color: #bbb8ca;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.streamEvent.tool .streamSummary {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #14161a;
+  color: #b9b7c7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.streamRaw {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid #2d2e38;
+  border-radius: 8px;
+  background: #14151a;
+}
+
+.streamRaw summary {
+  display: flex;
+  justify-content: space-between;
+  padding: 7px 9px;
+  color: #9896aa;
+  cursor: pointer;
+  font-size: 11px;
+  list-style: none;
+}
+
+.streamRaw summary::-webkit-details-marker {
+  display: none;
+}
+
+.streamRaw summary::after {
+  content: "展开";
+  color: #777588;
+  font-size: 10.5px;
+}
+
+.streamRaw[open] summary::after {
+  content: "收起";
+}
+
+.streamRaw pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 9px 10px;
+  overflow: auto;
+  border-top: 1px solid #2a2b34;
+  color: #c1bfce;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.streamEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 36px 12px;
+  color: #8e8c9f;
+  font-size: 12.5px;
+}
+
+.agentStreamFoot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid #2d2e37;
+  background: #1a1b21;
+}
+
+.agentStreamFoot small {
+  margin: 0;
+  color: #8f8d9f;
+  font-size: 11px;
+}
+
+.agentStreamFoot button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 9px;
+  border: 1px solid #343541;
+  border-radius: 7px;
+  background: #22232b;
+  color: #c2bfce;
+  font-size: 11.5px;
+}
+
+.agentStreamFoot button:hover:not(:disabled) {
+  background: #2e2a3d;
+  color: #ebe4ff;
+}
+
+@media (max-width: 650px) {
+  .agentStreamPanel {
+    width: 100vw;
+  }
+
+  .workNodesHead {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .agentStreamFoot {
+    flex-wrap: wrap;
+  }
+
+  .agentStreamFoot .spacer {
+    display: none;
+  }
+}

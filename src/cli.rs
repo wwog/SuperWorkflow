@@ -25,26 +25,81 @@ pub fn command() -> Result<Command> {
     )?))
 }
 
-fn catalog(text: &str) -> Result<Vec<String>> {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortOption {
+    pub id: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub default_effort: String,
+    pub efforts: Vec<EffortOption>,
+}
+
+fn catalog(text: &str) -> Result<Vec<ModelOption>> {
     let data: Value = serde_json::from_str(text).context("无法解析 Codex 模型目录")?;
-    let mut ids: Vec<String> = data["models"]
+    let mut models = Vec::new();
+    for model in data["models"]
         .as_array()
         .context("模型目录格式异常")?
         .iter()
-        .filter(|m| m["visibility"] == "list")
-        .filter_map(|m| m["slug"].as_str().map(str::to_owned))
-        .collect();
-    ids.retain(|id| {
-        !id.is_empty()
-            && !id.starts_with('-')
-            && id.len() <= 256
-            && !id.chars().any(|c| c.is_whitespace() || c.is_control())
-    });
-    ids.dedup();
-    ensure!(!ids.is_empty(), "未发现可选模型，请检查工具登录和模型配置");
-    Ok(ids)
+        .filter(|model| model["visibility"] == "list")
+    {
+        let id = model["slug"].as_str().unwrap_or_default().to_owned();
+        if id.is_empty()
+            || id.starts_with('-')
+            || id.len() > 256
+            || id.chars().any(|c| c.is_whitespace() || c.is_control())
+            || models.iter().any(|known: &ModelOption| known.id == id)
+        {
+            continue;
+        }
+        let mut efforts = Vec::new();
+        for level in model["supported_reasoning_levels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let effort = level["effort"].as_str().unwrap_or_default().to_owned();
+            if effort.is_empty()
+                || effort.len() > 32
+                || !effort
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                || efforts.iter().any(|known: &EffortOption| known.id == effort)
+            {
+                continue;
+            }
+            efforts.push(EffortOption {
+                id: effort,
+                description: level["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+            });
+        }
+        let mut default_effort = model["default_reasoning_level"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if !efforts.iter().any(|effort| effort.id == default_effort) {
+            default_effort = efforts.first().map(|effort| effort.id.clone()).unwrap_or_default();
+        }
+        models.push(ModelOption {
+            id,
+            default_effort,
+            efforts,
+        });
+    }
+    ensure!(!models.is_empty(), "未发现可选模型，请检查工具登录和模型配置");
+    Ok(models)
 }
-pub async fn models() -> Result<Vec<String>> {
+pub async fn model_options() -> Result<Vec<ModelOption>> {
     let mut cmd = command()?;
     cmd.kill_on_drop(true).arg("debug");
     let out = timeout(
@@ -59,30 +114,74 @@ pub async fn models() -> Result<Vec<String>> {
     );
     catalog(&String::from_utf8(out.stdout)?)
 }
-
-/// Follow the model currently exposed by the local Codex/cc-switch route.
-/// Keep the saved choice when it is still available; otherwise use the first
-/// routed model and report that fallback to the queue.
-pub async fn resolve_model(preferred: &str) -> Result<String> {
-    let available = models().await?;
-    if !preferred.is_empty() && available.iter().any(|item| item == preferred) {
-        return Ok(preferred.to_owned());
-    }
-    available
-        .into_iter()
-        .next()
-        .context("当前 Codex 路由没有可用模型")
+pub fn select(
+    options: &[ModelOption],
+    preferred_model: &str,
+    preferred_effort: &str,
+) -> Result<(String, String)> {
+    let model = options
+        .iter()
+        .find(|model| model.id == preferred_model)
+        .or_else(|| options.first())
+        .context("当前 Codex 路由没有可用模型")?;
+    let effort = if model.efforts.is_empty() {
+        String::new()
+    } else if model
+        .efforts
+        .iter()
+        .any(|effort| effort.id == preferred_effort)
+    {
+        preferred_effort.to_owned()
+    } else {
+        model.default_effort.clone()
+    };
+    Ok((model.id.clone(), effort))
 }
 
-pub async fn verify(model: &str) -> Result<()> {
+pub fn validate(
+    options: &[ModelOption],
+    model: &str,
+    effort: &str,
+) -> Result<(String, String)> {
+    let option = options
+        .iter()
+        .find(|option| option.id == model)
+        .context("请选择当前工具提供的模型")?;
+    let effort = if option.efforts.is_empty() {
+        String::new()
+    } else {
+        ensure!(
+            option.efforts.iter().any(|item| item.id == effort),
+            "请选择当前模型支持的思考程度"
+        );
+        effort.to_owned()
+    };
+    Ok((option.id.clone(), effort))
+}
+
+pub async fn resolve_config(
+    preferred_model: &str,
+    preferred_effort: &str,
+) -> Result<(String, String)> {
+    select(&model_options().await?, preferred_model, preferred_effort)
+}
+
+pub async fn verify(model: &str, effort: &str) -> Result<()> {
+    let options = model_options().await?;
+    let option = options
+        .iter()
+        .find(|option| option.id == model)
+        .context("请选择当前工具提供的模型")?;
     ensure!(
-        models().await?.iter().any(|m| m == model),
-        "请选择当前工具提供的模型"
+        option.efforts.is_empty()
+            || option.efforts.iter().any(|item| item.id == effort),
+        "请选择当前模型支持的思考程度"
     );
     let dir = tempfile::tempdir()?;
     let result = execute(
         command()?,
         model,
+        effort,
         dir.path(),
         "Return only OK. Do not use any tools.",
     )
@@ -93,7 +192,13 @@ pub async fn verify(model: &str) -> Result<()> {
     );
     Ok(())
 }
-async fn execute(mut cmd: Command, model: &str, path: &Path, input: &str) -> Result<String> {
+async fn execute(
+    mut cmd: Command,
+    model: &str,
+    effort: &str,
+    path: &Path,
+    input: &str,
+) -> Result<String> {
     ensure!(!model.is_empty(), "请先在应用中验证并保存模型");
     cmd.args([
         "exec",
@@ -102,9 +207,11 @@ async fn execute(mut cmd: Command, model: &str, path: &Path, input: &str) -> Res
         "--sandbox",
         "read-only",
         "--skip-git-repo-check",
-        "-c",
-        "model_reasoning_effort=\"medium\"",
     ]);
+    if !effort.is_empty() {
+        cmd.arg("-c")
+            .arg(format!("model_reasoning_effort={}", json!(effort)));
+    }
     cmd.args(["--model", model, "--cd"]).arg(path).arg("-");
     let mut child = cmd
         .current_dir(path)
@@ -169,7 +276,30 @@ mod tests {
     use super::*;
     #[test]
     fn models_and_errors() {
-        assert_eq!(catalog(r#"{"models":[{"slug":"yes","visibility":"list"},{"slug":"no","visibility":"hide"}]}"#).unwrap(),["yes"]);
+        let models = catalog(
+            r#"{"models":[
+                {"slug":"yes","visibility":"list","default_reasoning_level":"high",
+                 "supported_reasoning_levels":[
+                   {"effort":"low","description":"lighter"},
+                   {"effort":"high","description":"deeper"}
+                 ]},
+                {"slug":"no","visibility":"hide"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "yes");
+        assert_eq!(models[0].default_effort, "high");
+        assert_eq!(
+            models[0]
+                .efforts
+                .iter()
+                .map(|effort| effort.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["low", "high"]
+        );
+        assert_eq!(select(&models, "missing", "low").unwrap(), ("yes".into(), "low".into()));
+        assert_eq!(select(&models, "yes", "unknown").unwrap(), ("yes".into(), "high".into()));
         assert!(catalog("{}").is_err());
     }
     #[tokio::test]
@@ -189,7 +319,13 @@ echo ok
         )
         .unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = execute(Command::new(&cli), model, &path, "test $(echo 42)")
+        let result = execute(
+            Command::new(&cli),
+            model,
+            "max",
+            &path,
+            "test $(echo 42)",
+        )
             .await
             .unwrap();
         assert_eq!(result.trim(), "ok");
@@ -197,7 +333,7 @@ echo ok
         assert!(args.starts_with(path.to_str().unwrap()));
         assert!(args.contains(&format!("--model\n{model}\n")));
         assert!(args.contains("read-only"));
-        assert!(args.contains("model_reasoning_effort=\"medium\""));
+        assert!(args.contains("model_reasoning_effort=\"max\""));
         assert_eq!(
             fs::read_to_string(path.join("input")).unwrap(),
             "test $(echo 42)"

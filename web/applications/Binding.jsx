@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RefreshCw, Unplug } from "lucide-react";
 import { useApp } from "../app/context";
 import { submit } from "../shared/ui";
+import { effortLabel } from "../shared/effort";
 import { names, tools } from "./catalog";
 import { QR } from "./QR";
 import { Tool } from "./Tool";
@@ -58,12 +59,19 @@ export function Binding({ view }) {
             app={view}
             installing={installing}
             install={installAgent}
-            bind={async (model, fail) => {
+            bind={async (model, effort, fail) => {
               if (
-                await send({ op: "bind", app: view, binding: { model } }, fail)
+                await send(
+                  { op: "bind", app: view, binding: { model, effort } },
+                  fail,
+                )
               ) {
                 open("apps");
-                toast("模型已验证并保存 · " + model);
+                toast(
+                  "模型已验证并保存 · " +
+                    model +
+                    (effort ? " · " + effortLabel(effort) : ""),
+                );
               }
             }}
           />

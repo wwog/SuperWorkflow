@@ -23,6 +23,7 @@ import { Context } from "./context";
 import { Logo, Mark, Button } from "../shared/ui";
 import { date } from "../shared/date";
 import { request } from "../shared/request";
+import { effortLabel } from "../shared/effort";
 import { has, status, stateColor } from "../workflow/model";
 import { WorkflowList } from "../workflow/WorkflowList";
 import { Canvas } from "../workflow/Canvas";
@@ -216,7 +217,11 @@ export function App() {
             names.codex +
             " · " +
             (s.apps.codex?.model || "当前路由模型") +
-            "（中等）在独立工作区修复，合并目标为 " +
+            "（" +
+            (s.apps.codex?.effort
+              ? effortLabel(s.apps.codex.effort)
+              : "默认思考程度") +
+            "）在独立工作区修复，合并目标为 " +
             p.path +
             " 中的代码。" +
             (op === "enable" ? "定时运行会在后续命中时继续处理。" : "") +
@@ -246,6 +251,22 @@ export function App() {
           : full
             ? view
             : "works";
+  const scheduleReady = Boolean(w && scheduled(w.flow));
+  const toggleDisabled =
+    !w ||
+    !scheduleReady ||
+    (!w.enabled && (w.running || w.pending));
+  const toggleTitle = !w
+    ? ""
+    : !scheduleReady
+      ? "当前为手动触发，请先打开「触发器」节点设置定时频率后再启用"
+      : w.enabled
+        ? "暂停调度"
+        : w.running
+          ? "工作流正在执行，请等待本轮结束后再启用"
+          : w.pending
+            ? "当前有待审批任务，请先处理后再启用"
+            : "启用调度";
   return (
     <Context.Provider
       value={{
@@ -329,18 +350,23 @@ export function App() {
                     <History size={15} />
                     {view === "history" ? "返回画板" : "执行历史"}
                   </button>
-                  <button
-                    className="toggle"
-                    disabled={
-                      !scheduled(w.flow) ||
-                      (!w.enabled && (w.running || w.pending))
-                    }
-                    title={w.enabled ? "暂停调度" : "启用调度"}
-                    onClick={() => run(w.enabled ? "pause" : "enable")}
+                  <span
+                    className={"toggleWrap " + (toggleDisabled ? "disabled" : "")}
+                    title={toggleTitle}
+                    onClick={() => {
+                      if (toggleDisabled) toast(toggleTitle);
+                    }}
                   >
-                    <span className={w.enabled ? "on" : ""} />
-                    {w.enabled ? "已启用" : "未启用"}
-                  </button>
+                    <button
+                      className="toggle"
+                      disabled={toggleDisabled}
+                      title={toggleTitle}
+                      onClick={() => run(w.enabled ? "pause" : "enable")}
+                    >
+                      <span className={w.enabled ? "on" : ""} />
+                      {w.enabled ? "已启用" : "未启用"}
+                    </button>
+                  </span>
                   <button
                     className="primary"
                     onClick={() =>

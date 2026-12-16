@@ -221,63 +221,107 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
     bail!("缺陷分页超限，未提交本次快照")
 }
 
-pub async fn transition(f: &Flow, b: &Binding, bug: &Value, target: &str) -> Result<Value> {
+pub async fn transition(
+    f: &Flow,
+    b: &Binding,
+    bug: &Value,
+    target: &str,
+    owner: &str,
+) -> Result<Value> {
+    let target = target.trim();
+    let owner = owner.trim();
+    ensure!(!target.is_empty(), "缺少目标状态");
     let current = providers::issue(&f.source, b, &f.project, &f.id).await?;
     ensure!(&current == bug, "缺陷已变化，取消状态流转");
-    if bug["status"] == target {
+    let status_changed = current["status"] != target;
+    let owner_changed =
+        !owner.is_empty() && current["owner"].as_str().unwrap_or_default() != owner;
+    if !status_changed && !owner_changed {
         return Ok(current);
     }
     if f.source == "tapd" {
-        let info = meta("tapd", b, &f.project).await?;
-        let link = info["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|x| x["from"] == bug["status"] && x["to"] == target)
-            .context("TAPD 不允许直接流转到该状态")?;
-        ensure!(
-            link["required"] == json!([]),
-            "TAPD 需要补填 {}，请在看板处理",
-            link["required"]
-        );
-        let v = fetch(http(POST, "https://api.tapd.cn/bugs".into(), b)?.form(&[
-            ("workspace_id", &*f.project),
-            ("id", &*f.id),
-            ("status", target),
-        ]))
-        .await?;
+        if status_changed {
+            let info = meta("tapd", b, &f.project).await?;
+            let link = info["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["from"] == bug["status"] && x["to"] == target)
+                .context("TAPD 不允许直接流转到该状态")?;
+            ensure!(
+                link["required"] == json!([]),
+                "TAPD 需要补填 {}，请在看板处理",
+                link["required"]
+            );
+        }
+        let mut form: Vec<(&str, &str)> = vec![
+            ("workspace_id", f.project.as_str()),
+            ("id", f.id.as_str()),
+        ];
+        if status_changed {
+            form.push(("status", target));
+        }
+        if owner_changed {
+            form.push(("current_owner", owner));
+        }
+        let v = fetch(http(POST, "https://api.tapd.cn/bugs".into(), b)?.form(&form)).await?;
         ensure!(
             v["status"] == 1 || v["status"] == "1",
-            "TAPD 未接受状态更新"
+            "TAPD 未接受状态或处理人更新"
         );
     } else {
-        let url = jira(b, &format!("issue/{}/transitions", f.id))?;
-        let v =
-            fetch(http(GET, url.clone(), b)?.query(&[("expand", "transitions.fields")])).await?;
-        let options: Vec<_> = v["transitions"]
-            .as_array()
-            .context("缺少 Jira 转换列表")?
-            .iter()
-            .filter(|x| x["to"]["name"] == target && x["isAvailable"] != false)
-            .collect();
-        ensure!(options.len() == 1, "没有唯一可用的 Jira 转换，请在看板处理");
-        let tr = options[0];
-        ensure!(
-            !tr["fields"]
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.values())
-                .any(|x| x["required"] == true && x["hasDefaultValue"] != true),
-            "Jira 要求额外字段，请在看板处理"
-        );
-        let r = http(POST, url, b)?
-            .json(&json!({"transition":{"id":field(tr,"id")?}}))
-            .send()
-            .await?;
-        ensure!(r.status().is_success(), "Jira 未接受转换 {}", r.status());
+        if status_changed {
+            let url = jira(b, &format!("issue/{}/transitions", f.id))?;
+            let v =
+                fetch(http(GET, url.clone(), b)?.query(&[("expand", "transitions.fields")])).await?;
+            let options: Vec<_> = v["transitions"]
+                .as_array()
+                .context("缺少 Jira 转换列表")?
+                .iter()
+                .filter(|x| x["to"]["name"] == target && x["isAvailable"] != false)
+                .collect();
+            ensure!(
+                options.len() == 1,
+                "没有唯一可用的 Jira 转换，请在看板处理"
+            );
+            let tr = options[0];
+            ensure!(
+                !tr["fields"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.values())
+                    .any(|x| x["required"] == true && x["hasDefaultValue"] != true),
+                "Jira 要求额外字段，请在看板处理"
+            );
+            let r = http(POST, url, b)?
+                .json(&json!({"transition":{"id":field(tr,"id")?}}))
+                .send()
+                .await?;
+            ensure!(r.status().is_success(), "Jira 未接受转换 {}", r.status());
+        }
+        if owner_changed {
+            let url = jira(b, &format!("issue/{}/assignee", f.id))?;
+            let r = http(reqwest::Method::PUT, url, b)?
+                .json(&json!({"accountId":owner}))
+                .send()
+                .await?;
+            ensure!(
+                r.status().is_success(),
+                "Jira 未接受处理人更新 {}",
+                r.status()
+            );
+        }
     }
     let result = providers::issue(&f.source, b, &f.project, &f.id).await?;
-    ensure!(result["status"] == target, "未能确认目标状态，请在看板核对");
+    if status_changed {
+        ensure!(result["status"] == target, "未能确认目标状态，请在看板核对");
+    }
+    if owner_changed && f.source == "tapd" {
+        ensure!(
+            result["owner"].as_str().unwrap_or_default() == owner,
+            "未能确认处理人更新，请检查 TAPD 用户名"
+        );
+    }
     Ok(result)
 }
 #[cfg(test)]

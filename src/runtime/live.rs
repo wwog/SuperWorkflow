@@ -7,48 +7,6 @@ fn time() -> i64 {
     now() as i64
 }
 
-pub(super) fn manual(tx: &Transaction, s: &Service, v: &Value, at: i64) -> Result<Value> {
-    let project = field(v, "project")?;
-    let path = s.data.projects.get(project).context("项目已解绑")?;
-    ensure!(
-        directory(&s.root, path)? == *path && v["path"] == *path,
-        "项目路径已变化"
-    );
-    let token = uuid::Uuid::parse_str(field(v, "token")?)?.to_string();
-    let prompt = field(v, "prompt")?.trim();
-    ensure!(
-        !prompt.is_empty() && prompt.len() <= 16000,
-        "请填写任务，最多 16000 字节"
-    );
-    let (source, p) = project.split_once('/').context("项目编号无效")?;
-    let mut w = Work {
-        uid: format!("manual/{project}/{token}"),
-        ..Default::default()
-    };
-    w.flow.name = prompt.chars().take(42).collect();
-    w.flow.source = source.into();
-    w.flow.project = p.into();
-    let merge = v["approveMerge"].as_bool().context("缺少合并策略")?;
-    let model = v["model"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(cli::DEFAULT_MODEL);
-    let id = submit(
-        tx,
-        &w,
-        path,
-        &token,
-        "1",
-        prompt,
-        merge,
-        json!(null),
-        AgentPolicy::default(),
-        model,
-        at,
-    )?;
-    Ok(json!({"id":id}))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn submit(
     tx: &Transaction,
@@ -61,22 +19,19 @@ fn submit(
     bug: Value,
     policy: AgentPolicy,
     model: &str,
+    effort: &str,
     at: i64,
 ) -> Result<String> {
     let project = key(&w.flow.source, &w.flow.project)?;
     let branch = workspace::target(Path::new(path))?;
     let input = json!({"repo":path,"branch":branch,"prompt":prompt,"model":model,
-        "effort":"medium","approval":approval,"bug":bug,"agentPolicy":policy});
+        "effort":effort,"approval":approval,"bug":bug,"agentPolicy":policy});
     enqueue(
         tx,
         Input {
             work: w,
             project: &project,
-            subject_type: if input["bug"].is_null() {
-                "manual"
-            } else {
-                "issue"
-            },
+            subject_type: "issue",
             subject,
             version,
             snapshot: input,
@@ -99,6 +54,7 @@ impl Runtime {
         approval: bool,
         policy: AgentPolicy,
         model: &str,
+        effort: &str,
     ) -> Result<String> {
         let subject = field(bug, "id")?;
         let version = bug["modified"]
@@ -123,6 +79,7 @@ impl Runtime {
                 bug.clone(),
                 policy,
                 model,
+                effort,
                 time(),
             )
         })
@@ -477,7 +434,7 @@ impl Task {
         if integration.is_none() {
             self.stage(
                 "agent_turn",
-                json!({"model":input["model"],"effort":"medium"}),
+                json!({"model":input["model"],"effort":input["effort"]}),
             )?;
             self.develop(&ws, field(input, "prompt")?).await?;
             self.stage("commit_candidate", Value::Null)?;
@@ -610,6 +567,7 @@ impl Task {
                 ws,
                 prompt,
                 field(&self.plan["input"], "model")?,
+                self.plan["input"]["effort"].as_str().unwrap_or_default(),
                 |kind, value| self.event(kind, value),
                 &mut begin,
                 &mut poll,
