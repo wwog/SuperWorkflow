@@ -199,8 +199,10 @@ const events = {
   no_changes: "无代码变更",
   "card.sending": "投递 TMM 卡片",
   "card.delivery": "TMM 投递状态",
+  "card.sync": "同步 TMM 审批结果",
   "run.outcome": "运行结束",
   "approval.requested": "发起审批",
+  "approval.auto": "自动通过",
   "approval.resolved": "审批已处理",
   "approval.expired": "审批已过期",
   "provider.deferred": "额度冷却",
@@ -337,6 +339,16 @@ function Approval({ item }) {
   const { open, toast } = useApp();
   const [act, pending] = useAction();
   async function decide(action) {
+    if (item.kind === "agent") {
+      if (
+        action === "accept" &&
+        !confirm("确认允许 Agent 执行该操作？\n\n" + (item.command || ""))
+      )
+        return;
+      if (await act({ op: "runtime_decide", id: item.id, action }))
+        toast("审批决定已记录");
+      return;
+    }
     if (
       item.evidence &&
       action === "accept" &&
@@ -360,15 +372,34 @@ function Approval({ item }) {
           {item.name} · v{item.flowRevision}
         </strong>
         <span className="rtStatus waiting_approval">
-          {item.evidence ? "合并审批" : "工作流关卡 · 演练"}
+          {item.kind === "agent"
+            ? "Agent 权限审批"
+            : item.evidence
+              ? "合并审批"
+              : "工作流关卡 · 演练"}
         </span>
         <div className="spacer" />
         <small>{date(item.expires)} 到期</small>
       </div>
       <p>
         {item.response}{" "}
-        {!item.evidence && "批准后仅恢复模拟执行，不会修改代码。"}
+        {item.kind !== "agent" &&
+          !item.evidence &&
+          "批准后仅恢复模拟执行，不会修改代码。"}
       </p>
+      {item.kind === "agent" && (
+        <>
+          <pre>{item.command || "额外权限请求"}</pre>
+          <small>
+            类型 {item.approvalKind} · 命中规则 {item.matched || "人工审批"}
+          </small>
+          <p>
+            {item.tmmEnabled
+              ? `TMM 审批已开启 · ${item.cardChat || item.tmmChat || "目标会话"} · 卡片 ${item.card} · 结果同步 ${item.cardSync}`
+              : "仅网页审批（节点未开启 TMM 审批）"}
+          </p>
+        </>
+      )}
       {item.evidence && (
         <>
           <strong>
@@ -387,10 +418,12 @@ function Approval({ item }) {
       <small>
         {item.project} · {subject(item)}
       </small>
-      <details>
-        <summary>审批范围摘要</summary>
-        {item.scope}
-      </details>
+      {item.kind !== "agent" && (
+        <details>
+          <summary>审批范围摘要</summary>
+          {item.scope}
+        </details>
+      )}
       <div className="rtBar">
         <button
           disabled={pending}
@@ -423,8 +456,8 @@ export function Approvals() {
   return (
     <>
       <p>
-        Agent
-        审批按到期时间排列，过期后自动取消。原工作流审批仍在运行记录中处理。
+        Agent 审批按到期时间排列，过期后按拒绝处理。网页与 TMM
+        共享同一决定，任意渠道处理后其他渠道立即失效。
       </p>
       {data.approvals.map((a) => (
         <Approval key={a.id} item={a} />
@@ -462,7 +495,9 @@ function Repair({ project }) {
       <div className="rtBar">
         <strong>新建修复任务</strong>
         <div className="spacer" />
-        <span className="rtStatus running">GPT-6 Sol · 中等</span>
+        <span className="rtStatus running">
+          {s.apps.codex?.model || "当前路由模型"} · 中等
+        </span>
       </div>
       <small>{project.path}</small>
       <textarea

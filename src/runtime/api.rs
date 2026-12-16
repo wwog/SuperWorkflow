@@ -1,6 +1,6 @@
 use super::*;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use scheduler::{Outcome, decide, finish};
+use scheduler::{Outcome, decide_any, finish};
 
 fn rows(db: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(sql)?;
@@ -27,10 +27,22 @@ pub(super) fn summary(db: &Connection, at: i64) -> Result<Value> {
     let workflows=rows(db,"SELECT json_object('uid',workflow,'active',count(*) FILTER(WHERE outcome IS NULL),
         'latest',(SELECT outcome FROM agent_runs x WHERE x.workflow=r.workflow AND x.outcome IS NOT NULL
             ORDER BY ended DESC,seq DESC LIMIT 1)) FROM agent_runs r WHERE workflow NOT LIKE 'manual/%' GROUP BY workflow",[])?;
-    let approvals=rows(db,"SELECT json_object('id',a.id,'nonce',nonce,'scope',scope,'revision',a.revision,
+    let mut approvals=rows(db,"SELECT json_object('id',a.id,'kind','merge','nonce',nonce,'scope',scope,'revision',a.revision,
         'expires',expires,'card',(SELECT state FROM approval_cards WHERE approval=a.id),'evidence',json(evidence),'run',r.id,'name',json_extract(plan,'$.flow.name'),'project',project,'subject',subject,'subjectType',json_extract(plan,'$.subjectType'),
         'response',response,'flowRevision',json_extract(plan,'$.revision'))
         FROM approvals a JOIN agent_runs r ON r.id=a.run WHERE a.action IS NULL AND a.expires>? ORDER BY expires",[at])?;
+    approvals.extend(rows(db,"SELECT json_object('id',a.id,'kind','agent','nonce','','scope','','revision',0,
+        'expires',a.expires,'card',coalesce(c.state,'none'),'cardSync',coalesce(c.sync_state,'none'),
+        'evidence',NULL,'run',r.id,'name',json_extract(r.plan,'$.flow.name'),'project',r.project,
+        'subject',r.subject,'subjectType',json_extract(r.plan,'$.subjectType'),
+        'response',coalesce(a.reason,''),'flowRevision',json_extract(r.plan,'$.revision'),
+        'approvalKind',a.kind,'command',a.command,'matched',a.matched,
+        'tmmEnabled',json(iif(a.tmm_enabled,'true','false')),'tmmChat',a.tmm_chat,
+        'cardChat',c.chat)
+        FROM agent_approvals a JOIN agent_runs r ON r.id=a.run
+        LEFT JOIN agent_approval_cards c ON c.approval=a.id
+        WHERE a.decision IS NULL AND a.expires>? ORDER BY a.expires",[at])?);
+    approvals.sort_by_key(|item| item["expires"].as_i64().unwrap_or(0));
     let read: i64 = db.query_row(
         "SELECT coalesce(max(event),0) FROM read_cursors WHERE recipient='local'",
         [],
@@ -46,7 +58,8 @@ pub(super) fn summary(db: &Connection, at: i64) -> Result<Value> {
         FROM notifications n JOIN outbox o ON o.seq=n.event JOIN agent_runs r ON r.id=o.run ORDER BY n.event DESC LIMIT 30",[])?;
     Ok(
         json!({"projects":projects,"workflows":workflows,"approvals":approvals,
-        "read":read,"unread":unread,"notifications":notifications}),
+        "read":read,"unread":unread,"notifications":notifications,
+        "defaultBlacklist":default_blacklist()}),
     )
 }
 
@@ -235,11 +248,11 @@ pub(crate) fn route(s: &Service, v: &Value, at: i64) -> Result<Value> {
             _ => detail(&tx, field(v, "id")?),
         };
     }
-    runtime.write(|tx| {
+    let result = runtime.write(|tx| {
         match op {
             "runtime_repair" => return live::manual(tx, s, v, at),
             "runtime_enqueue" | "runtime_scan" => return intake(tx, s, v, at),
-            "runtime_decide" => decide(tx, v, "web:local", at)?,
+            "runtime_decide" => decide_any(tx, v, "web:local", at)?,
             "runtime_cancel" => finish(
                 tx,
                 field(v, "id")?,
@@ -252,7 +265,19 @@ pub(crate) fn route(s: &Service, v: &Value, at: i64) -> Result<Value> {
             _ => bail!("未知运行时操作"),
         }
         Ok(json!({"ok":true}))
-    })
+    })?;
+    if op == "runtime_decide"
+        && let Some(im) = s.im.clone()
+        && let Some(id) = v["id"].as_str()
+    {
+        let im = im.clone();
+        let db = runtime.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            channel::sync_result(&im, &db, &id).await;
+        });
+    }
+    Ok(result)
 }
 
 // Only send a committed sequence. All content is fetched through the authenticated POST API.

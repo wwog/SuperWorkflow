@@ -2,7 +2,7 @@ use super::*;
 use std::process::Stdio;
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-pub const DEFAULT_MODEL: &str = "gpt-6-sol";
+pub const DEFAULT_MODEL: &str = "deepseek-flash";
 const BUNDLED: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 
@@ -58,6 +58,20 @@ pub async fn models() -> Result<Vec<String>> {
         "无法读取 Codex 模型列表，请检查工具版本及登录状态"
     );
     catalog(&String::from_utf8(out.stdout)?)
+}
+
+/// Follow the model currently exposed by the local Codex/cc-switch route.
+/// Keep the saved choice when it is still available; otherwise use the first
+/// routed model and report that fallback to the queue.
+pub async fn resolve_model(preferred: &str) -> Result<String> {
+    let available = models().await?;
+    if !preferred.is_empty() && available.iter().any(|item| item == preferred) {
+        return Ok(preferred.to_owned());
+    }
+    available
+        .into_iter()
+        .next()
+        .context("当前 Codex 路由没有可用模型")
 }
 
 pub async fn verify(model: &str) -> Result<()> {

@@ -43,7 +43,7 @@ const VARIABLES = [
 ];
 
 export function SendEditor({ text, write }) {
-  const { s, w, open } = useApp();
+  const { s, w, runtime, open } = useApp();
   const [list, setList] = useState({});
   const [query, setQuery] = useState("");
   const [preview, setPreview] = useState({});
@@ -202,6 +202,38 @@ export function SendEditor({ text, write }) {
           </small>
         )}
       </section>
+
+      {model.interactive && (
+        <section className="formSection">
+          <h4>Agent 黑名单指令</h4>
+          <label>
+            自定义指令（每行一条，支持 * 通配）
+            <textarea
+              rows={3}
+              value={(model.blacklist || []).join("\n")}
+              placeholder="例如：rm -rf /var/*&#10;git push --force"
+              onChange={(event) =>
+                update({ blacklist: event.target.value.split("\n") })
+              }
+            />
+          </label>
+          <small className="fieldHint">
+            点击继续操作后，这些指令会附加到后续 Agent
+            的自动审批策略。系统内置黑名单始终同时生效，命中后不会自动通过。
+          </small>
+          <details className="editorDisclosure">
+            <summary>
+              查看内置默认黑名单（
+              {runtime.data?.defaultBlacklist?.length || 0} 条）
+            </summary>
+            <div className="disclosureBody">
+              {(runtime.data?.defaultBlacklist || []).map((item, index) => (
+                <code key={index}>{item}</code>
+              ))}
+            </div>
+          </details>
+        </section>
+      )}
 
       <section className="formSection">
         <div className="sectionHeading">

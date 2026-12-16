@@ -63,6 +63,11 @@ pub(super) fn finish(tx: &Transaction, id: &str, rev: i64, result: Outcome, at: 
             at,
         )?;
     }
+    tx.execute(
+        "UPDATE agent_approvals SET decision='cancel',actor='system',decided=?
+         WHERE run=? AND decision IS NULL",
+        params![at, id],
+    )?;
     let event = emit(
         tx,
         Some(id),
@@ -244,6 +249,83 @@ pub(super) fn decide(tx: &Transaction, v: &Value, actor: &str, at: i64) -> Resul
     }
 }
 
+pub(super) fn decide_agent(tx: &Transaction, v: &Value, actor: &str, at: i64) -> Result<()> {
+    let id = field(v, "id")?;
+    let action = field(v, "action")?;
+    ensure!(
+        matches!(action, "accept" | "decline" | "cancel"),
+        "不支持的审批动作"
+    );
+    let (run, rev): (String, i64) = tx
+        .query_row(
+            "SELECT a.run,r.revision FROM agent_approvals a JOIN agent_runs r ON r.id=a.run
+             WHERE a.id=? AND a.decision IS NULL AND a.expires>?",
+            params![id, at],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context("审批已处理或已过期")?;
+    ensure!(
+        tx.execute(
+            "UPDATE agent_approvals SET decision=?,actor=?,decided=?
+             WHERE id=? AND decision IS NULL AND expires>?",
+            params![action, actor, at, id, at],
+        )? == 1,
+        "审批已处理或已过期"
+    );
+    let event = emit(
+        tx,
+        Some(&run),
+        "approval.resolved",
+        json!({"action":action,"actor":actor,"id":id,"source":"agent"}),
+        at,
+    )?;
+    if action == "cancel" {
+        finish(tx, &run, rev, Outcome::Cancelled, at)?;
+    } else {
+        let _ = event;
+    }
+    Ok(())
+}
+
+pub(super) fn decide_any(tx: &Transaction, v: &Value, actor: &str, at: i64) -> Result<()> {
+    let id = field(v, "id")?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_approvals WHERE id=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return decide_agent(tx, v, actor, at);
+    }
+    decide(tx, v, actor, at)
+}
+
+fn expire_agent(tx: &Transaction, at: i64) -> Result<()> {
+    let mut stmt =
+        tx.prepare("SELECT id,run FROM agent_approvals WHERE decision IS NULL AND expires<=?")?;
+    let rows = stmt
+        .query_map([at], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, run) in rows {
+        if tx.execute(
+            "UPDATE agent_approvals SET decision='decline',actor='system:expired',decided=?
+             WHERE id=? AND decision IS NULL",
+            params![at, id],
+        )? == 1
+        {
+            emit(
+                tx,
+                Some(&run),
+                "approval.expired",
+                json!({"id":id,"source":"agent"}),
+                at,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn expire(tx: &Transaction, at: i64) -> Result<()> {
     let mut stmt = tx.prepare(
         "SELECT a.run,r.revision FROM approvals a JOIN agent_runs r ON r.id=a.run
@@ -417,6 +499,7 @@ impl Runtime {
     pub fn tick(&self, at: i64, host_limit: i64) -> Result<()> {
         self.write(|tx| {
             expire(tx, at)?;
+            expire_agent(tx, at)?;
             advance(tx, &self.owner, at)?;
             capacity(tx, at)?;
             live::resume(tx, &self.owner, at)?;

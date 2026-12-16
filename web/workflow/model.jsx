@@ -21,7 +21,12 @@ export const specs = {
   condition: ["变更判断", Split, "purple", "按状态和变更分支"],
   check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
   approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
-  repair: ["代码修复", SquareTerminal, "purple", "排队修复并验证合并"],
+  repair: [
+    "Agent 开发",
+    SquareTerminal,
+    "purple",
+    "排队开发、测试并按分支继续",
+  ],
   prompt: ["修复提示词", FileCheck2, "purple", "生成可复制的提示词"],
   note: ["备注", StickyNote, "orange", "将说明写入运行记录"],
   transition: ["状态流转", ArrowRightLeft, "mint", "更新看板状态"],
@@ -40,7 +45,7 @@ export const templates = {
   process: [
     "处理工作流",
     SquareTerminal,
-    ["timer", "issue", "condition", "repair", "skip"],
+    ["timer", "issue", "condition", "repair", "record", "skip"],
   ],
   review: [
     "审批工作流",
@@ -77,8 +82,9 @@ export function template(type) {
     [0, 1, "out"],
     [1, 2, "out"],
     [2, 3, "yes"],
-    [2, 4, "no"],
-    [3, 5, "yes"],
+    [2, 5, "no"],
+    [3, 4, "yes"],
+    [3, 5, "no"],
   ]
     .filter(([, b]) => nodes[b])
     .map(([a, b, port]) => ({
@@ -102,19 +108,21 @@ export const status = (w) =>
     ? "运行中"
     : w.pending
       ? "待审批"
-      : w.latestRun?.state === "error"
-        ? "失败"
-        : w.enabled
-          ? "调度中"
-          : w.problem
-            ? "草稿"
-            : scheduled(w.flow)
-              ? "已暂停"
-              : "手动运行";
+      : w.pendingAgents?.length
+        ? "Agent 处理中"
+        : w.latestRun?.state === "error"
+          ? "失败"
+          : w.enabled
+            ? "调度中"
+            : w.problem
+              ? "草稿"
+              : scheduled(w.flow)
+                ? "已暂停"
+                : "手动运行";
 export const stateColor = (w) =>
   w.running || (w.enabled && !w.pending)
     ? "success"
-    : w.problem || w.pending
+    : w.problem || w.pending || w.pendingAgents?.length
       ? "warn"
       : w.latestRun?.state === "error"
         ? "danger"

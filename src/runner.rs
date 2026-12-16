@@ -21,9 +21,24 @@ pub struct Job {
     steps: Vec<Value>,
     prompt: String,
     output: String,
+    #[serde(default)]
+    custom_blacklist: Vec<String>,
+    #[serde(default)]
+    repair_status: String,
+    #[serde(default)]
+    dispatch: Option<AgentDispatch>,
 }
 impl Job {
     fn refresh_data(&mut self, flow: &Flow) {
+        let status = if self.repair_status.is_empty() {
+            if self.output.is_empty() {
+                "idle"
+            } else {
+                "completed"
+            }
+        } else {
+            self.repair_status.as_str()
+        };
         self.data = schema::normalize(
             flow,
             &self.task_id,
@@ -33,14 +48,30 @@ impl Job {
             &self.bugs,
             &self.check,
             &self.prompt,
-            if self.output.is_empty() {
-                "idle"
-            } else {
-                "completed"
-            },
+            status,
             &self.output,
         );
     }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentDispatch {
+    run_id: String,
+    node_id: String,
+    success_port: String,
+    error_port: String,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentWait {
+    pub run_id: String,
+    pub node_id: String,
+    success_port: String,
+    error_port: String,
+    pub at: u64,
+    pub job: Box<Job>,
 }
 pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     let i = s.data.index(v)?;
@@ -121,7 +152,8 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         return Ok(());
     }
     let mut job = if let Some(mut j) = work.pending.take() {
-        let port = if j.card.take().is_some() {
+        let port = if let Some(card) = j.card.take() {
+            j.custom_blacklist.extend(card.blacklist);
             let label = v["label"].as_str().unwrap_or("确认");
             j.trace
                 .push(format!("TMM {label} · {}", field(v, "actor")?));
@@ -201,6 +233,19 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 w.pending = Some(job.clone());
                 ("pending", msg)
             }
+            Ok(("pending_agent", msg)) => {
+                if let Some(dispatch) = job.dispatch.take() {
+                    w.pending_agents.push(AgentWait {
+                        run_id: dispatch.run_id,
+                        node_id: dispatch.node_id,
+                        success_port: dispatch.success_port,
+                        error_port: dispatch.error_port,
+                        at: now(),
+                        job: Box::new(job.clone()),
+                    });
+                }
+                ("pending_agent", msg)
+            }
             Ok(done) => {
                 w.last = job.bug.clone();
                 done
@@ -259,6 +304,182 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn resume_agent(
+    s: &mut Service,
+    state: Shared,
+    uid: &str,
+    run_id: &str,
+    outcome: &str,
+    code: &str,
+    response: &str,
+) -> Result<()> {
+    let index = s.data.index(&json!({"uid":uid}))?;
+    ensure!(
+        !s.data.works[index].running && s.data.works[index].pending.is_none(),
+        "工作流正在运行或等待卡片"
+    );
+    let position = s.data.works[index]
+        .pending_agents
+        .iter()
+        .position(|wait| wait.run_id == run_id)
+        .context("找不到对应的 Agent 等待任务")?;
+    let wait = s.data.works[index].pending_agents[position].clone();
+    let mut work = s.data.works[index].clone();
+    work.pending_agents.remove(position);
+    let mut job = *wait.job.clone();
+    job.dispatch = None;
+    let success = outcome == "succeeded";
+    let cursor = branch_after_agent(&work, &wait, success, &mut job.trace)?;
+    job.cursor = cursor.clone();
+    let summary: String = response.chars().take(2000).collect();
+    if success {
+        work.repaired = job.bug.clone();
+        job.repair_status = "completed".into();
+        job.output = if summary.trim().is_empty() {
+            "Agent 已完成修复并合并".into()
+        } else {
+            summary
+        };
+        job.message = "Agent 修复完成 · 已合并到目标分支".into();
+        job.trace.push("Agent 完成".into());
+    } else {
+        job.repair_status = "error".into();
+        job.output = if summary.trim().is_empty() {
+            format!("Agent 执行失败 · {code}")
+        } else {
+            format!("Agent 执行失败 · {code} · {summary}")
+        };
+        job.message = format!("Agent 执行失败 · {code}");
+        job.trace.push(job.message.clone());
+    }
+    job.refresh_data(&work.flow);
+    work.active_task = Some(job.task_id.clone());
+    work.running = true;
+    let kind = if success {
+        "Agent 完成"
+    } else {
+        "Agent 错误"
+    };
+    let mut data = s.data.clone();
+    data.works[index] = work.clone();
+    data.persist()?;
+    s.data = data;
+    let cfg = s.data.clone();
+    let root = s.root.clone();
+    let db = s.store.clone();
+    let runtime = s.runtime.clone();
+    let im = s.im.clone();
+    tokio::spawn(async move {
+        let result = if cursor.is_some() {
+            execute(
+                &mut work,
+                &cfg,
+                &root,
+                &mut job,
+                im.as_ref().map(|sdk| (sdk, &state)),
+                Some(&runtime),
+                &db,
+            )
+            .await
+        } else if success {
+            Ok(("hit", job.message.clone()))
+        } else {
+            Ok(("error", job.message.clone()))
+        };
+        let mut s = state.lock().await;
+        let Some(w) = s.data.works.iter_mut().find(|w| w.uid == work.uid) else {
+            return;
+        };
+        w.running = false;
+        w.active_task = None;
+        w.repaired = work.repaired;
+        let (status, msg) = match result {
+            Ok(("pending", msg)) => {
+                w.pending = Some(job.clone());
+                ("pending", msg)
+            }
+            Ok(("pending_agent", msg)) => {
+                if let Some(dispatch) = job.dispatch.take() {
+                    w.pending_agents.push(AgentWait {
+                        run_id: dispatch.run_id,
+                        node_id: dispatch.node_id,
+                        success_port: dispatch.success_port,
+                        error_port: dispatch.error_port,
+                        at: now(),
+                        job: Box::new(job.clone()),
+                    });
+                }
+                ("pending_agent", msg)
+            }
+            Ok((status, msg)) => {
+                w.last = job.bug.clone();
+                (status, msg)
+            }
+            Err(error) => ("error", error.to_string()),
+        };
+        if status != "error" {
+            w.event_cursor = work.event_cursor;
+        }
+        if let Some(obj) = job.bug.as_object_mut() {
+            obj.remove("description");
+        }
+        let workflow_uid = w.uid.clone();
+        let run = json!({
+            "workflowUid": workflow_uid,
+            "taskId": job.task_id,
+            "at": now(),
+            "event": job.event,
+            "kind": kind,
+            "state": status,
+            "msg": msg,
+            "id": job.issue,
+            "source": w.flow.source,
+            "bug": job.bug,
+            "data": job.data,
+            "trace": job.trace,
+            "steps": job.steps,
+            "output": job.output,
+            "prompt": job.prompt,
+            "cli": "codex",
+            "model": cfg.apps.get("codex").map(|binding| &binding.model),
+        });
+        if let Err(error) = db.add_run(&workflow_uid, &run) {
+            eprintln!("保存 Agent 回调记录失败 {error}");
+        }
+        if let Err(error) = s.data.persist() {
+            eprintln!("保存 Agent 回调状态失败 {error}");
+        }
+    });
+    Ok(())
+}
+
+fn branch_after_agent(
+    work: &Work,
+    wait: &AgentWait,
+    success: bool,
+    trace: &mut Vec<String>,
+) -> Result<Option<String>> {
+    let node = work.graph.node(&wait.node_id)?.clone();
+    let port = if success {
+        wait.success_port.as_str()
+    } else {
+        wait.error_port.as_str()
+    };
+    let mut cursor = (!port.is_empty())
+        .then(|| work.graph.next(&wait.node_id, port))
+        .flatten();
+    if success
+        && node.kind == "repair"
+        && let Some(gate) = cursor.as_deref()
+        && work.graph.node(gate)?.kind == "approval"
+    {
+        cursor = work.graph.next(gate, "yes");
+        trace.push("合并关卡已由 Agent 队列处理".into());
+    }
+    Ok(cursor)
+}
+
 struct NodeOutcome {
     port: &'static str,
     status: &'static str,
@@ -304,8 +525,12 @@ async fn execute(
                     next_id = j.cursor.clone();
                 }
             }
-            Ok(outcome) if outcome.status == "pending" => {
-                next_id = w.graph.next(&id, outcome.port);
+            Ok(outcome) if matches!(outcome.status, "pending" | "pending_agent") => {
+                next_id = w.graph.next(&id, outcome.port).or_else(|| {
+                    (outcome.status == "pending_agent")
+                        .then(|| w.graph.next(&id, "out"))
+                        .flatten()
+                });
             }
             _ => {}
         }
@@ -609,30 +834,84 @@ async fn execute_node(
                 );
             }
             let queue = runtime.context("缺少 Agent 调度器")?;
-            let next = w.graph.next(&n.id, "out");
+            let success_port = if w.graph.next(&n.id, "yes").is_some() {
+                "yes"
+            } else {
+                "out"
+            };
+            let next = w.graph.next(&n.id, success_port);
             let gate = next
                 .as_deref()
                 .and_then(|id| w.graph.node(id).ok())
                 .filter(|n| n.kind == "approval");
-            let approval = f.merge_approval || gate.is_some();
-            let id = queue.repair(w, &path, &j.bug, &prompt(f, &j.bug, &n.text), approval)?;
-            j.trace
-                .push(format!("Agent {id} · {} · medium", cli::DEFAULT_MODEL));
+            let approval = gate.is_some() || n.policy.merge_approval.unwrap_or(f.merge_approval);
+            let tmm_chat = if n.policy.tmm_chat.trim().is_empty() {
+                w.graph
+                    .nodes
+                    .iter()
+                    .filter(|item| item.kind == "send")
+                    .filter_map(|item| {
+                        cards::model(&item.text, &cfg.apps.get("im")?.account)
+                            .ok()
+                            .map(|model| model.chat)
+                    })
+                    .find(|chat| !chat.is_empty())
+                    .unwrap_or_default()
+            } else {
+                n.policy.tmm_chat.trim().to_owned()
+            };
+            let policy = runtime::AgentPolicy {
+                blacklist: j
+                    .custom_blacklist
+                    .iter()
+                    .chain(n.policy.blacklist.iter())
+                    .map(|item| item.trim().to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect(),
+                tmm_approval: n.policy.tmm_approval,
+                tmm_chat,
+                tmm_allowed: n.policy.tmm_allowed.clone(),
+                tmm_account: cfg
+                    .apps
+                    .get("im")
+                    .map(|binding| binding.account.clone())
+                    .unwrap_or_default(),
+            };
+            let preferred = cfg
+                .apps
+                .get("codex")
+                .map(|binding| binding.model.as_str())
+                .unwrap_or(cli::DEFAULT_MODEL);
+            let model = cli::resolve_model(preferred).await?;
+            let id = queue.repair_with_policy(
+                w,
+                &path,
+                &j.bug,
+                &prompt(f, &j.bug, &n.text),
+                approval,
+                policy,
+                &model,
+            )?;
+            j.trace.push(format!("Agent {id} · {model} · medium"));
             *msg = format!("已提交 Agent 队列 · {id}");
-            if next.is_none() {
-                j.output = id;
-                return Ok(NodeOutcome {
-                    port: "",
-                    status: "hit",
-                    label: "已入队",
-                    stop: true,
-                });
-            }
-            // Side effects after repair must observe a successful integrated result.
-            j.output = queue.wait_result(&id).await?;
-            w.repaired = j.bug.clone();
-            *msg = format!("Agent 任务完成 · {id}");
-            "执行修复"
+            j.output = format!("Agent {id} 已入队，等待隔离工作区执行");
+            j.repair_status = "running".into();
+            j.dispatch = Some(AgentDispatch {
+                run_id: id.clone(),
+                node_id: n.id.clone(),
+                success_port: success_port.into(),
+                error_port: if w.graph.next(&n.id, "no").is_some() {
+                    "no".into()
+                } else {
+                    String::new()
+                },
+            });
+            return Ok(NodeOutcome {
+                port: success_port,
+                status: "pending_agent",
+                label: "已入队",
+                stop: true,
+            });
         }
         "transition" => {
             cfg.bound(f, root)?;
@@ -845,6 +1124,417 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|path| path == "check")
+        );
+    }
+
+    #[test]
+    fn agent_result_routes_to_done_or_error_branch() {
+        let graph = Graph {
+            nodes: vec![
+                serde_json::from_value(json!({"id":"r","kind":"repair","x":0,"y":0,"text":""}))
+                    .unwrap(),
+                serde_json::from_value(
+                    json!({"id":"done","kind":"record","x":0,"y":0,"text":"ok"}),
+                )
+                .unwrap(),
+                serde_json::from_value(json!({"id":"failed","kind":"skip","x":0,"y":0,"text":""}))
+                    .unwrap(),
+            ],
+            edges: vec![
+                graph::Edge {
+                    source: "r".into(),
+                    target: "done".into(),
+                    port: "yes".into(),
+                },
+                graph::Edge {
+                    source: "r".into(),
+                    target: "failed".into(),
+                    port: "no".into(),
+                },
+            ],
+        };
+        let work = Work {
+            graph,
+            ..Default::default()
+        };
+        let wait = AgentWait {
+            run_id: "run".into(),
+            node_id: "r".into(),
+            success_port: "yes".into(),
+            error_port: "no".into(),
+            job: Box::new(Job::default()),
+            at: 0,
+        };
+        let mut trace = vec![];
+        assert_eq!(
+            branch_after_agent(&work, &wait, true, &mut trace).unwrap(),
+            Some("done".into())
+        );
+        assert_eq!(
+            branch_after_agent(&work, &wait, false, &mut trace).unwrap(),
+            Some("failed".into())
+        );
+    }
+
+    #[test]
+    fn agent_error_result_is_visible_to_downstream_nodes() {
+        let mut job = Job {
+            task_id: "task-error".into(),
+            bug: json!({"id":"bug1","title":"sample"}),
+            repair_status: "error".into(),
+            output: "Agent 执行失败 · approval_rejected".into(),
+            ..Default::default()
+        };
+        job.refresh_data(&Flow::default());
+        assert_eq!(job.data["repair"]["status"], "error");
+        assert!(
+            job.data["repair"]["output"]
+                .as_str()
+                .unwrap()
+                .contains("approval_rejected")
+        );
+    }
+
+    fn card_fixture() -> (
+        tempfile::TempDir,
+        Arc<Mutex<Service>>,
+        Arc<runtime::Runtime>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("/usr/bin/git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        git(&["init", "-q", "-b", "main"]);
+        fs::write(repo.join("app.js"), "const value = 10;\n").unwrap();
+        git(&["add", "app.js"]);
+        git(&["commit", "-qm", "base"]);
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"timer","kind":"timer","x":0,"y":0,"text":""},
+                {"id":"card","kind":"issue","x":160,"y":0,"text":""},
+                {"id":"r","kind":"repair","x":260,"y":0,"text":"改成 20",
+                    "policy":{"tmm_approval":true,"tmm_chat":"g_test","tmm_allowed":[],"blacklist":["node-danger"]}},
+                {"id":"ok","kind":"record","x":520,"y":-40,"text":"ok"},
+                {"id":"bad","kind":"record","x":520,"y":100,"text":"bad"}
+            ],
+            "edges":[
+                {"source":"timer","target":"card","port":"out"},
+                {"source":"card","target":"r","port":"out"},
+                {"source":"r","target":"ok","port":"yes"},
+                {"source":"r","target":"bad","port":"no"}
+            ]
+        }))
+        .unwrap();
+        let wait: cards::Wait = serde_json::from_value(json!({
+            "task_id":"task1","chat":"g_test","account":"me","allowed":["me"],"amid":"card1",
+            "expires":now()+600,
+            "actions":[
+                {"id":"repair","label":"修复执行","style":"success","behavior":"continue"},
+                {"id":"ignore","label":"忽略","style":"neutral","behavior":"stop"}
+            ],
+            "blacklist":["card-custom-danger"]
+        }))
+        .unwrap();
+        let flow = Flow {
+            name: "卡片测试".into(),
+            source: "tapd".into(),
+            project: "123".into(),
+            merge_approval: false,
+            ..Default::default()
+        };
+        let work = Work {
+            uid: "card-flow".into(),
+            flow,
+            graph,
+            pending: Some(Job {
+                task_id: "task1".into(),
+                id: "ticket1".into(),
+                issue: "bug1".into(),
+                cursor: Some("card".into()),
+                card: Some(wait),
+                bug: json!({"id":"bug1","title":"test","modified":"1"}),
+                at: now(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut data = Data {
+            works: vec![work],
+            ..Default::default()
+        };
+        data.projects
+            .insert("tapd/123".into(), repo.to_string_lossy().into());
+        data.apps.insert(
+            "codex".into(),
+            crate::providers::Binding {
+                model: cli::DEFAULT_MODEL.into(),
+                ..Default::default()
+            },
+        );
+        data.apps
+            .insert("im".into(), crate::providers::Binding::default());
+        data.apps
+            .insert("tapd".into(), crate::providers::Binding::default());
+        let runtime = Arc::new(runtime::Runtime::memory());
+        let state = Arc::new(Mutex::new(Service {
+            data,
+            root,
+            store: store::Store::memory().unwrap(),
+            runtime: runtime.clone(),
+            im: None,
+            ticket: None,
+            tests: vec![],
+            cache_reset: false,
+        }));
+        (dir, state, runtime)
+    }
+
+    #[tokio::test]
+    #[ignore = "persists workflow fixtures in the working directory; run only in an isolated checkout"]
+    async fn card_continue_queues_agent_with_card_and_node_blacklist() {
+        let (_dir, state, runtime) = card_fixture();
+        {
+            let mut s = state.lock().await;
+            start(
+                &mut s,
+                state.clone(),
+                &json!({"op":"card_ok","uid":"card-flow","ticket":"ticket1","actor":"me","label":"修复执行"}),
+            )
+            .unwrap();
+        }
+        let mut found = false;
+        for _ in 0..100 {
+            let s = state.lock().await;
+            let work = &s.data.works[0];
+            if !work.running && work.pending_agents.len() == 1 {
+                found = true;
+                break;
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(found, "card continue did not dispatch Agent");
+        let plan: String = runtime
+            .db()
+            .unwrap()
+            .query_row("SELECT plan FROM agent_runs LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let plan: Value = serde_json::from_str(&plan).unwrap();
+        assert_eq!(plan["input"]["approval"], false);
+        assert_eq!(plan["input"]["agentPolicy"]["tmm_approval"], true);
+        assert_eq!(plan["input"]["agentPolicy"]["tmm_chat"], "g_test");
+        let blacklist = plan["input"]["agentPolicy"]["blacklist"]
+            .as_array()
+            .unwrap();
+        assert!(blacklist.iter().any(|item| item == "card-custom-danger"));
+        assert!(blacklist.iter().any(|item| item == "node-danger"));
+    }
+
+    #[tokio::test]
+    #[ignore = "persists workflow fixtures in the working directory; run only in an isolated checkout"]
+    async fn card_ignore_stops_without_creating_agent_run() {
+        let (_dir, state, runtime) = card_fixture();
+        {
+            let mut s = state.lock().await;
+            start(
+                &mut s,
+                state.clone(),
+                &json!({"op":"reject","uid":"card-flow","ticket":"ticket1","actor":"me","label":"忽略"}),
+            )
+            .unwrap();
+            assert!(s.data.works[0].pending.is_none());
+            assert!(s.data.works[0].pending_agents.is_empty());
+        }
+        let count: i64 = runtime
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM agent_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires local ChatGPT login, macOS sandbox and a paid model turn"]
+    async fn real_workflow_dispatch_and_resume_done_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("sample");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("/usr/bin/git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        fs::write(repo.join("app.js"), "const value = 10;\n").unwrap();
+        git(&["add", "app.js"]);
+        git(&["commit", "-qm", "baseline"]);
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"r","kind":"repair","x":0,"y":0,"text":"只修改 app.js 中的 value 常量，从 10 改为 20。"},
+                {"id":"done","kind":"record","x":320,"y":-80,"text":"Agent 已完成：{repair.output}"},
+                {"id":"failed","kind":"record","x":320,"y":100,"text":"Agent 错误：{repair.output}"}
+            ],
+            "edges": [
+                {"source":"r","target":"done","port":"yes"},
+                {"source":"r","target":"failed","port":"no"}
+            ]
+        }))
+        .unwrap();
+        graph.validate(false).unwrap();
+        let flow = Flow {
+            name: "自动修复".into(),
+            source: "tapd".into(),
+            project: "123".into(),
+            merge_approval: false,
+            ..Default::default()
+        };
+        let work = Work {
+            uid: "auto-flow".into(),
+            flow: flow.clone(),
+            graph,
+            ..Default::default()
+        };
+        let mut data = Data::default();
+        data.projects
+            .insert("tapd/123".into(), repo.to_string_lossy().into());
+        data.apps.insert(
+            "codex".into(),
+            crate::providers::Binding {
+                model: cli::DEFAULT_MODEL.into(),
+                ..Default::default()
+            },
+        );
+        let runtime = Arc::new(runtime::Runtime::memory());
+        let store = store::Store::memory().unwrap();
+        let mut work_run = work.clone();
+        let mut job = Job {
+            task_id: "task-workflow".into(),
+            cursor: Some("r".into()),
+            bug: json!({"id":"bug1","title":"fix value","modified":"1","status":"new"}),
+            at: now(),
+            ..Default::default()
+        };
+        let outcome = execute(
+            &mut work_run,
+            &data,
+            &root,
+            &mut job,
+            None,
+            Some(&runtime),
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.0, "pending_agent");
+        let dispatch = job.dispatch.take().unwrap();
+        let mut work = work.clone();
+        work.pending_agents.push(AgentWait {
+            run_id: dispatch.run_id.clone(),
+            node_id: dispatch.node_id,
+            success_port: dispatch.success_port,
+            error_port: dispatch.error_port,
+            at: now(),
+            job: Box::new(job),
+        });
+        data.works = vec![work];
+        let state = Arc::new(Mutex::new(Service {
+            data,
+            root: root.clone(),
+            store: store.clone(),
+            runtime: runtime.clone(),
+            im: None,
+            ticket: None,
+            tests: vec![],
+            cache_reset: false,
+        }));
+        let mut completed = None;
+        for _ in 0..240 {
+            runtime.tick(now() as i64, 2).unwrap();
+            runtime.dispatch(&state).unwrap();
+            if let Some(row) = runtime
+                .finished_workflow_waits()
+                .unwrap()
+                .into_iter()
+                .next()
+            {
+                completed = Some(row);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let (run_id, workflow_uid, result, code, response) =
+            completed.expect("Agent did not finish");
+        assert_eq!(result, "succeeded", "{code:?} {response:?}");
+        resume_agent(
+            &mut *state.lock().await,
+            state.clone(),
+            &workflow_uid,
+            &run_id,
+            &result,
+            &code,
+            &response,
+        )
+        .unwrap();
+        for _ in 0..40 {
+            let s = state.lock().await;
+            if !s.data.works[0].running && s.data.works[0].pending_agents.is_empty() {
+                break;
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let s = state.lock().await;
+        assert!(!s.data.works[0].running);
+        assert!(s.data.works[0].pending_agents.is_empty());
+        assert!(
+            fs::read_to_string(repo.join("app.js"))
+                .unwrap()
+                .contains("20")
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert!(
+            s.store
+                .task_runs("task-workflow")
+                .unwrap()
+                .iter()
+                .any(|run| {
+                    let trace = run["trace"].to_string();
+                    run["steps"]
+                        .as_array()
+                        .is_some_and(|steps| steps.iter().any(|step| step["nodeId"] == "done"))
+                        && trace.contains("Agent 完成")
+                })
         );
     }
 }

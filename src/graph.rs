@@ -1,5 +1,45 @@
 use super::*;
 use std::collections::HashSet;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct NodePolicy {
+    pub tmm_approval: bool,
+    pub tmm_chat: String,
+    pub tmm_allowed: Vec<String>,
+    pub blacklist: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_approval: Option<bool>,
+}
+
+impl NodePolicy {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.tmm_chat.is_empty()
+                || self.tmm_chat.starts_with("g_")
+                || self.tmm_chat.starts_with("s_"),
+            "Agent 节点的 TMM 目标会话格式无效"
+        );
+        ensure!(
+            self.tmm_allowed.len() <= 200
+                && self
+                    .tmm_allowed
+                    .iter()
+                    .all(|x| { !x.trim().is_empty() && x.len() <= 128 && !x.contains(',') }),
+            "Agent 审批允许用户格式无效"
+        );
+        ensure!(
+            self.blacklist.len() <= 50
+                && self
+                    .blacklist
+                    .iter()
+                    .all(|x| !x.trim().is_empty() && x.len() <= 200),
+            "黑名单指令不能为空或超过 200 字节，最多 50 条"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Node {
     pub id: String,
@@ -8,6 +48,18 @@ pub struct Node {
     pub y: f64,
     #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "NodePolicy::is_empty")]
+    pub policy: NodePolicy,
+}
+
+impl NodePolicy {
+    pub fn is_empty(&self) -> bool {
+        !self.tmm_approval
+            && self.tmm_chat.is_empty()
+            && self.tmm_allowed.is_empty()
+            && self.blacklist.is_empty()
+            && self.merge_approval.is_none()
+    }
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Edge {
@@ -39,6 +91,7 @@ impl Graph {
                 x: layout[i][0].as_f64().unwrap_or(x as f64),
                 y: layout[i][1].as_f64().unwrap_or(y as f64),
                 text: String::new(),
+                policy: NodePolicy::default(),
             });
         }
         for (source, target, port) in [
@@ -83,6 +136,9 @@ impl Graph {
         );
         let mut ids = HashSet::new();
         for n in &self.nodes {
+            if n.kind == "repair" {
+                n.policy.validate()?;
+            }
             ensure!(
                 matches!(
                     n.kind.as_str(),
@@ -122,6 +178,7 @@ impl Graph {
             ensure!(
                 match n.kind.as_str() {
                     "condition" | "check" => matches!(e.port.as_str(), "yes" | "no"),
+                    "repair" => matches!(e.port.as_str(), "yes" | "no" | "out"),
                     "approval" => e.port == "yes",
                     "skip" => false,
                     _ => e.port == "out",
@@ -281,6 +338,27 @@ impl Data {
                 "repair" | "prompt" => {
                     if self.apps.get("codex").is_none_or(|b| b.model.is_empty()) {
                         add("请绑定 Codex CLI 并验证模型", "codex");
+                    }
+                    if n.kind == "repair" && n.policy.tmm_approval {
+                        let fallback = g
+                            .nodes
+                            .iter()
+                            .filter(|item| item.kind == "send")
+                            .filter_map(|item| {
+                                cards::model(&item.text, &self.apps.get("im")?.account).ok()
+                            })
+                            .find_map(|model| (!model.chat.is_empty()).then_some(model.chat));
+                        let chat = if n.policy.tmm_chat.is_empty() {
+                            fallback.as_deref()
+                        } else {
+                            Some(n.policy.tmm_chat.as_str())
+                        };
+                        if chat.is_none() {
+                            add("开启 TMM 审批后请选择审批会话", "edit");
+                        }
+                        if !self.apps.contains_key("im") {
+                            add("未连接 TMM，去连接", "im");
+                        }
                     }
                 }
                 "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),

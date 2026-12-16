@@ -76,7 +76,8 @@ export function Canvas() {
           e.port === "yes"
             ? "#56c9ad"
             : e.port === "no"
-              ? g.nodes.find((n) => n.id === e.source)?.kind === "check"
+              ? g.nodes.find((n) => n.id === e.source)?.kind === "check" ||
+                g.nodes.find((n) => n.id === e.source)?.kind === "repair"
                 ? "#d97b7b"
                 : "#8a8b99"
               : "#a38af8",

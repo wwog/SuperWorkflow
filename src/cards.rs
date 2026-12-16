@@ -12,6 +12,7 @@ pub struct Model {
     interactive: bool,
     allowed: Vec<String>,
     actions: Vec<Action>,
+    blacklist: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -32,6 +33,8 @@ pub struct Wait {
     amid: String,
     expires: u64,
     actions: Vec<Action>,
+    #[serde(default)]
+    pub blacklist: Vec<String>,
 }
 
 pub fn model(text: &str, account: &str) -> Result<Model> {
@@ -46,17 +49,21 @@ pub fn model(text: &str, account: &str) -> Result<Model> {
             .all(|x| !x.trim().is_empty() && x.len() <= 128 && !x.contains(',')),
         "交互 UID 不能为空、包含逗号或超过 128 字节"
     );
-    let (theme, actions) = normalize(&m)?;
+    let (theme, actions, blacklist) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
+    m.blacklist = blacklist;
+    ensure_system_user(&mut m);
     render(&m, &schema::example("issues"))?;
     Ok(m)
 }
 pub fn preview(text: &str, scenario: Option<&str>) -> Result<Value> {
     let mut m: Model = serde_json::from_str(text)?;
-    let (theme, actions) = normalize(&m)?;
+    let (theme, actions, blacklist) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
+    m.blacklist = blacklist;
+    ensure_system_user(&mut m);
     let data = schema::example(match scenario {
         Some("success") => "success",
         Some("failure") => "failure",
@@ -67,7 +74,30 @@ pub fn preview(text: &str, scenario: Option<&str>) -> Result<Value> {
     Ok(value)
 }
 
-fn normalize(m: &Model) -> Result<(String, Vec<Action>)> {
+fn ensure_system_user(m: &mut Model) {
+    if !m.allowed.is_empty() && !m.allowed.iter().any(|x| x == &m.account) && !m.account.is_empty()
+    {
+        m.allowed.push(m.account.clone());
+    }
+}
+
+fn normalize_blacklist(items: &[String]) -> Result<Vec<String>> {
+    ensure!(items.len() <= 50, "黑名单指令最多 50 条");
+    let mut out: Vec<String> = vec![];
+    for item in items {
+        let value = item.trim();
+        ensure!(
+            !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control),
+            "黑名单指令不能为空、含控制字符或超过 200 字节"
+        );
+        if !out.iter().any(|existing| existing == value) {
+            out.push(value.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+fn normalize(m: &Model) -> Result<(String, Vec<Action>, Vec<String>)> {
     let theme = if m.theme.is_empty() {
         "light"
     } else {
@@ -78,7 +108,7 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>)> {
         "主题只支持 light、dark、brand"
     );
     if !m.interactive {
-        return Ok((theme.to_owned(), vec![]));
+        return Ok((theme.to_owned(), vec![], normalize_blacklist(&m.blacklist)?));
     }
     let actions = if m.actions.is_empty() {
         vec![
@@ -132,7 +162,11 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>)> {
             "按钮行为只支持 continue 或 stop"
         );
     }
-    Ok((theme.to_owned(), actions))
+    Ok((
+        theme.to_owned(),
+        actions,
+        normalize_blacklist(&m.blacklist)?,
+    ))
 }
 
 const USER_CLASSES: &[&str] = &[
@@ -341,7 +375,7 @@ fn render_with(m: &Model, data: &Value, expires: u64, amid: &str) -> Result<Valu
         "请填写标题及富文本内容"
     );
     let nodes = html_nodes(&m.html, data, None)?;
-    let (theme, normalized_actions) = normalize(m)?;
+    let (theme, normalized_actions, _) = normalize(m)?;
     let title = schema::interpolate(&m.title, data, None)?;
     let body = nodes_html(&nodes);
     let meta = if m.interactive {
@@ -619,7 +653,16 @@ pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result
     );
     let amid = uid();
     let expires = now() + 86400;
-    let (_, actions) = normalize(&m)?;
+    let (_, actions, blacklist) = normalize(&m)?;
+    let allowed = if m.allowed.is_empty() {
+        vec![]
+    } else {
+        let mut list = m.allowed.clone();
+        if !m.account.is_empty() && !list.iter().any(|x| x == &m.account) {
+            list.push(m.account.clone());
+        }
+        list
+    };
     let view = render_with(&m, data, expires, &amid)?;
     let html = view["html"].as_str().context("富文本视图生成失败")?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -648,9 +691,10 @@ pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result
         amid,
         expires,
         chat: m.chat,
-        allowed: m.allowed.iter().map(|auid| im.member_uid(auid)).collect(),
+        allowed: allowed.iter().map(|auid| im.member_uid(auid)).collect(),
         account: m.account,
         actions,
+        blacklist,
     }))
 }
 
@@ -926,6 +970,7 @@ mod tests {
                     behavior: "stop".into(),
                 },
             ],
+            blacklist: vec![],
         };
         let card =
             envelope(&json!({"raw":card_payload("<article/>","task1")}).to_string()).unwrap();
@@ -988,7 +1033,13 @@ mod tests {
         many["allowed"] = json!(["u1", "u2"]);
         assert_eq!(
             model(&many.to_string(), "me").unwrap().allowed,
-            ["u1", "u2"]
+            ["u1", "u2", "me"]
+        );
+        let mut custom = card.clone();
+        custom["blacklist"] = json!([" rm -rf /tmp/* ", "git push --force", "rm -rf /tmp/*"]);
+        assert_eq!(
+            model(&custom.to_string(), "me").unwrap().blacklist,
+            ["rm -rf /tmp/*", "git push --force"]
         );
         many["allowed"] = json!(["u1", "u2,u3"]);
         assert!(model(&many.to_string(), "me").is_err());

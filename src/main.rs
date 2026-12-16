@@ -107,6 +107,7 @@ struct Work {
     running: bool,
     active_task: Option<String>,
     pending: Option<runner::Job>,
+    pending_agents: Vec<runner::AgentWait>,
     repaired: Value,
     revision: u64,
 }
@@ -280,6 +281,9 @@ fn read_archive_in(dir: &Path, id: &str) -> Result<Value> {
 }
 impl Data {
     fn persist(&self) -> Result<()> {
+        if cfg!(test) {
+            return Ok(());
+        }
         let tmp = ".superworkflow/state.tmp";
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -340,6 +344,16 @@ impl Data {
                     .as_ref()
                     .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.bug,"at":j.at}))
                     .unwrap_or(Value::Null);
+                value["pendingAgents"] = json!(w
+                    .pending_agents
+                    .iter()
+                    .map(|wait| json!({
+                        "runId": wait.run_id,
+                        "taskId": wait.job.task_id,
+                        "nodeId": wait.node_id,
+                        "at": wait.at
+                    }))
+                    .collect::<Vec<_>>());
                 value
             })
             .collect();
@@ -443,7 +457,7 @@ impl Work {
     }
     fn invalidate(&mut self) -> Result<()> {
         ensure!(
-            !self.running && self.pending.is_none(),
+            !self.running && self.pending.is_none() && self.pending_agents.is_empty(),
             "请先结束任务或处理待审批事项"
         );
         self.pause();
@@ -597,7 +611,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let shape = |g: &Graph| {
                 g.nodes
                     .iter()
-                    .map(|n| (&n.id, &n.kind, &n.text))
+                    .map(|n| (&n.id, &n.kind, &n.text, &n.policy))
                     .map(|n| json!(n))
                     .collect::<Vec<_>>()
             };
@@ -613,7 +627,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 || g.edges != w.graph.edges;
             if changed || f.minutes != w.flow.minutes || f.schedule != w.flow.schedule {
                 ensure!(
-                    !w.running && w.pending.is_none(),
+                    !w.running && w.pending.is_none() && w.pending_agents.is_empty(),
                     "运行或待审批时无法更改执行逻辑"
                 );
                 w.pause();
@@ -633,7 +647,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let i = d.index(&v)?;
             let work = &d.works[i];
             ensure!(
-                !work.running && work.pending.is_none(),
+                !work.running && work.pending.is_none() && work.pending_agents.is_empty(),
                 "请先结束任务或处理待审批事项"
             );
             let runs = s.store.all_runs(&work.uid)?;
@@ -718,7 +732,18 @@ fn test_json(run: &TestRun) -> Value {
         "replied_at": run.replied_at
     })
 }
-async fn route(state: Shared, v: Value) -> Result<Value> {
+async fn route(state: Shared, mut v: Value) -> Result<Value> {
+    if field(&v, "op")? == "runtime_repair" {
+        let preferred = state
+            .lock()
+            .await
+            .data
+            .apps
+            .get("codex")
+            .map(|binding| binding.model.clone())
+            .unwrap_or_default();
+        v["model"] = json!(cli::resolve_model(&preferred).await?);
+    }
     let mut s = state.lock().await;
     let op = field(&v, "op")?;
     let announce_cache_reset = op == "state" && s.cache_reset;
@@ -946,7 +971,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 for w in &mut next.works {
                     if w.graph.has("repair") || w.graph.has("prompt") {
                         ensure!(
-                            !w.running && w.pending.is_none(),
+                            !w.running && w.pending.is_none() && w.pending_agents.is_empty(),
                             "请先结束运行或处理待审批任务"
                         );
                         w.pause();
@@ -1301,15 +1326,27 @@ async fn main() -> Result<()> {
                 .unwrap_or(0);
         }
     }
+    for work in &mut data.works {
+        work.pending_agents
+            .retain(|wait| runtime.has_workflow_wait(&wait.run_id));
+    }
+    if let Ok(models) = cli::models().await
+        && !models.is_empty()
+        && let Some(binding) = data.apps.get_mut("codex")
+        && !models.iter().any(|model| model == &binding.model)
+    {
+        binding.model = models[0].clone();
+    }
     if env::args().any(|arg| arg == "--verify-agent")
         && data.apps.get("codex").is_none_or(|a| a.model.is_empty())
     {
         let info = providers::probe("codex", &Binding::default(), "").await?;
-        cli::verify(cli::DEFAULT_MODEL).await?;
+        let model = cli::resolve_model(cli::DEFAULT_MODEL).await?;
+        cli::verify(&model).await?;
         data.apps.insert(
             "codex".into(),
             Binding {
-                model: cli::DEFAULT_MODEL.into(),
+                model,
                 info,
                 ..Default::default()
             },
@@ -1450,6 +1487,37 @@ async fn main() -> Result<()> {
                     });
                     let _ = db.add_run(&workflow_uid, &run);
                     let _ = s.data.persist();
+                }
+            }
+            if let Ok(finished) = s.runtime.finished_workflow_waits() {
+                for (run_id, workflow_uid, outcome, code, response) in finished {
+                    let Some(index) = s.data.works.iter().position(|w| w.uid == workflow_uid)
+                    else {
+                        let _ = s.runtime.ack_workflow_wait(&run_id);
+                        continue;
+                    };
+                    let work = &s.data.works[index];
+                    if !work.enabled || work.running || work.pending.is_some() {
+                        continue;
+                    }
+                    if !work.pending_agents.iter().any(|wait| wait.run_id == run_id) {
+                        let _ = s.runtime.ack_workflow_wait(&run_id);
+                        continue;
+                    }
+                    match runner::resume_agent(
+                        &mut s,
+                        worker.clone(),
+                        &workflow_uid,
+                        &run_id,
+                        &outcome,
+                        &code,
+                        &response,
+                    ) {
+                        Ok(()) => {
+                            let _ = s.runtime.ack_workflow_wait(&run_id);
+                        }
+                        Err(error) => eprintln!("恢复 Agent 后续分支失败: {error}"),
+                    }
                 }
             }
         }

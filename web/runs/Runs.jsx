@@ -104,6 +104,12 @@ export function Runs() {
           执行中 · {w.flow.name}
         </div>
       )}
+      {!!w.pendingAgents?.length && (
+        <div className="intro">
+          <LoaderCircle />
+          Agent 处理中 · {w.pendingAgents.length} 个任务等待回调分支
+        </div>
+      )}
       {w.pending && (
         <article className="current">
           <b className="warn">待审批</b>
@@ -144,6 +150,7 @@ export function Runs() {
             {
               {
                 pending: "发起审批",
+                pending_agent: "Agent 运行中",
                 hit: "成功",
                 skip: "跳过",
                 error: "失败",

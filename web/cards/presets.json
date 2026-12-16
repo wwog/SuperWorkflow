@@ -29,6 +29,29 @@
       }
     ]
   },
+  "repair": {
+    "name": "缺陷修复",
+    "title": "发现缺陷 · {count} 条待处理",
+    "theme": "light",
+    "center": false,
+    "interactive": true,
+    "html": "<small>{runtime.datetime} · {workflow.project}</small>{{#each issues}}<hr><table><tr><th>缺陷编号</th><td><code>{issue.id}</code></td></tr><tr><th>标题</th><td><strong>{issue.title}</strong></td></tr><tr><th>状态</th><td><span class='sw-badge sw-warning'>{issue.status}</span></td></tr><tr><th>优先级</th><td>{issue.priority}</td></tr><tr><th>负责人</th><td>{issue.owner}</td></tr><tr><th>描述</th><td>{issue.description}</td></tr></table>{{/each}}<p class='sw-muted'>选择「修复执行」将进入 Agent 开发并自动合并；选择「忽略」会结束本条流程。</p>",
+    "actions": [
+      {
+        "id": "repair",
+        "label": "修复执行",
+        "style": "success",
+        "behavior": "continue"
+      },
+      {
+        "id": "ignore",
+        "label": "忽略",
+        "style": "neutral",
+        "behavior": "stop"
+      }
+    ],
+    "blacklist": []
+  },
   "check": {
     "name": "系统自检",
     "title": "系统自检",

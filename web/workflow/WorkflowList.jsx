@@ -59,7 +59,9 @@ export function WorkflowList() {
                   <div>
                     <span className="signal" data-status={status(x)} />
                     {status(x)}
-                    {!!queue?.active && <b>Agent {queue.active}</b>}
+                    {!!queue?.active && !x.pendingAgents?.length && (
+                      <b>Agent {queue.active}</b>
+                    )}
                     {queue?.latest === "failed" && <b>演练失败</b>}
                     {unseen && <b>新</b>}
                   </div>
@@ -112,6 +114,8 @@ export function WorkflowList() {
         <span className="signal" data-status="运行中" />
         {s.works.filter((x) => x.running).length} 运行中 ·{" "}
         {s.works.filter((x) => x.pending).length} 待审批
+        {s.works.some((x) => x.pendingAgents?.length) &&
+          ` · ${s.works.reduce((n, x) => n + (x.pendingAgents?.length || 0), 0)} Agent 处理中`}
       </div>
     </nav>
   );

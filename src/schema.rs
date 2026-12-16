@@ -669,7 +669,7 @@ fn fields() -> Vec<Value> {
         field(
             "repair.status",
             "string",
-            "修复状态：idle 或 completed",
+            "修复状态：idle、running、completed 或 error",
             "completed",
             "repair",
         ),
@@ -714,7 +714,7 @@ pub fn node_name(kind: &str) -> &'static str {
         "condition" => "条件判断",
         "check" => "应用自检",
         "approval" => "人工审批",
-        "repair" => "代码修复",
+        "repair" => "Agent 开发",
         "prompt" => "修复提示词",
         "note" => "备注",
         "transition" => "状态流转",
@@ -804,8 +804,8 @@ pub fn node_doc(kind: &str) -> Value {
         }
         "repair" => {
             sections.push(json!({
-                "title": "调用 Codex 并在数据包中记录结果",
-                "body": "修复节点只接收已归一化的问题。完成后 repair.status 变为 completed，repair.output 保存执行摘要；下游记录或卡片可通过这两个字段读取结果。",
+                "title": "异步开发并在完成后自动续跑",
+                "body": "Agent 在独立 Git worktree 中开发、测试并自动合并，不占用工作流扫描过程。成功后从「完成」分支继续，失败后从「错误」分支继续。非黑名单审批自动通过，命中默认或自定义黑名单时进入待审批；开启 TMM 后同步发送审批卡片。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
                 "examples": [
                     doc_example("修复记录 Markdown", "markdown", "## {issue.id} {issue.title}\n\n状态：{repair.status}\n\n{repair.output}")
                 ]
@@ -1348,6 +1348,7 @@ mod tests {
                     x: 0.,
                     y: 0.,
                     text: String::new(),
+                    policy: graph::NodePolicy::default(),
                 },
                 graph::Node {
                     id: "r".into(),
@@ -1355,6 +1356,7 @@ mod tests {
                     x: 0.,
                     y: 0.,
                     text: String::new(),
+                    policy: graph::NodePolicy::default(),
                 },
             ],
             edges: vec![graph::Edge {

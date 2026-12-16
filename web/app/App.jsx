@@ -208,7 +208,9 @@ export function App() {
         !confirm(
           "此工作流可调用 " +
             names.codex +
-            " · GPT-6 Sol（中等）在独立工作区修复，合并目标为 " +
+            " · " +
+            (s.apps.codex?.model || "当前路由模型") +
+            "（中等）在独立工作区修复，合并目标为 " +
             p.path +
             " 中的代码。" +
             (op === "enable" ? "定时运行会在后续命中时继续处理。" : "") +
@@ -455,6 +457,7 @@ export function App() {
               aria-label={titles[view]}
               className={
                 "panel " +
+                (view === "edit" ? "nodeEditorPanel " : "") +
                 (binding
                   ? "bindingModal"
                   : view === "works"

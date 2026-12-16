@@ -22,6 +22,7 @@ export const defaultCard = {
   account: "",
   name: "",
   allowed: [],
+  blacklist: [],
   ...presetContent("daily"),
 };
 export function readCard(text) {
@@ -32,6 +33,7 @@ export function readCard(text) {
       preset: "",
       ...parsed,
       allowed: Array.isArray(parsed.allowed) ? parsed.allowed : [],
+      blacklist: Array.isArray(parsed.blacklist) ? parsed.blacklist : [],
       theme: ["light", "dark", "brand"].includes(parsed.theme)
         ? parsed.theme
         : "light",

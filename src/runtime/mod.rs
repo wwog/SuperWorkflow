@@ -12,6 +12,73 @@ mod scheduler;
 #[cfg(test)]
 mod tests;
 
+const SCHEMA_VERSION: i64 = 1;
+
+pub(crate) const DEFAULT_BLACKLIST: &[&str] = &[
+    "rm -rf /",
+    "rm -rf ~",
+    "rm -rf .",
+    "git reset --hard",
+    "git clean -fd",
+    "git clean -fdx",
+    "git push --force",
+    "git push -f",
+    "git branch -D",
+    "sudo ",
+    "chmod -R 777",
+    "curl * | sh",
+    "curl * | bash",
+    "wget * | sh",
+    "wget * | bash",
+    "mkfs",
+    "dd if=",
+    "shutdown",
+    "reboot",
+    "kill -9 1",
+];
+
+pub(crate) fn default_blacklist() -> Vec<String> {
+    DEFAULT_BLACKLIST
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect()
+}
+
+fn normalized_command(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn pattern_matches(pattern: &str, command: &str) -> bool {
+    let pattern = normalized_command(pattern);
+    if pattern.is_empty() {
+        return false;
+    }
+    if !pattern.contains('*') {
+        return command.contains(&pattern);
+    }
+    let mut cursor = 0;
+    for segment in pattern.split('*').filter(|part| !part.is_empty()) {
+        let Some(found) = command[cursor..].find(segment) else {
+            return false;
+        };
+        cursor += found + segment.len();
+    }
+    true
+}
+
+pub(crate) fn blacklist_match(command: &str, custom: &[String]) -> Option<String> {
+    let command = normalized_command(command);
+    DEFAULT_BLACKLIST
+        .iter()
+        .map(|item| (*item).to_owned())
+        .chain(custom.iter().cloned())
+        .find(|pattern| pattern_matches(pattern, &command))
+}
+
 pub struct Runtime {
     conn: DbMutex<Connection>,
     owner: String,
@@ -40,8 +107,37 @@ struct Input<'a> {
     provider: &'a str,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub(crate) struct AgentPolicy {
+    pub blacklist: Vec<String>,
+    pub tmm_approval: bool,
+    pub tmm_chat: String,
+    pub tmm_allowed: Vec<String>,
+    pub tmm_account: String,
+}
+
 impl Runtime {
     pub fn open(path: &Path) -> Result<Self> {
+        if path.exists() {
+            let stale = Connection::open(path)
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                        .ok()
+                })
+                .is_none_or(|version| version != SCHEMA_VERSION);
+            if stale {
+                for suffix in ["-wal", "-shm", ""] {
+                    let mut stale_path = path.as_os_str().to_owned();
+                    stale_path.push(suffix);
+                    let stale_path = PathBuf::from(stale_path);
+                    if stale_path.exists() {
+                        fs::remove_file(stale_path)?;
+                    }
+                }
+            }
+        }
         let file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -64,21 +160,16 @@ impl Runtime {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         ensure!(
-            (0..=3).contains(&version),
+            (0..=4).contains(&version),
             "不支持的 runtime.db 版本 {version}，已保留原数据库"
         );
         if version == 0 {
             tx.execute_batch(include_str!("schema.sql"))?;
-        }
-        if version < 2 {
-            // Existing cursors have no known cache generation. Replay behind the ledger.
-            tx.execute_batch(
-                "ALTER TABLE scan_cursors ADD COLUMN epoch TEXT NOT NULL DEFAULT '';
-                PRAGMA user_version=2;",
-            )?;
-        }
-        if version < 3 {
-            tx.execute_batch(include_str!("live.sql"))?;
+        } else {
+            ensure!(
+                version == SCHEMA_VERSION,
+                "runtime.db 结构版本不匹配，请删除缓存后重新启动"
+            );
         }
         tx.commit()?;
         Ok(Self {
@@ -87,7 +178,7 @@ impl Runtime {
         })
     }
 
-    fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| anyhow::anyhow!("运行时数据库锁异常"))
@@ -191,6 +282,12 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
     )?;
     if scenario == Scenario::Codex {
         tx.execute("INSERT INTO agent_jobs(run) VALUES(?)", [&id])?;
+        if !work.uid.starts_with("manual/") {
+            tx.execute(
+                "INSERT OR IGNORE INTO workflow_waits(run,workflow,created) VALUES(?,?,?)",
+                params![id, work.uid, at],
+            )?;
+        }
     }
     emit(
         tx,

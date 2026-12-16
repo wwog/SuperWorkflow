@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Trash2, ArrowRight, HelpCircle } from "lucide-react";
 import { useApp } from "../app/context";
-import { submit } from "../shared/ui";
 import { request } from "../shared/request";
+import { MemberPicker } from "../cards/MemberPicker";
 import { specs } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
@@ -11,7 +11,7 @@ import { SendEditor } from "../cards/SendEditor";
 import { DataPreview } from "./DataPreview";
 import { NodeHelp } from "./NodeHelp";
 export function NodeEditor({ selected }) {
-  const { w, s, open, save, toast } = useApp(),
+  const { w, s, runtime, open, save, toast } = useApp(),
     g = w.graph,
     f = w.flow;
   const [draft, set] = useState(f);
@@ -19,10 +19,33 @@ export function NodeEditor({ selected }) {
   const [dataInfo, showData] = useState(null);
   const [scenario, setScenario] = useState("success");
   const [help, showHelp] = useState(false);
+  const [policy, setPolicy] = useState(() => ({
+    tmm_approval: false,
+    tmm_chat: "",
+    tmm_allowed: [],
+    blacklist: [],
+    merge_approval: f.merge_approval === true,
+    ...(selected.policy || {}),
+  }));
+  const [chatList, setChatList] = useState(null);
   const n = selected,
     k = n.kind;
   const projects = s.projects.filter((p) => p.valid);
   const template = k === "record" || k === "note" ? text : undefined;
+  useEffect(() => {
+    if (k !== "repair" || !policy.tmm_approval || !s.online) return;
+    let live = true;
+    request({ op: "chats" })
+      .then((value) => {
+        if (live) setChatList(value);
+      })
+      .catch((error) => {
+        if (live) setChatList({ error: error.message });
+      });
+    return () => {
+      live = false;
+    };
+  }, [k, policy.tmm_approval, s.online, w.uid]);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(async () => {
@@ -55,6 +78,35 @@ export function NodeEditor({ selected }) {
     )
       open(null);
   };
+  const saveNode = async () => {
+    if (
+      k === "timer" &&
+      draft.schedule?.kind === "weekly" &&
+      !draft.schedule.days.length
+    )
+      return toast("请至少选择一天");
+    const nextPolicy = {
+      tmm_approval: Boolean(policy.tmm_approval),
+      tmm_chat: (policy.tmm_chat || "").trim(),
+      tmm_allowed: (policy.tmm_allowed || []).filter(Boolean),
+      blacklist: (policy.blacklist || [])
+        .map((item) => item.trim())
+        .filter(Boolean),
+      merge_approval: Boolean(policy.merge_approval),
+    };
+    if (
+      await save({
+        flow: { ...draft, minutes: Number(draft.minutes) },
+        graph: {
+          ...g,
+          nodes: g.nodes.map((a) =>
+            a.id === n.id ? { ...n, text, policy: nextPolicy } : a,
+          ),
+        },
+      })
+    )
+      open(null);
+  };
   return (
     <>
       <div className="panelTitleRow">
@@ -68,26 +120,14 @@ export function NodeEditor({ selected }) {
           帮助
         </button>
       </div>
-      {submit(
-        async () => {
-          if (
-            k === "timer" &&
-            draft.schedule?.kind === "weekly" &&
-            !draft.schedule.days.length
-          )
-            return toast("请至少选择一天");
-          if (
-            await save({
-              flow: { ...draft, minutes: Number(draft.minutes) },
-              graph: {
-                ...g,
-                nodes: g.nodes.map((a) => (a.id === n.id ? { ...n, text } : a)),
-              },
-            })
-          )
-            open(null);
-        },
-        <>
+      <form
+        className="nodeEditorForm"
+        onSubmit={(event) => {
+          event.preventDefault();
+          saveNode();
+        }}
+      >
+        <div className="nodeEditorBody">
           {k === "timer" ? (
             <ScheduleEditor draft={draft} set={set} />
           ) : k === "issue" ? (
@@ -183,19 +223,22 @@ export function NodeEditor({ selected }) {
               {k === "repair" && (
                 <>
                   <p>
-                    使用 {names.codex} · GPT-6
-                    Sol（中等）在独立工作区开发并测试。Git 自动合并，遇到冲突由
-                    Agent 解决。紧接修复节点的审批关卡在合并前执行。
+                    使用 {names.codex} · {s.apps.codex?.model || "当前路由模型"}
+                    （中等）在独立工作区开发并测试。Git 自动合并，遇到冲突由
+                    Agent 解决。完成后走「完成」分支，执行失败走「错误」分支。
                   </p>
                   <label>
                     <input
                       type="checkbox"
-                      checked={draft.merge_approval !== false}
+                      checked={policy.merge_approval === true}
                       onChange={(e) =>
-                        set({ ...draft, merge_approval: e.target.checked })
+                        setPolicy({
+                          ...policy,
+                          merge_approval: e.target.checked,
+                        })
                       }
                     />
-                    合并前审批（关闭后无审批节点时自动合并）
+                    合并前审批（由 Agent 节点定义；关闭后直接合并）
                   </label>
                   <p>
                     {s.projects.find(
@@ -209,6 +252,106 @@ export function NodeEditor({ selected }) {
                   >
                     管理目录绑定
                   </button>
+                  <div className="formSection">
+                    <h4>Agent 审批策略</h4>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={policy.tmm_approval}
+                        onChange={(event) =>
+                          setPolicy({
+                            ...policy,
+                            tmm_approval: event.target.checked,
+                          })
+                        }
+                      />
+                      审批接入 TMM（命中黑名单风险时自动发送审批卡片）
+                    </label>
+                    <small className="fieldHint">
+                      非黑名单操作自动通过。命中黑名单的操作进入待审批；关闭此项时仅在网页审批，开启后同时投递
+                      TMM。网页与 TMM 共享同一决定，网页处理结果也会同步为 TMM
+                      卡片。
+                    </small>
+                    {policy.tmm_approval && (
+                      <>
+                        <label>
+                          审批卡片会话
+                          <select
+                            value={policy.tmm_chat || ""}
+                            onChange={(event) =>
+                              setPolicy({
+                                ...policy,
+                                tmm_chat: event.target.value,
+                                tmm_allowed: [],
+                              })
+                            }
+                          >
+                            <option value="">跟随发送卡片节点</option>
+                            {policy.tmm_chat &&
+                              !chatList?.chats?.some(
+                                (chat) => chat.id === policy.tmm_chat,
+                              ) && (
+                                <option value={policy.tmm_chat}>
+                                  {policy.tmm_chat}
+                                </option>
+                              )}
+                            {chatList?.chats?.map((chat) => (
+                              <option key={chat.id} value={chat.id}>
+                                {chat.name}
+                                {chat.name !== chat.id ? " · " + chat.id : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {chatList?.error && (
+                          <p className="danger">{chatList.error}</p>
+                        )}
+                        {policy.tmm_chat && (
+                          <MemberPicker
+                            key={policy.tmm_chat}
+                            chat={policy.tmm_chat}
+                            account={
+                              chatList?.account || s.apps.im?.account || ""
+                            }
+                            allowed={policy.tmm_allowed || []}
+                            onChange={(allowed) =>
+                              setPolicy({ ...policy, tmm_allowed: allowed })
+                            }
+                          />
+                        )}
+                        <small className="fieldHint">
+                          系统账号始终拥有审批权限，不受允许名单限制。
+                        </small>
+                      </>
+                    )}
+                    <label>
+                      节点自定义黑名单指令（每行一条，支持 * 通配）
+                      <textarea
+                        rows={4}
+                        value={(policy.blacklist || []).join("\n")}
+                        placeholder="例如：rm -rf /var/*&#10;git push --force"
+                        onChange={(event) =>
+                          setPolicy({
+                            ...policy,
+                            blacklist: event.target.value.split("\n"),
+                          })
+                        }
+                      />
+                    </label>
+                    <details className="editorDisclosure">
+                      <summary>
+                        查看内置默认黑名单（
+                        {runtime.data?.defaultBlacklist?.length || 0} 条）
+                      </summary>
+                      <div className="disclosureBody">
+                        {(runtime.data?.defaultBlacklist || []).map(
+                          (item, index) => (
+                            <code key={index}>{item}</code>
+                          ),
+                        )}
+                      </div>
+                    </details>
+                  </div>
                 </>
               )}
               <label>
@@ -233,8 +376,17 @@ export function NodeEditor({ selected }) {
             onScenario={setScenario}
           />
           {w.enabled && <p>修改执行逻辑将暂停调度。</p>}
-        </>,
-      )}
+        </div>
+        <div className="nodeEditorFooter">
+          <button className="primary" type="submit">
+            保存设置
+          </button>
+          <button type="button" className="wide danger" onClick={del}>
+            <Trash2 />
+            删除节点和关联连线
+          </button>
+        </div>
+      </form>
       <NodeHelp
         open={help}
         onClose={() => showHelp(false)}
@@ -242,10 +394,6 @@ export function NodeEditor({ selected }) {
         fields={dataInfo?.inputs?.fields}
         schema={dataInfo?.schema}
       />
-      <button className="wide danger" onClick={del}>
-        <Trash2 />
-        删除节点和关联连线
-      </button>
     </>
   );
 }

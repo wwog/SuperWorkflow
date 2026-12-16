@@ -42,7 +42,7 @@ export function Card({ data, selected }) {
     condition: "条件",
     check: "自检",
     approval: "审批",
-    repair: "处理",
+    repair: "Agent",
     send: "TMM · 22",
     record: "输出",
     prompt: "输出",
@@ -155,6 +155,19 @@ export function Card({ data, selected }) {
             <b>异常</b>
           </div>
         </>
+      ) : k === "repair" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text || "独立工作区开发、测试并自动合并"}
+          </button>
+          <div className="branches">
+            <b>完成</b>
+            <b>错误</b>
+          </div>
+          {n.policy?.tmm_approval && (
+            <small className="nodePolicyHint">审批接入 TMM</small>
+          )}
+        </>
       ) : k === "condition" ? (
         <>
           <button className="rule nodrag" onClick={edit}>
@@ -220,7 +233,7 @@ export function Card({ data, selected }) {
           }
         />
       )}
-      {k === "condition" || k === "check" ? (
+      {k === "condition" || k === "check" || k === "repair" ? (
         <>
           <Handle
             type="source"
@@ -234,7 +247,8 @@ export function Card({ data, selected }) {
             id="no"
             style={{
               top: 126,
-              borderColor: k === "check" ? "#e06c75" : "#9898a3",
+              borderColor:
+                k === "check" || k === "repair" ? "#e06c75" : "#9898a3",
             }}
           />
         </>

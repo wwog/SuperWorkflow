@@ -28,7 +28,23 @@ pub(super) fn manual(tx: &Transaction, s: &Service, v: &Value, at: i64) -> Resul
     w.flow.source = source.into();
     w.flow.project = p.into();
     let merge = v["approveMerge"].as_bool().context("缺少合并策略")?;
-    let id = submit(tx, &w, path, &token, "1", prompt, merge, json!(null), at)?;
+    let model = v["model"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(cli::DEFAULT_MODEL);
+    let id = submit(
+        tx,
+        &w,
+        path,
+        &token,
+        "1",
+        prompt,
+        merge,
+        json!(null),
+        AgentPolicy::default(),
+        model,
+        at,
+    )?;
     Ok(json!({"id":id}))
 }
 
@@ -42,12 +58,14 @@ fn submit(
     prompt: &str,
     approval: bool,
     bug: Value,
+    policy: AgentPolicy,
+    model: &str,
     at: i64,
 ) -> Result<String> {
     let project = key(&w.flow.source, &w.flow.project)?;
     let branch = workspace::target(Path::new(path))?;
-    let input = json!({"repo":path,"branch":branch,"prompt":prompt,"model":cli::DEFAULT_MODEL,
-        "effort":"medium","approval":approval,"bug":bug});
+    let input = json!({"repo":path,"branch":branch,"prompt":prompt,"model":model,
+        "effort":"medium","approval":approval,"bug":bug,"agentPolicy":policy});
     enqueue(
         tx,
         Input {
@@ -70,13 +88,16 @@ fn submit(
 }
 
 impl Runtime {
-    pub fn repair(
+    #[allow(clippy::too_many_arguments)]
+    pub fn repair_with_policy(
         &self,
         w: &Work,
         path: &str,
         bug: &Value,
         prompt: &str,
         approval: bool,
+        policy: AgentPolicy,
+        model: &str,
     ) -> Result<String> {
         let subject = field(bug, "id")?;
         let version = bug["modified"]
@@ -99,30 +120,58 @@ impl Runtime {
                 prompt,
                 approval,
                 bug.clone(),
+                policy,
+                model,
                 time(),
             )
         })
     }
-    pub async fn wait_result(&self, id: &str) -> Result<String> {
-        loop {
-            let (status, msg, code): (Option<String>, Option<String>, Option<String>) =
-                self.db()?.query_row(
-                    "SELECT outcome,response,code FROM agent_runs WHERE id=?",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )?;
-            if let Some(status) = status {
-                ensure!(
-                    status == "succeeded",
-                    "Agent 任务 {id} 结束：{}",
-                    code.unwrap_or(status)
-                );
-                return Ok(msg.unwrap_or_default());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+    pub fn finished_workflow_waits(&self) -> Result<Vec<FinishedWait>> {
+        let db = self.db()?;
+        let mut stmt = db.prepare(
+            "SELECT w.run,w.workflow,r.outcome,coalesce(r.code,''),coalesce(r.response,'')
+             FROM workflow_waits w JOIN agent_runs r ON r.id=w.run
+             WHERE w.acked IS NULL AND r.outcome IS NOT NULL
+             ORDER BY r.ended,w.created LIMIT 500",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+    pub fn ack_workflow_wait(&self, run: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE workflow_waits SET acked=? WHERE run=?",
+                params![time(), run],
+            )?;
+            Ok(())
+        })
+    }
+    pub fn has_workflow_wait(&self, run: &str) -> bool {
+        self.db()
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM workflow_waits WHERE run=? AND acked IS NULL)",
+                    [run],
+                    |row| row.get::<_, bool>(0),
+                )
+                .ok()
+            })
+            .unwrap_or(false)
     }
 }
+
+pub(crate) type FinishedWait = (String, String, String, String, String);
 
 // Integration after approval or a dirty checkout never consumes a model slot.
 pub(super) fn resume(tx: &Transaction, owner: &str, at: i64) -> Result<()> {
@@ -251,6 +300,95 @@ impl Task {
         })
     }
 
+    fn begin_approval(&self, method: &str, params: &Value) -> Result<codex::ApprovalStart> {
+        let policy: AgentPolicy =
+            serde_json::from_value(self.plan["input"]["agentPolicy"].clone()).unwrap_or_default();
+        let kind = match method {
+            "item/commandExecution/requestApproval" => "command",
+            "item/fileChange/requestApproval" => "file",
+            "item/permissions/requestApproval" => "permissions",
+            _ => bail!("不支持的审批请求类型"),
+        };
+        let command = params["command"].as_str().map(str::to_owned);
+        let matched = command
+            .as_deref()
+            .and_then(|value| blacklist_match(value, &policy.blacklist));
+        if matched.is_none() {
+            self.event(
+                "approval.auto",
+                json!({"kind":kind,"command":command,"reason":params["reason"]}),
+            )?;
+            return Ok(codex::ApprovalStart::Reply(match kind {
+                "permissions" => {
+                    json!({"permissions":params["permissions"].clone(),"scope":"turn"})
+                }
+                _ => json!({"decision":"accept"}),
+            }));
+        }
+        let id = uid();
+        let tmm_enabled = policy.tmm_approval && !policy.tmm_chat.is_empty();
+        self.update(|tx| {
+            tx.execute(
+                "INSERT INTO agent_approvals(id,run,kind,request,command,reason,matched,
+                    tmm_enabled,tmm_chat,tmm_allowed,tmm_account,created,expires)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    id,
+                    self.id,
+                    kind,
+                    params.to_string(),
+                    command,
+                    params["reason"].as_str(),
+                    matched,
+                    i64::from(tmm_enabled),
+                    policy.tmm_chat,
+                    json!(policy.tmm_allowed).to_string(),
+                    policy.tmm_account,
+                    time(),
+                    time() + 3600
+                ],
+            )?;
+            if tmm_enabled {
+                tx.execute(
+                    "INSERT INTO agent_approval_cards(approval,account,chat,allowed,state,updated)
+                     VALUES(?,?,?,?,'pending',?)",
+                    params![
+                        id,
+                        policy.tmm_account,
+                        policy.tmm_chat,
+                        json!(policy.tmm_allowed).to_string(),
+                        time()
+                    ],
+                )?;
+            }
+            emit(
+                tx,
+                Some(&self.id),
+                "approval.requested",
+                json!({
+                    "id":id,"source":"agent","kind":kind,"command":command,
+                    "reason":params["reason"],"matched":matched,"tmm":tmm_enabled
+                }),
+                time(),
+            )?;
+            Ok(())
+        })?;
+        Ok(codex::ApprovalStart::Pending(id))
+    }
+
+    fn poll_approval(&self, approval: &str) -> Result<Option<String>> {
+        let db = self.db.db()?;
+        let value = db
+            .query_row(
+                "SELECT decision FROM agent_approvals WHERE id=? AND run=?",
+                params![approval, self.id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(value)
+    }
+
     async fn run(&self, state: Shared) -> Result<()> {
         let input = &self.plan["input"];
         let repo = Path::new(field(input, "repo")?);
@@ -366,14 +504,11 @@ impl Task {
             )
         };
         let (source, project) = self.project.split_once('/').context("项目无效")?;
-        if !input["bug"].is_null() && !self.recover {
-            let bug = providers::issue(
-                source,
-                &binding.context("看板已解绑")?,
-                project,
-                &self.subject,
-            )
-            .await?;
+        if !input["bug"].is_null()
+            && !self.recover
+            && let Some(binding) = binding
+        {
+            let bug = providers::issue(source, &binding, project, &self.subject).await?;
             ensure!(bug == input["bug"], "事项已变化，已停止合并");
         }
         let lock_ws = ws.clone();
@@ -447,6 +582,8 @@ impl Task {
                 _=heartbeat.tick()=> self.event("heartbeat",Value::Null)?,
             }
         }
+        let mut begin = |method: &str, params: &Value| self.begin_approval(method, params);
+        let mut poll = |id: &str| self.poll_approval(id);
         tokio::time::timeout(
             Duration::from_secs(1200),
             codex::run(
@@ -454,6 +591,8 @@ impl Task {
                 prompt,
                 field(&self.plan["input"], "model")?,
                 |kind, value| self.event(kind, value),
+                &mut begin,
+                &mut poll,
             ),
         )
         .await
@@ -487,6 +626,8 @@ impl Task {
     }
 
     fn record_merge(&self, m: Merge, approval: bool) -> Result<Option<Merge>> {
+        let policy: AgentPolicy =
+            serde_json::from_value(self.plan["input"]["agentPolicy"].clone()).unwrap_or_default();
         self.update(|tx|{
             let evidence=json!(m).to_string();
             tx.execute("UPDATE agent_jobs SET integration=?,stage='verify' WHERE run=?",params![evidence,self.id])?;
@@ -495,6 +636,18 @@ impl Task {
                 tx.execute("DELETE FROM approval_cards WHERE approval IN (SELECT id FROM approvals WHERE run=?)",[&self.id])?;
                 tx.execute("DELETE FROM approvals WHERE run=? AND action IS NOT NULL",[&self.id])?;
                 scheduler::request(tx,&self.id,self.rev,time(),Some(evidence))?;
+                if policy.tmm_approval && !policy.tmm_chat.is_empty() {
+                    let approval_id:String=tx.query_row(
+                        "SELECT id FROM approvals WHERE run=? AND action IS NULL",
+                        [&self.id],|r|r.get(0)
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO approval_cards(approval,account,chat,allowed,state,updated)
+                         VALUES(?,?,?,?,'pending',?)",
+                        params![approval_id,policy.tmm_account,policy.tmm_chat,
+                            json!(policy.tmm_allowed).to_string(),time()],
+                    )?;
+                }
             }
             Ok(())
         })?;
@@ -521,5 +674,137 @@ impl Task {
             }
             finish(tx, &self.id, self.rev, Outcome::Succeeded, time())
         })
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    fn task(policy: AgentPolicy) -> Task {
+        let db = Arc::new(Runtime::memory());
+        let at = time();
+        let plan = json!({"input":{"agentPolicy":policy},"flow":{}});
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO project_queues(project) VALUES('p')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO agent_runs(id,project,workflow,subject,plan,provider,created,phase,revision,
+                    lease_owner,lease_until,heartbeat,turn_active)
+                 VALUES('r1','p','w','s',?,'p',?,'running',1,?,?,?,1)",
+                params![plan.to_string(), at, db.owner, at + 60, at],
+            )?;
+            tx.execute("INSERT INTO agent_jobs(run) VALUES('r1')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        Task {
+            db,
+            id: "r1".into(),
+            rev: 1,
+            project: "p".into(),
+            workflow: "w".into(),
+            subject: "s".into(),
+            plan,
+            workspace: None,
+            integration: None,
+            candidate: None,
+            recover: false,
+        }
+    }
+
+    #[test]
+    fn non_blacklisted_approval_is_auto_accepted_and_recorded() {
+        let task = task(AgentPolicy {
+            tmm_approval: true,
+            tmm_chat: "g_test".into(),
+            tmm_allowed: vec!["u1".into()],
+            tmm_account: "me".into(),
+            blacklist: vec![],
+        });
+        let result = task
+            .begin_approval(
+                "item/commandExecution/requestApproval",
+                &json!({"command":"cargo test --offline","reason":"verify"}),
+            )
+            .unwrap();
+        assert!(matches!(
+            result,
+            codex::ApprovalStart::Reply(value) if value["decision"] == "accept"
+        ));
+        let conn = task.db.db().unwrap();
+        let auto: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM outbox WHERE run='r1' AND kind='approval.auto'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(auto, 1);
+        let pending: i64 = conn
+            .query_row("SELECT count(*) FROM agent_approvals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 0);
+    }
+
+    #[test]
+    fn blacklisted_approval_waits_and_uses_shared_web_tmm_decision() {
+        let task = task(AgentPolicy {
+            tmm_approval: true,
+            tmm_chat: "g_test".into(),
+            tmm_allowed: vec!["u1".into()],
+            tmm_account: "me".into(),
+            blacklist: vec!["deploy --production".into()],
+        });
+        let codex::ApprovalStart::Pending(id) = task
+            .begin_approval(
+                "item/commandExecution/requestApproval",
+                &json!({"command":"/bin/zsh -lc 'deploy --production'","reason":"release"}),
+            )
+            .unwrap()
+        else {
+            panic!("blacklisted command must wait for approval");
+        };
+        assert!(task.poll_approval(&id).unwrap().is_none());
+        {
+            let conn = task.db.db().unwrap();
+            let (matched, enabled, card): (String, i64, String) = conn
+                .query_row(
+                    "SELECT a.matched,a.tmm_enabled,c.state FROM agent_approvals a
+                     JOIN agent_approval_cards c ON c.approval=a.id WHERE a.id=?",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(matched, "deploy --production");
+            assert_eq!(enabled, 1);
+            assert_eq!(card, "pending");
+            let summary = api::summary(&conn, time()).unwrap();
+            assert!(
+                summary["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == id && item["kind"] == "agent")
+            );
+            assert!(!summary["defaultBlacklist"].as_array().unwrap().is_empty());
+        }
+        let web = json!({"id":id,"action":"accept"});
+        task.db
+            .write(|tx| scheduler::decide_any(tx, &web, "web:local", time()))
+            .unwrap();
+        assert_eq!(task.poll_approval(&id).unwrap().as_deref(), Some("accept"));
+        assert!(
+            task.db
+                .write(|tx| scheduler::decide_any(
+                    tx,
+                    &json!({"id":id,"action":"decline"}),
+                    "tmm:u2",
+                    time()
+                ))
+                .is_err()
+        );
     }
 }

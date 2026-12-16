@@ -120,12 +120,12 @@ export function DataPreview({ info, scenario, onScenario }) {
     : initialTab;
   const names = (inputs.nodes || []).map((node) => node.name).join("、");
   return (
-    <section
+    <details
       className="dataPanel"
       aria-label="上游数据结构和示例"
       title={`数据结构版本 ${info.schema}`}
     >
-      <div className="dataHeader">
+      <summary className="dataHeader">
         <div className="dataTitle">
           <span className="dataIcon">
             <Database size={15} />
@@ -135,6 +135,9 @@ export function DataPreview({ info, scenario, onScenario }) {
             <small>{names || "工作流名称、任务信息与运行时间"}</small>
           </div>
         </div>
+        <span className="dataToggle" aria-hidden="true" />
+      </summary>
+      <div className="dataBody">
         {hasCheck && onScenario && (
           <Segmented
             compact
@@ -147,37 +150,38 @@ export function DataPreview({ info, scenario, onScenario }) {
             ]}
           />
         )}
+        <Segmented
+          label="上游数据视图"
+          value={activeTab}
+          onChange={setSelectedTab}
+          options={tabs}
+        />
+        <div className="dataContent">
+          {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
+          {activeTab === "sample" && <JsonBlock data={inputs.data} />}
+          {activeTab === "output" && (
+            <>
+              {addedFields.length > 0 ? (
+                <FieldReference fields={addedFields} />
+              ) : (
+                <p className="dataNote">
+                  本节点保持上游字段结构，不增加新字段。
+                </p>
+              )}
+              <details className="dataDetails">
+                <summary>查看输出示例</summary>
+                <JsonBlock data={outputs.data} />
+              </details>
+            </>
+          )}
+          {activeTab === "preview" && template && (
+            <pre className={"dataCode" + (template.error ? " danger" : "")}>
+              {template.error || template.rendered || "（空模板）"}
+            </pre>
+          )}
+        </div>
       </div>
-
-      <Segmented
-        label="上游数据视图"
-        value={activeTab}
-        onChange={setSelectedTab}
-        options={tabs}
-      />
-      <div className="dataContent">
-        {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
-        {activeTab === "sample" && <JsonBlock data={inputs.data} />}
-        {activeTab === "output" && (
-          <>
-            {addedFields.length > 0 ? (
-              <FieldReference fields={addedFields} />
-            ) : (
-              <p className="dataNote">本节点保持上游字段结构，不增加新字段。</p>
-            )}
-            <details className="dataDetails">
-              <summary>查看输出示例</summary>
-              <JsonBlock data={outputs.data} />
-            </details>
-          </>
-        )}
-        {activeTab === "preview" && template && (
-          <pre className={"dataCode" + (template.error ? " danger" : "")}>
-            {template.error || template.rendered || "（空模板）"}
-          </pre>
-        )}
-      </div>
-    </section>
+    </details>
   );
 }
 

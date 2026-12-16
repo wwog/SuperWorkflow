@@ -167,13 +167,12 @@ impl Workspace {
             "yarn.lock",
         ] {
             let (a, b) = (self.path.join(file), self.repo.join(file));
-            if a.try_exists()? || b.try_exists()? {
-                if !b.symlink_metadata().is_ok_and(|m| m.is_file())
+            if (a.try_exists()? || b.try_exists()?)
+                && (!b.symlink_metadata().is_ok_and(|m| m.is_file())
                     || !a.is_file()
-                    || fs::read(a)? != fs::read(b)?
-                {
-                    return Ok(false);
-                }
+                    || fs::read(a)? != fs::read(b)?)
+            {
+                return Ok(false);
             }
         }
         let status = Command::new("/bin/cp")

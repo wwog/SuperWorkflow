@@ -4,6 +4,7 @@ import { ArrowRight, Database, GitBranch } from "lucide-react";
 const states = {
   success: "已执行",
   pending: "等待中",
+  pending_agent: "Agent 运行中",
   skip: "已跳过",
   error: "失败",
 };
@@ -66,7 +67,11 @@ function FlowStep({ step, index }) {
         ? "未继续执行"
         : "流程结束");
   const branch = step.branch
-    ? branches[step.branch] || step.branch
+    ? step.kind === "repair"
+      ? step.branch === "no"
+        ? "错误分支"
+        : "完成分支"
+      : branches[step.branch] || step.branch
     : state === "skip" || state === "error"
       ? "已中止"
       : "结束";

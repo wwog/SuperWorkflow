@@ -1186,6 +1186,10 @@ main {
   font-weight: 550;
 }
 .entryMain > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   margin-top: 7px;
   color: #c2c1cc;
@@ -1195,10 +1199,11 @@ main {
   margin-top: 5px;
 }
 .entryMain b {
-  margin-left: auto;
+  margin-left: 0;
   padding: 0 5px;
   background: #9679f6;
   color: white;
+  white-space: nowrap;
 }
 .signal {
   display: inline-block;
@@ -1209,7 +1214,8 @@ main {
   flex: none;
 }
 .signal[data-status="运行中"],
-.signal[data-status="调度中"] {
+.signal[data-status="调度中"],
+.signal[data-status="Agent 处理中"] {
   background: #56d5a6;
   box-shadow: 0 0 0 3px #56d5a611;
 }
@@ -3556,4 +3562,106 @@ aside button {
   .flowStep > summary {
     gap: 7px;
   }
+}
+
+/* Node settings use a fixed action footer and a scrollable editing surface. */
+.panel.nodeEditorPanel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nodeEditorPanel .panelTitleRow {
+  flex: none;
+}
+.nodeEditorForm {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.nodeEditorBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+}
+.nodeEditorFooter {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  background: #1c1c21;
+}
+.nodeEditorFooter .primary,
+.nodeEditorFooter .wide {
+  height: 40px;
+  margin: 0;
+}
+.nodeEditorFooter .danger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #ff9696;
+}
+
+/* Data preview stays compact until opened. */
+.dataPanel {
+  padding: 0;
+}
+.dataPanel > summary {
+  list-style: none;
+}
+.dataPanel > summary::-webkit-details-marker {
+  display: none;
+}
+.dataPanel > .dataHeader {
+  margin: 0;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.dataPanel[open] > .dataHeader {
+  border-bottom: 1px solid var(--line-soft);
+}
+.dataToggle {
+  margin-left: auto;
+  color: #8e8d9b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.dataToggle::after {
+  content: "展开";
+}
+.dataPanel[open] .dataToggle::after {
+  content: "收起";
+}
+.dataBody {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+.dataBody .dataContent {
+  margin-top: 0;
+}
+.nodePolicyHint {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #342e4d;
+  color: #cbbcff;
+  font-size: 11px;
+}
+.nodeEditorBody label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.nodeEditorBody label > input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
 }

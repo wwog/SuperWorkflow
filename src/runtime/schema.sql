@@ -27,6 +27,7 @@ CREATE TABLE agent_runs (
     response TEXT,
     outcome TEXT CHECK(outcome IN ('succeeded','failed','cancelled')),
     code TEXT,
+    turn_active INTEGER NOT NULL DEFAULT 1,
     CHECK((phase='finished') = (outcome IS NOT NULL)),
     CHECK((phase='running') = (lease_owner IS NOT NULL))
 );
@@ -40,7 +41,8 @@ CREATE TABLE dispatch_ledger (
     PRIMARY KEY(workflow,flow_revision,subject_type,subject,version)
 );
 CREATE TABLE scan_cursors (
-    workflow TEXT NOT NULL, flow_revision INTEGER NOT NULL, cursor INTEGER NOT NULL,
+    workflow TEXT NOT NULL, flow_revision INTEGER NOT NULL,
+    epoch TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL,
     PRIMARY KEY(workflow,flow_revision)
 );
 CREATE TABLE run_attempts (
@@ -53,8 +55,68 @@ CREATE TABLE provider_capacity (provider TEXT PRIMARY KEY, retry_at INTEGER NOT 
 CREATE TABLE approvals (
     id TEXT PRIMARY KEY, run TEXT NOT NULL UNIQUE REFERENCES agent_runs(id),
     nonce TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
-    expires INTEGER NOT NULL, action TEXT, actor TEXT, decided INTEGER
+    expires INTEGER NOT NULL, action TEXT, actor TEXT, decided INTEGER,
+    evidence TEXT
 );
+CREATE TABLE approval_cards (
+    approval TEXT PRIMARY KEY REFERENCES approvals(id),
+    account TEXT NOT NULL,
+    receipt TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    sync_state TEXT NOT NULL DEFAULT 'none',
+    sync_receipt TEXT,
+    updated INTEGER NOT NULL DEFAULT 0,
+    chat TEXT,
+    allowed TEXT
+);
+CREATE TABLE agent_jobs (
+    run TEXT PRIMARY KEY REFERENCES agent_runs(id),
+    stage TEXT NOT NULL DEFAULT 'queued',
+    dispatch_rev INTEGER,
+    workspace TEXT, candidate TEXT, integration TEXT,
+    intent INTEGER NOT NULL DEFAULT 0,
+    merged INTEGER NOT NULL DEFAULT 0,
+    cleaned INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    resume_after INTEGER
+);
+CREATE TABLE agent_approvals (
+    id TEXT PRIMARY KEY,
+    run TEXT NOT NULL REFERENCES agent_runs(id),
+    kind TEXT NOT NULL,
+    request TEXT NOT NULL,
+    command TEXT,
+    reason TEXT,
+    matched TEXT,
+    tmm_enabled INTEGER NOT NULL DEFAULT 0,
+    tmm_chat TEXT,
+    tmm_allowed TEXT,
+    tmm_account TEXT,
+    decision TEXT CHECK(decision IN ('accept','decline','cancel')),
+    actor TEXT,
+    created INTEGER NOT NULL,
+    decided INTEGER,
+    expires INTEGER NOT NULL
+);
+CREATE INDEX agent_approvals_pending ON agent_approvals(run, created);
+CREATE TABLE agent_approval_cards (
+    approval TEXT PRIMARY KEY REFERENCES agent_approvals(id),
+    account TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    allowed TEXT NOT NULL,
+    receipt TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    sync_state TEXT NOT NULL DEFAULT 'none',
+    sync_receipt TEXT,
+    updated INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE workflow_waits (
+    run TEXT PRIMARY KEY REFERENCES agent_runs(id),
+    workflow TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    acked INTEGER
+);
+CREATE INDEX workflow_waits_pending ON workflow_waits(acked, created);
 CREATE TABLE outbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT REFERENCES agent_runs(id),
     kind TEXT NOT NULL, at INTEGER NOT NULL, detail TEXT NOT NULL
