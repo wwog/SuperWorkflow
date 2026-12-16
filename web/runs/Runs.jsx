@@ -6,6 +6,7 @@ import { has } from "../workflow/model";
 import { names } from "../applications/catalog";
 function EventHead() {
   const { w, s } = useApp();
+  const sync = w.sync || {};
   const hit = w.runs.find(
     (r) => r.event && ["hit", "pending"].includes(r.state),
   );
@@ -20,15 +21,14 @@ function EventHead() {
         <p>
           {modes[w.flow.mode]} · 服务启动于 {date(s.started)}
           <br />
-          {w.checked
-            ? "最近扫描 " +
-              date(w.checked) +
-              " · 已观察 " +
-              w.seen +
-              " 条 · 排队 " +
-              w.queued +
-              " 条"
-            : "尚未建立扫描基线"}
+          {sync.lastError
+            ? "最近同步失败　" + sync.lastError
+            : sync.syncedAt
+              ? "已入库 " +
+                (sync.issues || 0) +
+                " 条 · 最近同步 " +
+                date(sync.syncedAt)
+              : "项目数据尚未同步"}
         </p>
       )}
       {hit && (

@@ -5,6 +5,7 @@ import { Mark, Button, submit } from "../shared/ui";
 import { Directory } from "./Directory";
 import { DirectoryCandidates, BoardPreview } from "./Boards";
 import { names } from "../applications/catalog";
+import { date } from "../shared/date";
 export function Projects({ view, selected }) {
   const { w, s, open, send, toast } = useApp();
   const [path, pathSet] = useState(selected?.path || "");
@@ -35,6 +36,15 @@ export function Projects({ view, selected }) {
               >
                 {s.label(x.key)}
                 <small>{x.valid ? x.path : "目录失效 · " + x.path}</small>
+                <small>
+                  {x.syncError
+                    ? "同步失败 · " + x.syncError
+                    : x.syncedAt
+                      ? `已入库 ${x.issueCount || 0} 条 · 最近同步 ${date(x.syncedAt)}`
+                      : x.issueCount
+                        ? `已入库 ${x.issueCount} 条`
+                        : "项目数据尚未同步"}
+                </small>
               </button>
               <Button
                 icon={Trash2}

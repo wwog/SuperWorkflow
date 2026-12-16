@@ -137,6 +137,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     }
     let cfg = s.data.clone();
     let root = s.root.clone();
+    let db = s.store.clone();
     let kind = match op {
         "enable" => "启动",
         "tick" => "定时",
@@ -151,6 +152,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             &root,
             &mut job,
             im.as_ref().map(|sdk| (sdk, &state)),
+            &db,
         )
         .await;
         let mut s = state.lock().await;
@@ -163,7 +165,6 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         w.running = false;
         w.active_task = None;
         w.repaired = work.repaired;
-        w.watch = work.watch;
         let (status, msg) = match result {
             Ok(("pending", msg)) => {
                 w.pending = Some(job.clone());
@@ -174,19 +175,6 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 done
             }
             Err(e) => {
-                if !job.sent
-                    && !w.graph.has("send")
-                    && !job.event.is_empty()
-                    && job.output.is_empty()
-                    && !w.graph.has("transition")
-                    && job.bug["status"].is_string()
-                {
-                    w.watch.queue.push_front(watch::Event {
-                        id: job.issue.clone(),
-                        reason: job.event.clone(),
-                        status: job.bug["status"].as_str().unwrap().into(),
-                    });
-                }
                 if job.sent
                     || w.graph.has("send") && !job.event.is_empty()
                     || kind == "启动"
@@ -198,6 +186,9 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 ("error", e.to_string())
             }
         };
+        if status != "error" {
+            w.event_cursor = work.event_cursor;
+        }
         if let Some(obj) = job.bug.as_object_mut() {
             obj.remove("description");
         }
@@ -219,6 +210,7 @@ async fn execute(
     root: &Path,
     j: &mut Job,
     mailbox: Option<(&Mailbox, &Shared)>,
+    db: &store::Store,
 ) -> Result<(&'static str, String)> {
     let mut active = w.flow.clone();
     if !j.issue.is_empty() {
@@ -234,35 +226,39 @@ async fn execute(
             "timer" => "触发",
             "issue" => {
                 let b = &cfg.apps[&f.source];
-                if w.watch.queue.is_empty() {
-                    let rows = boards::list(f, b).await?;
-                    w.watch.sample(f, rows, *START)?;
-                }
                 let batch = w.graph.has("send")
                     && !["transition", "repair", "approval", "prompt"]
                         .iter()
                         .any(|k| w.graph.has(k));
                 let limit = if batch { 10 } else { 1 };
+                let scan = db.select_events(f, w.event_cursor, limit)?;
+                let scan = if scan.selected.is_empty() {
+                    let rows = boards::list(f, b).await?;
+                    db.sync_project(&f.source, &f.project, &rows, now())?;
+                    db.select_events(f, scan.next_cursor, limit)?
+                } else {
+                    scan
+                };
+                let next_cursor = scan.next_cursor;
                 let mut selected = vec![];
-                for event in w.watch.queue.iter().take(limit) {
-                    let bug = providers::issue(&f.source, b, &f.project, &event.id).await?;
-                    if bug["status"] != event.status
-                        || !f.matches(field(&bug, "title")?, &event.status)
+                for matched in scan.selected {
+                    let bug =
+                        providers::issue(&f.source, b, &f.project, &matched.event.issue_id).await?;
+                    if bug["status"] != matched.event.to_status
+                        || !f.matches(field(&bug, "title")?, &matched.event.to_status)
                     {
                         continue;
                     }
-                    selected.push((event.clone(), bug));
+                    selected.push((matched, bug));
                 }
-                w.watch.queue.drain(..limit.min(w.watch.queue.len()));
                 let Some((event, bug)) = selected.first() else {
-                    return Ok((
-                        "skip",
-                        format!("已检查 {} 条缺陷，无匹配事件", w.watch.seen.len()),
-                    ));
+                    w.event_cursor = next_cursor;
+                    return Ok(("skip", "数据库暂无新的匹配事项".into()));
                 };
-                j.issue = event.id.clone();
+                w.event_cursor = next_cursor;
+                j.issue = event.event.issue_id.clone();
                 f.id = j.issue.clone();
-                j.event = event.reason.clone();
+                j.event = event.reason.into();
                 j.bug = bug.clone();
                 j.bugs = selected
                     .into_iter()
@@ -300,7 +296,7 @@ async fn execute(
                         .iter_mut()
                         .find(|x| x.uid == w.uid)
                         .context("工作流已删除")?;
-                    current.watch = w.watch.clone();
+                    current.event_cursor = w.event_cursor;
                     current.repaired = w.repaired.clone();
                     svc.data.persist()?;
                 }
@@ -422,13 +418,14 @@ async fn execute(
                 j.trace.push(format!("{tool} · {model}"));
                 j.output = cli::repair(model, &path, &prompt(f, &j.bug, &n.text)).await?;
                 w.repaired = j.bug.clone();
+                db.record_repair(&w.uid, &j.task_id, &f.source, &f.project, &j.issue, now())?;
                 msg = format!("{tool} 执行结束，请检查改动与测试结果");
                 "执行修复"
             }
             "transition" => {
                 cfg.bound(f, root)?;
                 let updated = boards::transition(f, &cfg.apps[&f.source], &j.bug, &n.text).await?;
-                w.watch.seen.insert(f.id.clone(), n.text.clone());
+                db.update_issue_status(&f.source, &f.project, &f.id, &n.text, now())?;
                 j.bug = updated;
                 j.bugs = vec![j.bug.clone()];
                 j.bugs[0]["event"] = json!(j.event);
@@ -484,8 +481,12 @@ mod tests {
             ..Default::default()
         };
         w.last = j.bug.clone();
+        let db = store::Store::memory().unwrap();
         assert_eq!(
-            execute(&mut w, &cfg, root, &mut j, None).await.unwrap().0,
+            execute(&mut w, &cfg, root, &mut j, None, &db)
+                .await
+                .unwrap()
+                .0,
             "skip"
         );
         w.last = Value::Null;
@@ -501,7 +502,10 @@ mod tests {
         w.graph.validate(true).unwrap();
         j.cursor = Some("condition".into());
         assert_eq!(
-            execute(&mut w, &cfg, root, &mut j, None).await.unwrap().0,
+            execute(&mut w, &cfg, root, &mut j, None, &db)
+                .await
+                .unwrap()
+                .0,
             "pending"
         );
         w.pending = Some(j);
@@ -511,7 +515,7 @@ mod tests {
         let mut job = saved.pending.take().unwrap();
         job.cursor = saved.graph.next(job.cursor.as_deref().unwrap(), "yes");
         assert_eq!(
-            execute(&mut saved, &cfg, root, &mut job, None)
+            execute(&mut saved, &cfg, root, &mut job, None, &db)
                 .await
                 .unwrap()
                 .0,
@@ -532,11 +536,19 @@ mod tests {
             bug: w.repaired.clone(),
             ..Default::default()
         };
+        let db = store::Store::memory().unwrap();
         assert_eq!(
-            execute(&mut w, &Data::default(), Path::new("."), &mut job, None)
-                .await
-                .unwrap()
-                .0,
+            execute(
+                &mut w,
+                &Data::default(),
+                Path::new("."),
+                &mut job,
+                None,
+                &db
+            )
+            .await
+            .unwrap()
+            .0,
             "skip"
         );
     }
@@ -574,9 +586,17 @@ mod tests {
             cursor: Some("t".into()),
             ..Default::default()
         };
-        let result = execute(&mut w, &Data::default(), Path::new("."), &mut job, None)
-            .await
-            .unwrap();
+        let db = store::Store::memory().unwrap();
+        let result = execute(
+            &mut w,
+            &Data::default(),
+            Path::new("."),
+            &mut job,
+            None,
+            &db,
+        )
+        .await
+        .unwrap();
         assert_eq!(result.0, "hit");
         assert_eq!(job.check["ok"], false);
         assert_eq!(job.trace.last().unwrap(), "记录结果");

@@ -140,15 +140,17 @@ fn seconds(s: &str) -> Result<i64> {
 pub struct Row {
     pub title: String,
     pub id: String,
+    pub issue_type: String,
     pub status: String,
     pub created: i64,
     pub modified: i64,
 }
 impl Row {
-    fn parse(id: &str, v: &Value) -> Result<Self> {
+    fn parse(id: &str, v: &Value, issue_type: &str) -> Result<Self> {
         Ok(Self {
             title: field(v, "title")?.into(),
             id: id.into(),
+            issue_type: issue_type.into(),
             status: field(v, "status")?.into(),
             created: seconds(field(v, "created")?)?,
             modified: seconds(field(v, "modified")?)?,
@@ -176,24 +178,17 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
             for item in data {
                 let bug = &item["Bug"];
                 ensure!(bug["workspace_id"] == f.project, "TAPD 项目不一致");
-                rows.push(Row::parse(field(bug, "id")?, bug)?);
+                rows.push(Row::parse(field(bug, "id")?, bug, "bug")?);
             }
             if data.len() < 200 {
                 return Ok(rows);
             }
         } else {
-            ensure!(
-                !f.issue_type.is_empty() && f.issue_type.bytes().all(|c| c.is_ascii_digit()),
-                "请选择 Jira 缺陷类型"
-            );
-            let jql = format!(
-                "project = \"{}\" AND issuetype = {} ORDER BY created ASC, key ASC",
-                f.project, f.issue_type
-            );
+            let jql = format!("project = \"{}\" ORDER BY created ASC, key ASC", f.project);
             let mut q = http(GET, jira(b, "search/jql")?, b)?.query(&[
                 ("jql", &*jql),
                 ("maxResults", "100"),
-                ("fields", "summary,status,created,updated"),
+                ("fields", "summary,status,created,updated,issuetype"),
             ]);
             if !token.is_empty() {
                 q = q.query(&[("nextPageToken", &token)]);
@@ -201,7 +196,19 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
             let v = fetch(q).await?;
             for item in v["issues"].as_array().context("Jira 查询结果异常")? {
                 let fields = &item["fields"];
-                rows.push(Row::parse(field(item,"key")?,&json!({"title":fields["summary"],"created":fields["created"],"modified":fields["updated"],"status":fields["status"]["name"]}))?);
+                let issue_type = fields["issuetype"]["id"]
+                    .as_str()
+                    .context("Jira 事项缺少类型编号")?;
+                rows.push(Row::parse(
+                    field(item, "key")?,
+                    &json!({
+                        "title": fields["summary"],
+                        "created": fields["created"],
+                        "modified": fields["updated"],
+                        "status": fields["status"]["name"]
+                    }),
+                    issue_type,
+                )?);
             }
             if v["isLast"] == true {
                 return Ok(rows);
@@ -291,15 +298,9 @@ mod tests {
             id: "1145336192001011673".into(),
             ..Default::default()
         };
-        let mut watch = watch::Watch::default();
         let rows = list(&f, &cfg.apps["tapd"]).await.unwrap();
-        watch.sample(&f, rows, *START).unwrap();
-        println!(
-            "tapd snapshot {} events {}",
-            watch.seen.len(),
-            watch.queue.len()
-        );
-        assert!(watch.seen.contains_key(&f.id));
+        println!("tapd snapshot {}", rows.len());
+        assert!(rows.iter().any(|row| row.id == f.id));
         let projects = meta("jira", &cfg.apps["jira"], "").await.unwrap();
         println!(
             "jira projects {}",

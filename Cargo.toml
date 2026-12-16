@@ -17,6 +17,7 @@ anyhow="1"
 chrono="0.4"
 uuid={version="1",features=["v4"]}
 base64="0.22"
+rusqlite={version="0.39",features=["bundled"]}
 im-sdk-rust={path="../imsdk-v3/rust",default-features=false,optional=true}
 
 [features]

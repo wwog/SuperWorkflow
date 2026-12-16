@@ -10,7 +10,7 @@ React 页面
   ▼
 Axum / Tokio 服务
   ├─ Graph      草稿校验、节点与分支约束
-  ├─ Watch      分页快照、新增/状态回流判定、独立事件队列
+  ├─ Store      SQLite 全量快照、增量事件、修复记录与分析查询
   ├─ Runner     单工作流执行、审批恢复、批量群报、编程工具子进程
   ├─ Boards     TAPD/Jira 项目、状态、写入与归一模型
   └─ Cards      模板编译、TMM 22 型发送、引用回复校验
@@ -21,10 +21,11 @@ Axum / Tokio 服务
          └─ codex CLI
 
 本机私有状态：.superworkflow/state.json（0600）
+看板数据仓库：.superworkflow/boards.db（SQLite，0600）
 imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 ```
 
-服务启动时读取状态，恢复已经入队的事项与待审批/待回复任务，尝试用保存的登录态恢复 TMM SDK。正在执行的任务无法安全续跑，会标记为中断并暂停。
+服务启动时读取状态和 SQLite 仓库，恢复待审批/待回复任务，尝试用保存的登录态恢复 TMM SDK。后台会对所有已绑定项目做一次增量同步，把服务停机期间新增或变化的事项写入数据库。正在执行的任务无法安全续跑，会标记为中断并暂停。
 
 ## 模块
 
@@ -32,7 +33,7 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 | --- | --- |
 | `src/providers.rs` | 应用绑定、TAPD/Jira 单条读取、CLI 版本探测、TMM SDK 初始化 |
 | `src/boards.rs` | 看板列表、状态元数据、分页扫描、附件名归一、状态写回 |
-| `src/watch.rs` | 基线、标题/状态筛选、仅新增/仅回流/两者、独立事件队列 |
+| `src/store.rs` | SQLite 项目全量同步、增量事件、工作流游标、修复记录与统计查询 |
 | `src/graph.rs` | 节点白名单、唯一入口、端口、无环、输入来源和红框问题列表 |
 | `src/runner.rs` | 一轮执行、批量群报、发送前持久化、审批恢复、编程工具修复 |
 | `src/schema.rs` | 统一节点数据包、字段说明、模板变量解析、帮助文档以及节点数据预览 |
@@ -50,9 +51,17 @@ imsdk-v3 数据库与运行目录：.superworkflow/{dev,prod}/<auid>
 ```text
 Flow     名称、来源、项目、周期、提醒模式、行动状态、标题/状态筛选、工具
 Graph    nodes（id/kind/x/y/text）+ edges（source/target/port）
-Watch    seen（last status）+ FIFO queue + checked
-Work    revision、enabled、next、running、pending、last、runs
+Work    revision、enabled、next、event_cursor、running、pending、last、runs
 ```
+
+SQLite 数据库 `.superworkflow/boards.db` 包含四张表：
+
+- `projects` 记录首次全量基线、最近同步时间和最近错误。
+- `issues` 保存规范化后的项目事项快照，以 `(source, project, issue_id)` 为主键。
+- `issue_events` 保存基线之后首次入库的 `new` 事件和状态变化 `status` 事件，作为工作流通知来源。
+- `workflow_repairs` 保存工作流成功修复的事项、任务标识和时间，供日报和看板统计。
+
+项目绑定时先执行全量分页读取并提交基线。服务启动和每次无待处理事件的工作流扫描会做增量同步。停机期间新增的事项会在下次同步时插入并生成事件，工作流按各自 `event_cursor` 消费，不依赖服务启动时间。`analytics` API 可直接统计新增、重新打开、工作流修复、状态分布和修复来源。
 
 删除工作流前会校验任务不在运行或待审批状态。删除会先写入私有归档文件 `.superworkflow/archives/<uuid>.json`（0600）和小型索引文件 `.meta.json`，再移除状态文件中的工作流。公开状态只暴露归档摘要，完整运行记录通过 `archive` API 按 ID 读取；归档写入失败时不会删除工作流。
 
@@ -125,20 +134,19 @@ repair    status、output
 
 ## 新增与状态回流
 
-`Watch::sample` 按以下顺序执行：
+`Store::sync_project` 按以下顺序更新数据库：
 
-1. 验证列表 ID 唯一且属于当前来源/项目，状态非空。
-2. 按 ID 写入 `seen`，保留上一次状态。
-3. 应用标题包含（大小写不敏感）和状态集合筛选；不匹配时从队列移除旧事件。
-4. 判断新增：`previous is None && created >= START && mode != return`。
-5. 判断回流：`previous` 在行动集合外、当前在集合内、`modified >= START && mode != new`。
-6. 去重后以 FIFO 加入本工作流队列。
+1. 首次同步某项目时将全量事项写入 `issues` 并记录基线时间，不生成历史通知事件。
+2. 后续同步按 `(source, project, issue_id)` 对比旧状态：不存在则插入并生成 `new` 事件；状态变化则更新并生成 `status` 事件。
+3. 事件的 `occurred_at` 保留看板创建/修改时间，`ingested_at` 记录服务端入库时间；通知只看数据库事件，不受服务启动时间影响。
+4. 工作流按各自 `event_cursor` 读取游标后的事件，再应用标题、状态、事项类型和行动集合筛选。多个工作流分别消费，互不覆盖。
+5. 工作流修改看板状态后会同步更新 `issues`，避免下一次扫描把自身流转误判为重新打开。
 
-因此筛选不会把已有事项重放为新增；编辑筛选只清空未消费队列并保留基线。修改项目/事项类型才清空 `seen`。
+首次全量数据作为历史基线，不重放旧事项；此后新入库的事项全部进入数据库事件，包括停机期间创建的缺陷和重新打开的缺陷。
 
 ## 群报执行与一致性
 
-群报工作流（含 `send` 且只由 `timer → issue → condition → send → skip/record` 构成）一次取队列前 10 条，重读详情并确认状态未变化。批次发送前先把消费后的队列写盘，再跨 TMM 网络边界：
+群报工作流（含 `send` 且只由 `timer → issue → condition → send → skip/record` 构成）一次取事件游标后的前 10 条，重读详情并确认状态未变化。批次发送前先把推进后的事件游标写盘，再跨 TMM 网络边界：
 
 - 发送成功：继续下游或等待交互回复。
 - 明确失败或回执超时：工作流暂停，保留错误记录，不回填队列，避免重复群报。

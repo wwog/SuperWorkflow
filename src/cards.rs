@@ -1021,6 +1021,7 @@ mod tests {
                 ..Default::default()
             },
             root: ".".into(),
+            store: store::Store::memory().unwrap(),
             im: None,
             busy: Default::default(),
             ticket: None,

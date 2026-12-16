@@ -128,24 +128,17 @@ mod tests {
         );
     }
     #[test]
-    fn calendar_enable_waits_even_with_backlog() {
+    fn calendar_enable_waits_for_first_slot() {
         let mut w = Work::default();
         w.flow.minutes = 0;
         w.flow.schedule = Some(Calendar::Daily {
             time: "09:00".into(),
-        });
-        w.watch.queue.push_back(watch::Event {
-            id: "1".into(),
-            status: "new".into(),
-            reason: "test".into(),
         });
         assert!(w.arm_calendar("enable", ts(1, 1, 8)).unwrap());
         let mut w: Work = serde_json::from_value(json!(w)).unwrap();
         assert!(!w.due(ts(1, 1, 8)));
         assert!(w.due(ts(1, 1, 9)));
         assert!(!w.arm_calendar("tick", ts(1, 1, 9)).unwrap());
-        assert!(w.due(ts(1, 1, 10)));
-        w.watch.queue.clear();
         assert_eq!(w.next, ts(1, 2, 9));
         assert!(!w.due(ts(1, 1, 10)));
     }

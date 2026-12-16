@@ -13,7 +13,7 @@ use providers::{Binding, Mailbox};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -66,6 +66,14 @@ impl Default for Flow {
         }
     }
 }
+impl Flow {
+    pub fn matches(&self, title: &str, status: &str) -> bool {
+        (self.statuses.is_empty() || self.statuses.iter().any(|item| item == status))
+            && title
+                .to_lowercase()
+                .contains(&self.title.trim().to_lowercase())
+    }
+}
 
 mod boards;
 mod cards;
@@ -73,7 +81,7 @@ mod check;
 mod cli;
 mod graph;
 mod schedule;
-mod watch;
+mod store;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
 mod qr;
 mod runner;
@@ -85,13 +93,13 @@ fn uid() -> String {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 struct Work {
-    watch: watch::Watch,
     uid: String,
     flow: Flow,
     graph: Graph,
     enabled: bool,
     next: u64,
     waiting_for_slot: bool,
+    event_cursor: i64,
     last: Value,
     runs: Vec<Value>,
     running: bool,
@@ -138,6 +146,7 @@ struct TestUpdate {
 struct Service {
     data: Data,
     root: PathBuf,
+    store: store::Store,
     im: Option<Mailbox>,
     ticket: Option<qr::Ticket>,
     busy: std::collections::HashSet<String>,
@@ -281,21 +290,38 @@ impl Data {
         fs::rename(tmp, DB)?;
         Ok(())
     }
-    fn public(&self, root: &Path, online: bool) -> Value {
+    fn public(&self, root: &Path, online: bool, store: &store::Store) -> Value {
         let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"model":b.model,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
         let projects = self
             .projects
             .iter()
-            .map(
-                |(k, p)| json!({"key":k,"path":p,"valid":directory(root,p).as_ref().ok()==Some(p)}),
-            )
+            .map(|(k, p)| {
+                let (source, project) = k.split_once('/').unwrap_or(("", ""));
+                let sync = store.sync_state(source, project).unwrap_or_default();
+                json!({
+                    "key": k,
+                    "path": p,
+                    "valid": directory(root,p).as_ref().ok()==Some(p),
+                    "issueCount": sync.total_issues,
+                    "syncedAt": sync.synced_at,
+                    "initialSyncAt": sync.initial_sync_at,
+                    "syncError": sync.last_error,
+                })
+            })
             .collect::<Vec<_>>();
 
         let works: Vec<_> = self
             .works
             .iter()
             .map(|w| {
-                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"runs":w.runs,"queued":w.watch.queue.len(),"checked":w.watch.checked,"seen":w.watch.seen.len()});
+                let sync = if w.flow.project.is_empty() {
+                    store::SyncState::default()
+                } else {
+                    store
+                        .sync_state(&w.flow.source, &w.flow.project)
+                        .unwrap_or_default()
+                };
+                let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"runs":w.runs,"sync":{"issues":sync.total_issues,"syncedAt":sync.synced_at,"lastError":sync.last_error}});
                 value["errors"] = json!(self.problems(w, root));
                 value["problem"] = json!(self.check(w, root).err().map(|e| e.to_string()));
                 if !online && w.graph.has("send"){
@@ -367,7 +393,6 @@ impl Data {
             }
             if raw["works"][i]["flow"]["all"] == false {
                 w.pause();
-                w.watch = Default::default();
             }
             if w.running {
                 w.running = false;
@@ -417,13 +442,7 @@ impl Work {
         self.runs.truncate(200);
     }
     fn due(&self, at: u64) -> bool {
-        self.enabled
-            && !self.running
-            && self.pending.is_none()
-            && (self.next <= at
-                || (!self.waiting_for_slot
-                    && !self.watch.queue.is_empty()
-                    && self.runs.first().is_none_or(|r| r["state"] != "error")))
+        self.enabled && !self.running && self.pending.is_none() && self.next <= at
     }
     fn invalidate(&mut self) -> Result<()> {
         ensure!(
@@ -432,7 +451,6 @@ impl Work {
         );
         self.pause();
         self.last = Value::Null;
-        self.watch.queue.clear();
         self.revision += 1;
         Ok(())
     }
@@ -503,7 +521,9 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             d.apps.remove(k);
         }
         "project" | "remove" => {
-            let k = key(field(&v, "source")?, field(&v, "project")?)?;
+            let source = field(&v, "source")?.to_owned();
+            let project = field(&v, "project")?.to_owned();
+            let k = key(&source, &project)?;
 
             for w in &mut d.works {
                 if w.graph.has("issue") && k == format!("{}/{}", w.flow.source, w.flow.project) {
@@ -514,8 +534,20 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             if v["op"] == "remove" {
                 d.projects.remove(&k);
             } else {
-                d.projects
-                    .insert(k, directory(&s.root, field(&v, "path")?)?);
+                let path = directory(&s.root, field(&v, "path")?)?;
+                let binding = d
+                    .apps
+                    .get(&source)
+                    .cloned()
+                    .context("请先连接事项来源后再绑定项目")?;
+                let flow = Flow {
+                    source: source.clone(),
+                    project: project.clone(),
+                    ..Default::default()
+                };
+                let rows = boards::list(&flow, &binding).await?;
+                s.store.sync_project(&source, &project, &rows, now())?;
+                d.projects.insert(k, path);
             }
         }
 
@@ -543,6 +575,11 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let i = if created {
                 d.works.push(Work {
                     uid: uid(),
+                    event_cursor: if f.project.is_empty() {
+                        0
+                    } else {
+                        s.store.latest_event_id(&f.source, &f.project)?
+                    },
                     ..Default::default()
                 });
                 d.works.len() - 1
@@ -582,12 +619,11 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 );
                 w.pause();
                 if changed {
-                    w.watch.queue.clear();
                     w.last = Value::Null;
                 }
                 if reset {
-                    w.watch = Default::default();
                     w.repaired = Value::Null;
+                    w.event_cursor = s.store.latest_event_id(&f.source, &f.project)?;
                 }
             }
             w.graph = g;
@@ -692,6 +728,50 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             );
         }
         "archive" => return read_archive_in(Path::new(ARCHIVES), field(&v, "id")?),
+        "analytics" => {
+            let source = field(&v, "source")?;
+            let project = field(&v, "project")?;
+            let k = key(source, project)?;
+            ensure!(s.data.projects.contains_key(&k), "请先绑定项目");
+            let from = v["from"].as_i64().unwrap_or(0);
+            let to = v["to"].as_i64().unwrap_or_else(|| now() as i64 + 1);
+            let actionable: Vec<String> = s
+                .data
+                .works
+                .iter()
+                .filter(|w| {
+                    w.graph.has("issue") && w.flow.source == source && w.flow.project == project
+                })
+                .flat_map(|w| w.flow.actionable.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            return s.store.daily_stats(source, project, from, to, &actionable);
+        }
+        "sync_project" => {
+            let source = field(&v, "source")?.to_owned();
+            let project = field(&v, "project")?.to_owned();
+            ensure!(
+                s.data.projects.contains_key(&key(&source, &project)?),
+                "请先绑定项目"
+            );
+            let binding = s
+                .data
+                .apps
+                .get(&source)
+                .cloned()
+                .context("请先连接事项来源")?;
+            let store = s.store.clone();
+            drop(s);
+            let flow = Flow {
+                source: source.clone(),
+                project: project.clone(),
+                ..Default::default()
+            };
+            let rows = boards::list(&flow, &binding).await?;
+            let result = store.sync_project(&source, &project, &rows, now())?;
+            return Ok(json!({"result":result,"sync":store.sync_state(&source,&project)?}));
+        }
         "selfcheck" => {
             let data = s.data.clone();
             let root = s.root.clone();
@@ -984,7 +1064,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
         _ => action(&mut s, v).await?,
     }
     #[allow(unused_mut)]
-    let mut response = s.data.public(&s.root, s.im.is_some());
+    let mut response = s.data.public(&s.root, s.im.is_some(), &s.store);
     #[cfg(feature = "mailbox")]
     if let Some(im) = &s.im {
         let unread = im
@@ -1052,6 +1132,43 @@ async fn asset(uri: axum::http::Uri) -> impl IntoResponse {
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
+async fn sync_bound_projects(state: Shared) {
+    let jobs = {
+        let guard = state.lock().await;
+        guard
+            .data
+            .projects
+            .keys()
+            .filter_map(|key| {
+                let (source, project) = key.split_once('/')?;
+                let binding = guard.data.apps.get(source)?.clone();
+                Some((
+                    source.to_owned(),
+                    project.to_owned(),
+                    binding,
+                    guard.store.clone(),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (source, project, binding, db) in jobs {
+        let flow = Flow {
+            source: source.clone(),
+            project: project.clone(),
+            ..Default::default()
+        };
+        match boards::list(&flow, &binding).await {
+            Ok(rows) => {
+                if let Err(error) = db.sync_project(&source, &project, &rows, now()) {
+                    let _ = db.record_sync_error(&source, &project, &error.to_string(), now());
+                }
+            }
+            Err(error) => {
+                let _ = db.record_sync_error(&source, &project, &error.to_string(), now());
+            }
+        }
+    }
+}
 #[tokio::main]
 async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:4317").await?;
@@ -1059,6 +1176,7 @@ async fn main() -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(".superworkflow")?;
+    let store = store::Store::open(Path::new(".superworkflow/boards.db"))?;
 
     let gate = Arc::new(Mutex::new(access::Access::load()?));
     let cleanup = gate.clone();
@@ -1078,6 +1196,7 @@ async fn main() -> Result<()> {
     let state = Arc::new(Mutex::new(Service {
         data,
         root,
+        store,
         im,
         ticket: None,
         busy: Default::default(),
@@ -1094,6 +1213,7 @@ async fn main() -> Result<()> {
             cards::refresh_chat_names(&names_state, &im, &binding).await;
         });
     }
+    tokio::spawn(sync_bound_projects(state.clone()));
     tokio::spawn(cards::listen(state.clone()));
     let worker = state.clone();
     tokio::spawn(async move {
@@ -1104,14 +1224,33 @@ async fn main() -> Result<()> {
                 access.prune();
             }
             let mut s = worker.lock().await;
-
-            let due: Vec<_> = s
-                .data
-                .works
-                .iter()
-                .filter(|w| w.due(now()))
-                .map(|w| w.uid.clone())
-                .collect();
+            let at = now();
+            let db = s.store.clone();
+            let mut due = Vec::new();
+            let mut changed = false;
+            for work in &mut s.data.works {
+                if !work.enabled || work.running || work.pending.is_some() {
+                    continue;
+                }
+                if work.due(at) {
+                    due.push(work.uid.clone());
+                    continue;
+                }
+                if work.waiting_for_slot {
+                    continue;
+                }
+                if let Ok(scan) = db.select_events(&work.flow, work.event_cursor, 1) {
+                    if !scan.selected.is_empty() {
+                        due.push(work.uid.clone());
+                    } else if scan.next_cursor > work.event_cursor {
+                        work.event_cursor = scan.next_cursor;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let _ = s.data.persist();
+            }
             for uid in due {
                 if let Err(e) =
                     runner::start(&mut s, worker.clone(), &json!({"op":"tick","uid":uid}))
@@ -1179,9 +1318,10 @@ mod tests {
             ..Default::default()
         });
         assert!(!data.works[1].due(60));
+        let store = store::Store::memory().unwrap();
         assert!(
             !data
-                .public(Path::new("."), false)
+                .public(Path::new("."), false, &store)
                 .to_string()
                 .contains("test-only")
         );
@@ -1250,6 +1390,7 @@ mod tests {
         let mut s = Service {
             root: env::current_dir().unwrap(),
             data: Data::load(json!({})).unwrap(),
+            store: store::Store::memory().unwrap(),
             ticket: None,
             im: None,
             busy: Default::default(),
