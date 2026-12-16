@@ -7,12 +7,13 @@ import { CommunicationTest } from "../cards/CommunicationTest";
 import { SelfCheck } from "../runs/SelfCheck";
 import { TaskDetails } from "../runs/TaskDetails";
 import { Runs } from "../runs/Runs";
+import { Archives } from "../runs/Archives";
 import { Projects } from "../projects/Projects";
 import { Binding } from "../applications/Binding";
 import { WorkflowEditor } from "../workflow/WorkflowEditor";
 import { NodeEditor } from "../workflow/NodeEditor";
 export function Panel({ view, selected }) {
-  const { toast } = useApp();
+  const { toast, w } = useApp();
   if (view === "settings") return <Security toast={toast} />;
   if (view === "ssh") return <Ssh />;
   if (view === "test") return <CommunicationTest />;
@@ -20,9 +21,18 @@ export function Panel({ view, selected }) {
   if (view === "check") return <SelfCheck />;
   if (view === "task") return <TaskDetails key={selected} id={selected} />;
   if (names[view]) return <Binding view={view} />;
-  if (view === "runs") return <Runs />;
+  if (view === "runs")
+    return w ? (
+      <>
+        <Runs />
+        <Archives collapsible />
+      </>
+    ) : (
+      <Archives />
+    );
   if (view === "projects" || view === "project")
     return <Projects view={view} selected={selected} />;
-  if (view === "edit") return <NodeEditor selected={selected} />;
+  if (view === "edit")
+    return <NodeEditor key={selected?.id} selected={selected} />;
   return <WorkflowEditor view={view} selected={selected} />;
 }

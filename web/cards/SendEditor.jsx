@@ -1,79 +1,121 @@
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
-import presets from "./presets.json";
-import { defaultCard, readCard, presetContent } from "./model";
 import { CardPreview } from "./CardPreview";
 import { MemberPicker } from "./MemberPicker";
+import { defaultCard, presetContent, readCard } from "./model";
+import presets from "./presets.json";
+
+const HTML_TAGS = [
+  "h3",
+  "p",
+  "strong",
+  "code",
+  "mark",
+  "blockquote",
+  "hr",
+  "br",
+];
+const VARIABLES = [
+  "workflow.name",
+  "workflow.project",
+  "runtime.date",
+  "runtime.time",
+  "runtime.datetime",
+  "runtime.weekday",
+  "issue.id",
+  "issue.title",
+  "issue.status",
+  "issue.owner",
+  "issue.priority",
+  "issue.severity",
+  "issue.url",
+  "issue.description",
+  "issue.assets",
+  "count",
+  "check.icon",
+  "check.headline",
+  "check.detail",
+  "check.summary",
+  "prompt",
+  "repair.status",
+  "repair.output",
+];
+
 export function SendEditor({ text, write }) {
   const { s, w, open } = useApp();
-  const [list, set] = useState({}),
-    [q, search] = useState(""),
-    [preview, show] = useState({}),
-    [revision, reload] = useState(0);
-  const ref = useRef();
-  const m = readCard(text);
-  const [example, pick] = useState("success");
+  const [list, setList] = useState({});
+  const [query, setQuery] = useState("");
+  const [preview, setPreview] = useState({});
+  const [revision, setRevision] = useState(0);
+  const [example, setExample] = useState("success");
+  const textarea = useRef();
+  const model = readCard(text);
   const isCheck =
-    m.preset === "check" ||
-    m.html.includes("{check.") ||
-    m.title.includes("{check.") ||
-    (!m.preset && w.graph.nodes.some((n) => n.kind === "check"));
+    model.preset === "check" ||
+    model.html.includes("{check.") ||
+    model.title.includes("{check.") ||
+    (!model.preset && w.graph.nodes.some((node) => node.kind === "check"));
   const scenario = isCheck ? example : "issues";
-  const update = (patch) => write(JSON.stringify({ ...m, ...patch }));
+  const update = (patch) => write(JSON.stringify({ ...model, ...patch }));
   const updateAction = (index, patch) =>
     update({
-      actions: m.actions.map((action, i) =>
+      actions: model.actions.map((action, i) =>
         i === index ? { ...action, ...patch } : action,
       ),
     });
+
   useEffect(() => {
-    let live = true;
     if (!s.online) return;
+    let live = true;
     request({ op: "chats" })
-      .then((v) => {
-        if (live) set(v);
+      .then((value) => {
+        if (live) setList(value);
       })
-      .catch((e) => {
-        if (live) set({ error: e.message });
+      .catch((error) => {
+        if (live) setList({ error: error.message });
       });
     return () => {
       live = false;
     };
   }, [revision, s.online]);
+
   useEffect(() => {
     let live = true;
-    const t = setTimeout(
-      () =>
-        request({
-          op: "preview",
-          scenario,
-          text: text || JSON.stringify(defaultCard),
+    const timer = setTimeout(() => {
+      request({
+        op: "preview",
+        scenario,
+        text: text || JSON.stringify(defaultCard),
+      })
+        .then((value) => {
+          if (live) setPreview(value);
         })
-          .then((v) => {
-            if (live) show(v);
-          })
-          .catch((e) => {
-            if (live) show({ error: e.message });
-          }),
-      220,
-    );
+        .catch((error) => {
+          if (live) setPreview({ error: error.message });
+        });
+    }, 220);
     return () => {
       live = false;
-      clearTimeout(t);
+      clearTimeout(timer);
     };
   }, [text, scenario]);
-  const insert = (val) => {
-    const el = ref.current,
-      start = el.selectionStart;
+
+  function insert(value) {
+    const element = textarea.current;
+    const start = element.selectionStart;
     update({
-      html: m.html.slice(0, start) + val + m.html.slice(el.selectionEnd),
+      html:
+        model.html.slice(0, start) +
+        value +
+        model.html.slice(element.selectionEnd),
     });
     requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(start + val.length, start + val.length);
+      element.focus();
+      element.setSelectionRange(start + value.length, start + value.length);
     });
-  };
+  }
+
   return (
     <>
       <div className="presetBar" role="group" aria-label="消息模板">
@@ -81,7 +123,7 @@ export function SendEditor({ text, write }) {
           <button
             type="button"
             key={id}
-            aria-pressed={m.preset === id}
+            aria-pressed={model.preset === id}
             onClick={() => update(presetContent(id))}
           >
             {preset.name}
@@ -89,12 +131,12 @@ export function SendEditor({ text, write }) {
         ))}
       </div>
       <div className="previewHeading">
-        <small>消息预览 · 示例数据</small>
+        <span>消息预览</span>
         {isCheck && (
           <select
             aria-label="自检示例"
             value={example}
-            onChange={(e) => pick(e.target.value)}
+            onChange={(event) => setExample(event.target.value)}
           >
             <option value="success">自检通过</option>
             <option value="failure">自检异常</option>
@@ -102,290 +144,308 @@ export function SendEditor({ text, write }) {
         )}
       </div>
       <CardPreview preview={preview} />
-      {m.preset === "check" &&
-        !w.graph.nodes.some((n) => n.kind === "check") && (
+      {model.preset === "check" &&
+        !w.graph.nodes.some((node) => node.kind === "check") && (
           <p className="warn">请在发送前连接应用自检节点。</p>
         )}
-      {m.interactive && (
-        <p>发送后等待按钮回复。每个按钮的后续操作可在下方设置。</p>
-      )}
-      {!s.online ? (
-        <button type="button" className="wide" onClick={() => open("im")}>
-          连接 TMM 后选择接收会话
-        </button>
-      ) : (
-        <>
-          <h4>
-            发送到 TMM{" "}
-            <button type="button" onClick={() => reload(revision + 1)}>
-              刷新会话
-            </button>
-          </h4>
-          {list.chats?.some((c) => c.group && c.name === c.id) && (
-            <p>
-              群名称为空时会显示会话编号，可填写会话备注。重新扫码绑定 TMM
-              后可自动同步群名称。
-            </p>
-          )}
+
+      <section className="formSection">
+        <h4>卡片样式</h4>
+        <label>
+          卡片标题
           <input
-            type="search"
-            placeholder="按名称或会话编号搜索"
-            value={q}
-            onChange={(e) => search(e.target.value)}
+            required
+            value={model.title}
+            onChange={(event) => update({ title: event.target.value })}
           />
+        </label>
+        <div className="formGrid">
           <label>
-            目标会话
+            内容对齐
             <select
-              required
-              value={list.account === m.account ? m.chat : ""}
-              onChange={(e) => {
-                const row = list.chats.find((x) => x.id === e.target.value);
-                update({
-                  chat: row.id,
-                  account: list.account,
-                  name: row.name,
-                  allowed: [],
-                });
-              }}
-            >
-              <option disabled value="">
-                {list.chats ? "选择会话" : "正在获取会话…"}
-              </option>
-              {[true, false].map((group) => (
-                <optgroup label={group ? "群聊" : "单聊"} key={String(group)}>
-                  {list.chats
-                    ?.filter(
-                      (c) =>
-                        c.group === group &&
-                        (m.chat === c.id ||
-                          (c.name + " " + c.id)
-                            .toLowerCase()
-                            .includes(q.toLowerCase())),
-                    )
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                        {c.name !== c.id ? " · " + c.id : ""}
-                      </option>
-                    ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
-          {list.error && <p className="danger">{list.error}</p>}
-          {m.chat && (
-            <label>
-              会话备注
-              <input
-                value={m.name}
-                onChange={(e) => update({ name: e.target.value })}
-              />
-              <small>发送目标　{m.chat}</small>
-            </label>
-          )}
-        </>
-      )}
-      <label>
-        内容对齐
-        <select
-          value={m.center ? "center" : "left"}
-          onChange={(e) => update({ center: e.target.value === "center" })}
-        >
-          <option value="left">左对齐</option>
-          <option value="center">居中</option>
-        </select>
-      </label>
-      <label>
-        卡片标题
-        <input
-          required
-          value={m.title}
-          onChange={(e) => update({ title: e.target.value })}
-        />
-      </label>
-      <h4>HTML 内容 · 22 型</h4>
-      <div className="tags">
-        {["h3", "p", "strong", "code", "mark", "blockquote", "hr", "br"].map(
-          (t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() =>
-                insert(
-                  ["hr", "br"].includes(t)
-                    ? "<" + t + ">"
-                    : "<" + t + "></" + t + ">",
-                )
+              value={model.center ? "center" : "left"}
+              onChange={(event) =>
+                update({ center: event.target.value === "center" })
               }
             >
-              {t}
-            </button>
-          ),
+              <option value="left">左对齐</option>
+              <option value="center">居中</option>
+            </select>
+          </label>
+          <label>
+            卡片主题
+            <select
+              value={model.theme}
+              onChange={(event) => update({ theme: event.target.value })}
+            >
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+              <option value="brand">品牌渐变</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          交互方式
+          <select
+            value={model.interactive ? "reply" : "none"}
+            onChange={(event) =>
+              update({ interactive: event.target.value === "reply" })
+            }
+          >
+            <option value="none">仅发送，继续下一步</option>
+            <option value="reply">等待按钮回复</option>
+          </select>
+        </label>
+        {model.interactive && (
+          <small className="fieldHint">
+            发送后等待按钮回复，首个有效操作决定继续或结束流程。
+          </small>
         )}
-      </div>
-      <textarea
-        className="markup"
-        required
-        ref={ref}
-        rows={9}
-        value={m.html}
-        onChange={(e) => update({ html: e.target.value })}
-      />
-      <div className="tags">
-        {[
-          "workflow.name",
-          "workflow.project",
-          "runtime.date",
-          "runtime.time",
-          "runtime.datetime",
-          "runtime.weekday",
-          "issue.id",
-          "issue.title",
-          "issue.status",
-          "issue.owner",
-          "issue.priority",
-          "issue.severity",
-          "issue.url",
-          "issue.description",
-          "issue.assets",
-          "count",
-          "check.icon",
-          "check.headline",
-          "check.detail",
-          "check.summary",
-          "prompt",
-          "repair.status",
-          "repair.output",
-        ].map((k) => (
-          <button type="button" key={k} onClick={() => insert("{" + k + "}")}>
-            {k}
+      </section>
+
+      <section className="formSection">
+        <div className="sectionHeading">
+          <h4>接收会话</h4>
+          {s.online && (
+            <button type="button" onClick={() => setRevision(revision + 1)}>
+              刷新列表
+            </button>
+          )}
+        </div>
+        {!s.online ? (
+          <button type="button" className="wide" onClick={() => open("im")}>
+            连接 TMM 后选择接收会话
           </button>
-        ))}
-      </div>
-      <p>
-        时间取自发送时的服务器本地时间。标题和正文使用同一套变量。在{" "}
-        {"{{#each issues}} … {{/each}}"} 内用 {"{issue.title}"}{" "}
-        逐条排版。旧版 {"{bug.title}"}、{"{bugs[0].title}"} 仍兼容。支持安全标签、表格和
-        sw-* 样式类，不接受脚本、内联样式和事件属性。
-      </p>
-      <label>
-        卡片主题
-        <select
-          value={m.theme}
-          onChange={(e) => update({ theme: e.target.value })}
-        >
-          <option value="light">浅色</option>
-          <option value="dark">深色</option>
-          <option value="brand">品牌渐变</option>
-        </select>
-      </label>
-      <label>
-        交互方式
-        <select
-          value={m.interactive ? "reply" : "none"}
-          onChange={(e) => update({ interactive: e.target.value === "reply" })}
-        >
-          <option value="none">仅发送，继续下一步</option>
-          <option value="reply">等待按钮回复</option>
-        </select>
-      </label>
-      {m.interactive && (
-        <>
+        ) : (
+          <>
+            {list.chats?.some(
+              (chat) => chat.group && chat.name === chat.id,
+            ) && (
+              <p className="fieldHint">
+                群名为空时会显示会话编号，可填写备注，也可重新扫码同步群名。
+              </p>
+            )}
+            <label>
+              搜索会话
+              <input
+                type="search"
+                placeholder="按名称或会话编号搜索"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            <label>
+              目标会话
+              <select
+                required
+                value={list.account === model.account ? model.chat : ""}
+                onChange={(event) => {
+                  const row = list.chats.find(
+                    (chat) => chat.id === event.target.value,
+                  );
+                  if (!row) return;
+                  update({
+                    chat: row.id,
+                    account: list.account,
+                    name: row.name,
+                    allowed: [],
+                  });
+                }}
+              >
+                <option disabled value="">
+                  {list.chats ? "选择会话" : "正在获取会话…"}
+                </option>
+                {[true, false].map((group) => (
+                  <optgroup label={group ? "群聊" : "单聊"} key={String(group)}>
+                    {list.chats
+                      ?.filter(
+                        (chat) =>
+                          chat.group === group &&
+                          (model.chat === chat.id ||
+                            (chat.name + " " + chat.id)
+                              .toLowerCase()
+                              .includes(query.toLowerCase())),
+                      )
+                      .map((chat) => (
+                        <option key={chat.id} value={chat.id}>
+                          {chat.name}
+                          {chat.name !== chat.id ? " · " + chat.id : ""}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            {list.error && <p className="danger">{list.error}</p>}
+            {model.chat && (
+              <label>
+                会话备注
+                <input
+                  value={model.name}
+                  onChange={(event) => update({ name: event.target.value })}
+                />
+                <small>发送目标 {model.chat}</small>
+              </label>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="formSection">
+        <h4>卡片内容</h4>
+        <textarea
+          className="markup"
+          required
+          ref={textarea}
+          rows={9}
+          value={model.html}
+          onChange={(event) => update({ html: event.target.value })}
+        />
+        <details className="editorDisclosure">
+          <summary>插入 HTML 标签和变量</summary>
+          <div className="disclosureBody">
+            <strong>HTML 标签</strong>
+            <div className="tags">
+              {HTML_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() =>
+                    insert(
+                      ["hr", "br"].includes(tag)
+                        ? "<" + tag + ">"
+                        : "<" + tag + "></" + tag + ">",
+                    )
+                  }
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+            <strong>数据变量</strong>
+            <div className="tags">
+              {VARIABLES.map((key) => (
+                <button
+                  type="button"
+                  key={key}
+                  onClick={() => insert("{" + key + "}")}
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+            <p className="fieldHint">
+              使用 {"{{#each issues}} … {{/each}}"} 遍历问题，循环内使用{" "}
+              {"{issue.title}"}。旧版 {"{bug.title}"} 和 {"{bugs[0].title}"}{" "}
+              仍然兼容。
+            </p>
+          </div>
+        </details>
+      </section>
+
+      {model.interactive && (
+        <section className="formSection">
+          <h4>交互权限和动作</h4>
           <MemberPicker
-            key={m.chat}
-            chat={list.account === m.account ? m.chat : ""}
+            key={model.chat}
+            chat={list.account === model.account ? model.chat : ""}
             account={list.account}
-            allowed={m.allowed}
+            allowed={model.allowed}
             onChange={(allowed) => update({ allowed })}
             revision={revision}
           />
-          <h4>按钮动作 · 最多 4 个</h4>
-          {m.actions.map((action, index) => (
-            <div className="actionEditor" key={index}>
-              <label>
-                显示文字
-                <input
-                  value={action.label}
-                  maxLength={20}
-                  onChange={(e) =>
-                    updateAction(index, { label: e.target.value })
-                  }
-                />
-              </label>
-              <label>
-                动作 ID
-                <input
-                  value={action.id}
-                  maxLength={24}
-                  placeholder="例如 ack、retry"
-                  onChange={(e) => updateAction(index, { id: e.target.value })}
-                />
-              </label>
-              <label>
-                样式
-                <select
-                  value={action.style}
-                  onChange={(e) =>
-                    updateAction(index, { style: e.target.value })
-                  }
-                >
-                  <option value="primary">主色</option>
-                  <option value="success">成功</option>
-                  <option value="warning">提醒</option>
-                  <option value="danger">危险</option>
-                  <option value="neutral">中性</option>
-                </select>
-              </label>
-              <label>
-                工作流行为
-                <select
-                  value={action.behavior}
-                  onChange={(e) =>
-                    updateAction(index, { behavior: e.target.value })
-                  }
-                >
-                  <option value="continue">继续下游</option>
-                  <option value="stop">结束流程</option>
-                </select>
-              </label>
+          <details className="editorDisclosure">
+            <summary>按钮动作 · {model.actions.length} 个</summary>
+            <div className="disclosureBody">
+              {model.actions.map((action, index) => (
+                <div className="actionEditor" key={index}>
+                  <label>
+                    显示文字
+                    <input
+                      value={action.label}
+                      maxLength={20}
+                      onChange={(event) =>
+                        updateAction(index, { label: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    动作 ID
+                    <input
+                      value={action.id}
+                      maxLength={24}
+                      placeholder="例如 ack、retry"
+                      onChange={(event) =>
+                        updateAction(index, { id: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    样式
+                    <select
+                      value={action.style}
+                      onChange={(event) =>
+                        updateAction(index, { style: event.target.value })
+                      }
+                    >
+                      <option value="primary">主色</option>
+                      <option value="success">成功</option>
+                      <option value="warning">提醒</option>
+                      <option value="danger">危险</option>
+                      <option value="neutral">中性</option>
+                    </select>
+                  </label>
+                  <label>
+                    工作流行为
+                    <select
+                      value={action.behavior}
+                      onChange={(event) =>
+                        updateAction(index, { behavior: event.target.value })
+                      }
+                    >
+                      <option value="continue">继续下游</option>
+                      <option value="stop">结束流程</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={model.actions.length <= 1}
+                    onClick={() =>
+                      update({
+                        actions: model.actions.filter((_, i) => i !== index),
+                      })
+                    }
+                  >
+                    删除按钮
+                  </button>
+                </div>
+              ))}
               <button
                 type="button"
-                disabled={m.actions.length <= 1}
+                disabled={model.actions.length >= 4}
                 onClick={() =>
                   update({
-                    actions: m.actions.filter((_, i) => i !== index),
+                    actions: [
+                      ...model.actions,
+                      {
+                        id: "action" + (model.actions.length + 1),
+                        label: "新动作",
+                        style: "neutral",
+                        behavior: "continue",
+                      },
+                    ],
                   })
                 }
               >
-                删除按钮
+                添加按钮
               </button>
+              <p className="fieldHint">
+                操作会在原会话公开回复。每个按钮可配置动作
+                ID、样式和工作流行为，24 小时超时后自动结束等待。
+              </p>
             </div>
-          ))}
-          <button
-            type="button"
-            disabled={m.actions.length >= 4}
-            onClick={() =>
-              update({
-                actions: [
-                  ...m.actions,
-                  {
-                    id: "action" + (m.actions.length + 1),
-                    label: "新动作",
-                    style: "neutral",
-                    behavior: "continue",
-                  },
-                ],
-              })
-            }
-          >
-            添加按钮
-          </button>
-          <p>
-            操作会在原会话公开回复。每个按钮可配置机器动作
-            ID、样式和工作流行为。首个有效回复按对应行为继续或结束，24
-            小时超时结束。等待期间暂停本工作流扫描。
-          </p>
-        </>
+          </details>
+        </section>
       )}
     </>
   );

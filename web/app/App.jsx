@@ -9,8 +9,8 @@ import {
   Play,
   ChevronRight,
   Pencil,
+  Plus,
   Settings,
-  X,
   MessageSquare,
   SquareTerminal,
   ArrowLeft,
@@ -82,6 +82,7 @@ export function App() {
     timeout.current = setTimeout(() => say(""), 3800);
   }
   function highlightErrors() {
+    if (!w) return;
     const ids = Object.keys(w.errors || {});
     setFaults(ids);
     clearTimeout(faultTimer.current);
@@ -153,18 +154,21 @@ export function App() {
   }, [s]);
   if (!s) return <div className="empty">{note || "正在连接工作流服务…"}</div>;
   const save = (patch) =>
-    send({
-      op: "save",
-      revision: w.revision,
-      flow: w.flow,
-      graph: w.graph,
-      ...patch,
-    });
+    w
+      ? send({
+          op: "save",
+          revision: w.revision,
+          flow: w.flow,
+          graph: w.graph,
+          ...patch,
+        })
+      : Promise.resolve(false);
   async function create(t) {
     const res = await send({ op: "save", uid: null, ...t });
     if (res) choose(res.works.at(-1).uid);
   }
   async function run(op) {
+    if (!w) return;
     if (op !== "pause" && w.problem) {
       toast("无法运行：" + w.problem);
       highlightErrors();
@@ -269,32 +273,46 @@ export function App() {
                 icon={PanelLeft}
                 onClick={() => collapse(!collapsed)}
               />
-              <button className="title" onClick={() => open("name")}>
-                {w.flow.name}
-                <Pencil size={14} />
-              </button>
+              {w ? (
+                <>
+                  <button className="title" onClick={() => open("name")}>
+                    {w.flow.name}
+                    <Pencil size={14} />
+                  </button>
 
-              <div className="spacer" />
-              <button
-                className="toggle"
-                disabled={
-                  !scheduled(w.flow) || (!w.enabled && (w.running || w.pending))
-                }
-                title={w.enabled ? "暂停调度" : "启用调度"}
-                onClick={() => run(w.enabled ? "pause" : "enable")}
-              >
-                <span className={w.enabled ? "on" : ""} />
-                {w.enabled ? "已启用" : "未启用"}
-              </button>
-              <button
-                className="primary"
-                onClick={() =>
-                  w.pending || w.running ? open("runs") : run("run")
-                }
-              >
-                <Play size={15} fill="currentColor" />
-                {w.pending ? "去审批" : w.running ? "执行中" : "立即运行"}
-              </button>
+                  <div className="spacer" />
+                  <button
+                    className="toggle"
+                    disabled={
+                      !scheduled(w.flow) ||
+                      (!w.enabled && (w.running || w.pending))
+                    }
+                    title={w.enabled ? "暂停调度" : "启用调度"}
+                    onClick={() => run(w.enabled ? "pause" : "enable")}
+                  >
+                    <span className={w.enabled ? "on" : ""} />
+                    {w.enabled ? "已启用" : "未启用"}
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() =>
+                      w.pending || w.running ? open("runs") : run("run")
+                    }
+                  >
+                    <Play size={15} fill="currentColor" />
+                    {w.pending ? "去审批" : w.running ? "执行中" : "立即运行"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong className="emptyTitle">暂无工作流</strong>
+                  <div className="spacer" />
+                  <button className="primary" onClick={() => open("create")}>
+                    <Plus size={15} />
+                    新建工作流
+                  </button>
+                </>
+              )}
             </>
           )}
         </header>
@@ -341,7 +359,7 @@ export function App() {
                   / {Object.keys(names).length}
                 </p>
               )}
-              {view === "runs" && (
+              {view === "runs" && w && (
                 <select
                   aria-label="选择工作流"
                   value={w.uid}
@@ -357,26 +375,51 @@ export function App() {
               {binding ? (
                 <Applications />
               ) : (
-                <Panel key={view + w.uid} {...page} />
+                <Panel key={view + (w?.uid || "empty")} {...page} />
               )}
             </div>
           </div>
         ) : (
           <>
             {!collapsed && <WorkflowList />}
-            <ReactFlowProvider key={w.uid + collapsed}>
-              <Canvas />
-            </ReactFlowProvider>
-            <button
-              className="chip right"
-              onClick={() =>
-                open(w.pending || w.running || !w.problem ? "runs" : "check")
-              }
-            >
-              <Activity className={stateColor(w)} />
-              {status(w)}
-              <ChevronRight />
-            </button>
+            {w ? (
+              <>
+                <ReactFlowProvider key={w.uid + collapsed}>
+                  <Canvas />
+                </ReactFlowProvider>
+                <button
+                  className="chip right"
+                  onClick={() =>
+                    open(
+                      w.pending || w.running || !w.problem ? "runs" : "check",
+                    )
+                  }
+                >
+                  <Activity className={stateColor(w)} />
+                  {status(w)}
+                  <ChevronRight />
+                </button>
+              </>
+            ) : (
+              <main className="emptyMain">
+                <div className="emptyWorkspace">
+                  <span className="emptyIcon">
+                    <Workflow size={24} />
+                  </span>
+                  <h2>暂无工作流</h2>
+                  <p>创建一条工作流，开始自动扫描、自检和消息通知。</p>
+                  <button className="primary" onClick={() => open("create")}>
+                    <Plus size={15} />
+                    新建工作流
+                  </button>
+                  {s.archives?.length > 0 && (
+                    <button className="wide" onClick={() => open("runs")}>
+                      查看已归档记录（{s.archives.length}）
+                    </button>
+                  )}
+                </div>
+              </main>
+            )}
           </>
         )}
         {view && (!full || binding) && (
@@ -401,13 +444,15 @@ export function App() {
               <div className="panelHead">
                 {binding && <Mark id={view} />}
                 {titles[view]}
-                <Button
-                  icon={X}
-                  title="关闭"
+                <button
+                  type="button"
+                  className="panelClose"
                   onClick={() => open(binding ? "apps" : null)}
-                />
+                >
+                  {binding ? "返回" : "关闭"}
+                </button>
               </div>
-              <Panel key={view + w.uid} {...page} />
+              <Panel key={view + (w?.uid || "empty")} {...page} />
             </div>
           </div>
         )}

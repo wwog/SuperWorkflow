@@ -291,30 +291,35 @@
 }
 .presetBar {
   display: grid;
-  gap: 6px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: #18191d;
 }
 .presetBar button {
-  border: 1px solid #3c3c45;
-  padding: 10px 4px;
-  font-size: 13px;
-  background: #27272d;
+  padding: 8px 4px;
+  border-radius: 6px;
+  color: #9d9cab;
+  font-size: 12px;
 }
 .presetBar button[aria-pressed="true"] {
-  background: #36304c;
-  color: #cebcff;
-  border-color: #9576ef;
+  background: #343047;
+  color: #e5dcff;
 }
 .previewHeading {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 18px;
-  min-height: 34px;
+  margin-top: 16px;
+  min-height: 30px;
+  color: #9e9dab;
+  font-size: 12px;
 }
 .previewHeading select {
   margin: 0;
   width: auto;
-  padding: 6px 10px;
+  padding: 5px 9px;
   font-size: 12px;
 }

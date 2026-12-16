@@ -9,7 +9,9 @@ export function Projects({ view, selected }) {
   const { w, s, open, send, toast } = useApp();
   const [path, pathSet] = useState(selected?.path || "");
   const [draft, set] = useState({
-    ...w.flow,
+    source: "tapd",
+    project: "",
+    ...w?.flow,
     ...(selected || { project: "" }),
   });
   const act = async (v, to) => {

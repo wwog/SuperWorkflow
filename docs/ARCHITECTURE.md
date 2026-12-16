@@ -54,6 +54,8 @@ Watch    seen（last status）+ FIFO queue + checked
 Work    revision、enabled、next、running、pending、last、runs
 ```
 
+删除工作流前会校验任务不在运行或待审批状态。删除会先写入私有归档文件 `.superworkflow/archives/<uuid>.json`（0600）和小型索引文件 `.meta.json`，再移除状态文件中的工作流。公开状态只暴露归档摘要，完整运行记录通过 `archive` API 按 ID 读取；归档写入失败时不会删除工作流。
+
 运行时的数据统一为版本化上下文 `superworkflow.node-data/1`：
 
 ```text

@@ -82,10 +82,15 @@ const info = {
     data,
   },
   outputs: {
-    produces: true,
+    produces: false,
     fields,
     data,
   },
+};
+
+const recordInfo = {
+  ...info,
+  node: { id: "record", kind: "record", name: "记录结果" },
   template: {
     rendered: "## 会话列表没有刷新\n\n- 状态：new\n- 负责人：小林",
   },
@@ -99,10 +104,8 @@ export default {
       <div
         style={{
           width: "min(380px, 90vw)",
-          minHeight: 640,
           padding: 20,
           background: "#18191d",
-          position: "relative",
         }}
       >
         <Story />
@@ -118,18 +121,15 @@ export const FieldsAndJson = {
 
 export const RecordTemplate = {
   name: "Markdown 模板预览",
-  args: {
-    info: {
-      ...info,
-      node: { id: "r", kind: "record", name: "记录结果" },
-    },
-  },
+  args: { info: recordInfo },
 };
 
 export const ConnectionPrompt = {
   name: "连接后的数据结构提示",
   render: (args) => (
-    <ConnectionPreview {...args} onOpen={() => {}} onClose={() => {}} />
+    <div style={{ width: "100%", minHeight: 430, position: "relative" }}>
+      <ConnectionPreview {...args} onOpen={() => {}} onClose={() => {}} />
+    </div>
   ),
   args: { info },
 };

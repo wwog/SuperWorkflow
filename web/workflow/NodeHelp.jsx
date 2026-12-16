@@ -1,14 +1,17 @@
-import { useEffect, useRef } from "react";
-import { BookOpen, X } from "lucide-react";
-import { FieldTable } from "./DataPreview";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen } from "lucide-react";
+import { Segmented } from "../shared/ui";
+import { FieldReference } from "./DataPreview";
 
 export function NodeHelp({ open, onClose, docs, fields, schema }) {
   const ref = useRef();
+  const [tab, setTab] = useState("guide");
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open && !dialog.open) dialog.showModal();
     if (!open && dialog.open) dialog.close();
+    if (open) setTab("guide");
   }, [open]);
   return (
     <dialog
@@ -22,66 +25,80 @@ export function NodeHelp({ open, onClose, docs, fields, schema }) {
       }}
     >
       <div className="panelHead">
-        <span>
-          <BookOpen size={18} />
-          {docs?.name || "节点"}帮助
-        </span>
-        <button type="button" aria-label="关闭帮助" onClick={onClose}>
-          <X size={18} />
-        </button>
+        <BookOpen size={18} />
+        <span>{docs?.name || "节点"}帮助</span>
       </div>
       <div className="helpBody">
         {!docs ? (
           <p>正在加载节点文档…</p>
         ) : (
           <>
-            <p>{docs.summary}</p>
+            <p className="helpSummary">{docs.summary}</p>
             <div className="helpCallout">
               <strong>输出数据</strong>
               <span>{docs.output}</span>
             </div>
-            {docs.sections?.map((section, index) => (
-              <section key={index}>
-                <h4>{section.title}</h4>
-                <p>{section.body}</p>
-                {section.examples?.map((sample) => (
-                  <div className="docExample" key={sample.label}>
-                    <span>
-                      {sample.label}
-                      <small>{sample.language}</small>
-                    </span>
-                    <pre>
-                      <code>{sample.code}</code>
-                    </pre>
-                  </div>
+            <Segmented
+              label="帮助内容"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: "guide", label: "使用教程" },
+                {
+                  value: "fields",
+                  label: "字段参考",
+                  count: fields?.length,
+                },
+              ]}
+            />
+            {tab === "guide" && (
+              <div className="helpContent">
+                {docs.sections?.map((section, index) => (
+                  <section key={index} className="helpSection">
+                    <h4>{section.title}</h4>
+                    <p>{section.body}</p>
+                    {section.examples?.map((sample) => (
+                      <div className="docExample" key={sample.label}>
+                        <div>
+                          <span>{sample.label}</span>
+                          <small>{sample.language}</small>
+                        </div>
+                        <pre>
+                          <code>{sample.code}</code>
+                        </pre>
+                      </div>
+                    ))}
+                  </section>
                 ))}
-              </section>
-            ))}
-            {fields?.length > 0 && (
-              <section>
-                <h4>当前节点可用字段</h4>
+                {docs.tips?.length > 0 && (
+                  <section className="helpTips">
+                    <h4>使用提示</h4>
+                    <ul>
+                      {docs.tips.map((tip) => (
+                        <li key={tip}>{tip}</li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+              </div>
+            )}
+            {tab === "fields" && (
+              <div className="helpContent">
                 <p>
-                  变量的写法是 {"{字段路径}"}，在循环中也可以直接使用{" "}
-                  {"{issue.xxx}"}。
+                  变量的写法是 {"{字段路径}"}，循环中可直接使用 {"{issue.xxx}"}
+                  。
                 </p>
-                <FieldTable fields={fields} />
-              </section>
-            )}
-            {docs.tips?.length > 0 && (
-              <section className="helpTips">
-                <h4>使用提示</h4>
-                <ul>
-                  {docs.tips.map((tip) => (
-                    <li key={tip}>{tip}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {schema && (
-              <small className="schemaVersion">数据结构版本：{schema}</small>
+                <FieldReference fields={fields} />
+              </div>
             )}
           </>
         )}
+      </div>
+      <div className="dialogFooter">
+        {schema && <small>数据版本 {schema}</small>}
+        <button type="button" className="primary" onClick={onClose}>
+          关闭
+        </button>
       </div>
     </dialog>
   );

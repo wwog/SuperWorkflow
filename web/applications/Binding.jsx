@@ -7,7 +7,7 @@ import { QR } from "./QR";
 import { Tool } from "./Tool";
 export function Binding({ view }) {
   const { w, s, open, send, toast } = useApp(),
-    f = w.flow,
+    f = w?.flow,
     a = s.apps[view],
     isCli = tools.includes(view);
   const [b, bind] = useState({
@@ -20,7 +20,7 @@ export function Binding({ view }) {
     secret: "",
   });
   const [project] = useState(
-      f.source === "tapd" && f.project ? f.project : "45336192",
+      f?.source === "tapd" && f?.project ? f.project : "45336192",
     ),
     [installing, setInstalling] = useState(false);
   const installAgent = async () => {

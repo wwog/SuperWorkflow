@@ -9,7 +9,7 @@ import { NodeHelp } from "./NodeHelp";
 export function WorkflowEditor({ view, selected }) {
   const { w, open, save, create } = useApp();
   const [draft, set] = useState({
-    ...w.flow,
+    ...w?.flow,
     ...(view === "create" ? { name: "" } : {}),
   });
   const [text, write] = useState("");
@@ -29,7 +29,7 @@ export function WorkflowEditor({ view, selected }) {
     };
   }, [view, catalog]);
   const edit = (k, v) => set({ ...draft, [k]: v });
-  const g = w.graph;
+  const g = w?.graph;
   if (view === "create")
     return submit(
       () => {

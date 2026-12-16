@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { ChevronRight, X, Folder, ArrowUp, FolderOpen } from "lucide-react";
+import { ChevronRight, Folder, ArrowUp, FolderOpen } from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
 export function Directory({ path, set }) {
@@ -41,16 +41,7 @@ export function Directory({ path, set }) {
         aria-label="选择服务端目录"
         onKeyDown={(e) => e.stopPropagation()}
       >
-        <div className="panelHead">
-          选择服务端目录
-          <button
-            aria-label="关闭"
-            type="button"
-            onClick={() => ref.current.close()}
-          >
-            <X size={18} />
-          </button>
-        </div>
+        <div className="panelHead">选择服务端目录</div>
         <div className="browser">
           <button
             type="button"

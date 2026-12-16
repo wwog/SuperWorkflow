@@ -1,14 +1,27 @@
-import { Database, Info } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Database, Info, Search } from "lucide-react";
+import { Segmented } from "../shared/ui";
 
-export function FieldTable({ fields = [], limit }) {
-  const rows = limit ? fields.slice(0, limit) : fields;
-  if (!rows.length) return <p>当前没有可用字段。</p>;
+function FieldTable({ fields = [], query = "" }) {
+  const normalized = query.trim().toLowerCase();
+  const rows = normalized
+    ? fields.filter((field) =>
+        `${field.path} ${field.type} ${field.description}`
+          .toLowerCase()
+          .includes(normalized),
+      )
+    : fields;
+  if (!rows.length) {
+    return <p className="dataEmpty">没有匹配的字段。</p>;
+  }
   return (
-    <div className="fieldTable">
+    <div className="fieldList">
       {rows.map((field) => (
-        <div className="fieldRow" key={field.path}>
-          <code>{field.path}</code>
-          <span>{field.type}</span>
+        <div className="fieldItem" key={field.path}>
+          <div className="fieldMain">
+            <code>{field.path}</code>
+            <span>{field.type}</span>
+          </div>
           <p>{field.description}</p>
         </div>
       ))}
@@ -16,22 +29,56 @@ export function FieldTable({ fields = [], limit }) {
   );
 }
 
-function DataJson({ data }) {
+export function FieldReference({ fields = [] }) {
+  const [query, setQuery] = useState("");
   return (
-    <details className="dataJson">
-      <summary>查看示例 JSON</summary>
-      <pre>{JSON.stringify(data, null, 2)}</pre>
-    </details>
+    <div className="fieldReference">
+      {fields.length > 8 && (
+        <label className="fieldSearch">
+          <Search size={14} />
+          <input
+            type="search"
+            aria-label="搜索字段"
+            value={query}
+            placeholder="搜索字段或说明"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      )}
+      <FieldTable fields={fields} query={query} />
+    </div>
   );
 }
 
+function JsonBlock({ data }) {
+  return <pre className="dataCode">{JSON.stringify(data, null, 2)}</pre>;
+}
+
 export function DataPreview({ info, scenario, onScenario }) {
+  const [selectedTab, setSelectedTab] = useState(null);
+  const template = info?.template;
+  const outputs = info?.outputs || {};
+  const inputs = info?.inputs || {};
+  const addedFields = useMemo(() => {
+    const inputPaths = new Set(
+      (inputs.fields || []).map((field) => field.path),
+    );
+    return (outputs.fields || []).filter(
+      (field) => !inputPaths.has(field.path),
+    );
+  }, [inputs.fields, outputs.fields]);
+
   if (!info) {
     return (
-      <section className="dataPanel">
-        <div className="dataHeading">
-          <Database size={16} />
-          正在读取数据契约…
+      <section className="dataPanel" aria-busy="true">
+        <div className="dataTitle">
+          <span className="dataIcon">
+            <Database size={15} />
+          </span>
+          <div>
+            <strong>上游数据</strong>
+            <small>正在读取数据结构…</small>
+          </div>
         </div>
       </section>
     );
@@ -39,94 +86,97 @@ export function DataPreview({ info, scenario, onScenario }) {
   if (info.error) {
     return (
       <section className="dataPanel">
-        <div className="dataHeading">
-          <Info size={16} />
-          数据预览暂不可用
+        <div className="dataTitle">
+          <span className="dataIcon">
+            <Info size={15} />
+          </span>
+          <div>
+            <strong>数据预览暂不可用</strong>
+            <small>{info.error}</small>
+          </div>
         </div>
-        <p className="danger" role="alert">
-          {info.error}
-        </p>
       </section>
     );
   }
-  const { inputs = {}, outputs = {}, template } = info;
+
   const hasCheck = inputs.data?.check != null || outputs.data?.check != null;
-  const inputPaths = new Set((inputs.fields || []).map((field) => field.path));
-  const addedFields = (outputs.fields || []).filter(
-    (field) => !inputPaths.has(field.path),
-  );
+  const tabs = [
+    { value: "fields", label: "字段", count: inputs.fields?.length },
+  ];
+  tabs.push({ value: "sample", label: "示例" });
+  if (outputs.produces) {
+    tabs.push({
+      value: "output",
+      label: "输出",
+      count: addedFields.length || undefined,
+    });
+  }
+  if (template) {
+    tabs.push({ value: "preview", label: "模板预览" });
+  }
+  const initialTab = template ? "preview" : "fields";
+  const activeTab = tabs.some((tab) => tab.value === selectedTab)
+    ? selectedTab
+    : initialTab;
+  const names = (inputs.nodes || []).map((node) => node.name).join("、");
   return (
-    <section className="dataPanel" aria-label="上游数据结构和示例">
-      <div className="dataHeading">
-        <span>
-          <Database size={16} />
-          {inputs.nodes?.length ? "上游数据" : "可用数据"}
-        </span>
-        <code>{info.schema}</code>
+    <section
+      className="dataPanel"
+      aria-label="上游数据结构和示例"
+      title={`数据结构版本 ${info.schema}`}
+    >
+      <div className="dataHeader">
+        <div className="dataTitle">
+          <span className="dataIcon">
+            <Database size={15} />
+          </span>
+          <div>
+            <strong>{names ? "上游数据" : "可用数据"}</strong>
+            <small>{names || "工作流名称、任务信息与运行时间"}</small>
+          </div>
+        </div>
+        {hasCheck && onScenario && (
+          <Segmented
+            compact
+            label="自检示例状态"
+            value={scenario === "failure" ? "failure" : "success"}
+            onChange={onScenario}
+            options={[
+              { value: "success", label: "通过" },
+              { value: "failure", label: "异常" },
+            ]}
+          />
+        )}
       </div>
-      {inputs.nodes?.length ? (
-        <div className="upstreamNodes">
-          {inputs.nodes.map((node) => (
-            <span key={node.id}>{node.name}</span>
-          ))}
-        </div>
-      ) : (
-        <p>
-          当前节点前面没有业务数据节点，仍可使用工作流名称、任务标识和运行时间。
-        </p>
-      )}
-      {hasCheck && onScenario && (
-        <div className="scenarioSwitch" role="group" aria-label="自检示例状态">
-          <span>自检示例</span>
-          <button
-            type="button"
-            aria-pressed={scenario !== "failure"}
-            onClick={() => onScenario("success")}
-          >
-            通过
-          </button>
-          <button
-            type="button"
-            aria-pressed={scenario === "failure"}
-            onClick={() => onScenario("failure")}
-          >
-            异常
-          </button>
-        </div>
-      )}
-      <details className="schemaDetails">
-        <summary>
-          字段说明 · {inputs.fields?.length || 0} 项（点击展开）
-        </summary>
-        <FieldTable fields={inputs.fields} />
-      </details>
-      <DataJson data={inputs.data} />
-      {template && (
-        <div className="templatePreview">
-          <h5>模板渲染预览</h5>
-          {template.error ? (
-            <pre className="danger" role="alert">
-              {template.error}
-            </pre>
-          ) : (
-            <pre>{template.rendered || "（空模板）"}</pre>
-          )}
-        </div>
-      )}
-      {outputs.produces && (
-        <details className="outputContract">
-          <summary>
-            本节点输出
-            {addedFields.length > 0 && ` · 新增 ${addedFields.length} 个字段`}
-          </summary>
-          {addedFields.length > 0 ? (
-            <FieldTable fields={addedFields} />
-          ) : (
-            <p>本节点保持上游字段结构，不增加新的字段。</p>
-          )}
-          <DataJson data={outputs.data} />
-        </details>
-      )}
+
+      <Segmented
+        label="上游数据视图"
+        value={activeTab}
+        onChange={setSelectedTab}
+        options={tabs}
+      />
+      <div className="dataContent">
+        {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
+        {activeTab === "sample" && <JsonBlock data={inputs.data} />}
+        {activeTab === "output" && (
+          <>
+            {addedFields.length > 0 ? (
+              <FieldReference fields={addedFields} />
+            ) : (
+              <p className="dataNote">本节点保持上游字段结构，不增加新字段。</p>
+            )}
+            <details className="dataDetails">
+              <summary>查看输出示例</summary>
+              <JsonBlock data={outputs.data} />
+            </details>
+          </>
+        )}
+        {activeTab === "preview" && template && (
+          <pre className={"dataCode" + (template.error ? " danger" : "")}>
+            {template.error || template.rendered || "（空模板）"}
+          </pre>
+        )}
+      </div>
     </section>
   );
 }
@@ -136,47 +186,44 @@ export function ConnectionPreview({ info, onOpen, onClose }) {
   const fields = (info.inputs?.fields || []).filter(
     (field) => field.availability !== "base",
   );
+  const source = (info.inputs?.nodes || []).map((node) => node.name).join("、");
+  const route = [source || "工作流", info.node?.name]
+    .filter(Boolean)
+    .join(" → ");
   return (
-    <aside className="connectionPreview" role="status" aria-live="polite">
-      <div className="dataHeading">
-        <span>
-          <Database size={16} />
-          连接完成 · 下游数据
+    <div className="connectionPreview" role="status" aria-live="polite">
+      <div className="dataTitle">
+        <span className="dataIcon">
+          <Database size={15} />
         </span>
-        <button type="button" onClick={onClose} aria-label="关闭数据预览">
-          ×
-        </button>
+        <div>
+          <strong>连接完成</strong>
+          <small>{route}</small>
+        </div>
       </div>
-      <p>
-        目标节点：<strong>{info.node?.name}</strong>
-      </p>
       {fields.length > 0 ? (
         <>
-          <FieldTable fields={fields} limit={5} />
-          {fields.length > 5 && (
-            <small>
-              另有 {fields.length - 5} 个字段，打开节点设置可查看完整说明。
+          <p className="dataNote">下游可使用以下数据字段</p>
+          <FieldTable fields={fields.slice(0, 4)} />
+          {fields.length > 4 && (
+            <small className="moreFields">
+              还有 {fields.length - 4} 个字段，可在节点设置中查看
             </small>
           )}
         </>
       ) : (
-        <p>
-          上游只提供运行信息，可使用 workflow 和 runtime
-          字段。连接数据产生节点后会显示业务字段。
+        <p className="dataNote">
+          上游提供工作流与运行信息，连接缺陷或自检节点后会显示业务字段。
         </p>
       )}
-      <details>
-        <summary>示例 JSON</summary>
-        <pre>{JSON.stringify(info.inputs?.data, null, 2)}</pre>
-      </details>
       <div className="dialogActions">
         <button type="button" onClick={onClose}>
           关闭
         </button>
         <button type="button" className="primary" onClick={onOpen}>
-          查看完整说明
+          查看说明
         </button>
       </div>
-    </aside>
+    </div>
   );
 }

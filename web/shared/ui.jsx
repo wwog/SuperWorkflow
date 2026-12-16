@@ -47,6 +47,33 @@ export function Button({ icon: I, title, onClick, active }) {
     </button>
   );
 }
+export function Segmented({
+  value,
+  onChange,
+  options,
+  label,
+  compact = false,
+}) {
+  return (
+    <div
+      className={"segmented" + (compact ? " compact" : "")}
+      role="group"
+      aria-label={label}
+    >
+      {options.map((option) => (
+        <button
+          type="button"
+          key={option.value}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+          {option.count != null && <span>{option.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
 export const submit = (fn, content, text = "保存设置") => (
   <form
     onSubmit={(e) => {

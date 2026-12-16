@@ -24,6 +24,7 @@ use std::{
 use tokio::sync::Mutex;
 
 const DB: &str = ".superworkflow/state.json";
+const ARCHIVES: &str = ".superworkflow/archives";
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -171,6 +172,101 @@ fn directory(root: &Path, path: &str) -> Result<String> {
     fs::read_dir(&real).context("服务端无法读取此目录")?;
     Ok(real.to_string_lossy().into())
 }
+fn archive_file(dir: &Path, id: &str, suffix: &str) -> Result<PathBuf> {
+    ensure!(
+        id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
+        "无效的归档编号"
+    );
+    Ok(dir.join(format!("{id}{suffix}")))
+}
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let result = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+fn archive_summary(record: &Value) -> Value {
+    json!({
+        "id": record["id"],
+        "workflowUid": record["workflowUid"],
+        "workflowName": record["workflowName"],
+        "archivedAt": record["archivedAt"],
+        "runCount": record["runCount"],
+        "lastAt": record["lastAt"],
+    })
+}
+fn archive_record(work: &Work, id: String, archived_at: u64) -> Value {
+    let last_at = work
+        .runs
+        .iter()
+        .filter_map(|run| run["at"].as_u64())
+        .max()
+        .unwrap_or(0);
+    json!({
+        "schema": "superworkflow.archive/1",
+        "id": id,
+        "workflowUid": work.uid,
+        "workflowName": work.flow.name,
+        "archivedAt": archived_at,
+        "runCount": work.runs.len(),
+        "lastAt": last_at,
+        "flow": work.flow,
+        "graph": work.graph,
+        "runs": work.runs,
+    })
+}
+fn write_archive(dir: &Path, record: &Value) -> Result<(PathBuf, PathBuf)> {
+    let id = field(record, "id")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let full = archive_file(dir, id, ".json")?;
+    let meta = archive_file(dir, id, ".meta.json")?;
+    write_private(&full, &serde_json::to_vec_pretty(record)?)?;
+    if let Err(error) = write_private(&meta, &serde_json::to_vec_pretty(&archive_summary(record))?)
+    {
+        let _ = fs::remove_file(&full);
+        return Err(error);
+    }
+    Ok((full, meta))
+}
+fn remove_archive_files(files: &(PathBuf, PathBuf)) {
+    let _ = fs::remove_file(&files.0);
+    let _ = fs::remove_file(&files.1);
+}
+fn list_archives_in(dir: &Path) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut archives: Vec<Value> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".meta.json"))
+        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter_map(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .filter(|record| record["id"].is_string())
+        .collect();
+    archives.sort_by_key(|record| std::cmp::Reverse(record["archivedAt"].as_u64().unwrap_or(0)));
+    archives
+}
+fn read_archive_in(dir: &Path, id: &str) -> Result<Value> {
+    let path = archive_file(dir, id, ".json")?;
+    let raw = fs::read(path).context("归档记录不存在")?;
+    serde_json::from_slice(&raw).context("归档记录格式异常")
+}
 impl Data {
     fn persist(&self) -> Result<()> {
         let tmp = ".superworkflow/state.tmp";
@@ -219,7 +315,7 @@ impl Data {
             })
             .collect();
         let installed = json!({"codex":providers::installed("codex")});
-        json!({"started":*START,"apps":apps,"projects":projects,"root":root,"works":works,"online":online,"installed":installed})
+        json!({"started":*START,"apps":apps,"projects":projects,"root":root,"works":works,"archives":list_archives_in(Path::new(ARCHIVES)),"online":online,"installed":installed})
     }
     fn load(raw: Value) -> Result<Self> {
         let mut d: Data = serde_json::from_value(raw.clone())?;
@@ -346,6 +442,7 @@ fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 }
 async fn action(s: &mut Service, v: Value) -> Result<()> {
     let mut d = s.data.clone();
+    let mut archived_files = None;
     match field(&v, "op")? {
         "state" => return Ok(()),
         "bind" | "probe" => {
@@ -499,8 +596,13 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
         }
         "delete" => {
             let i = d.index(&v)?;
-            ensure!(d.works.len() > 1, "请至少保留一条工作流");
-            d.works[i].invalidate()?;
+            let work = &d.works[i];
+            ensure!(
+                !work.running && work.pending.is_none(),
+                "请先结束任务或处理待审批事项"
+            );
+            let archive = archive_record(work, uid(), now());
+            archived_files = Some(write_archive(Path::new(ARCHIVES), &archive)?);
             d.works.remove(i);
         }
         "pause" => {
@@ -509,7 +611,12 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
         }
         _ => bail!("未知操作"),
     }
-    d.persist()?;
+    if let Err(error) = d.persist() {
+        if let Some(files) = &archived_files {
+            remove_archive_files(files);
+        }
+        return Err(error);
+    }
     s.data = d;
     Ok(())
 }
@@ -584,6 +691,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 v["scenario"].as_str(),
             );
         }
+        "archive" => return read_archive_in(Path::new(ARCHIVES), field(&v, "id")?),
         "selfcheck" => {
             let data = s.data.clone();
             let root = s.root.clone();
@@ -1031,6 +1139,33 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleted_workflow_archives_runs_privately() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut work = Work {
+            uid: uid(),
+            ..Default::default()
+        };
+        work.flow.name = "归档测试".into();
+        work.runs = vec![json!({"state":"hit","at":123,"msg":"执行完成","taskId":"task-1"})];
+        let record = archive_record(&work, uid(), 456);
+        let files = write_archive(dir.path(), &record).unwrap();
+        let archives = list_archives_in(dir.path());
+        assert_eq!(archives.len(), 1);
+        assert_eq!(archives[0]["workflowName"], "归档测试");
+        assert_eq!(archives[0]["runCount"], 1);
+        assert_eq!(archives[0]["lastAt"], 123);
+        let full = read_archive_in(dir.path(), record["id"].as_str().unwrap()).unwrap();
+        assert_eq!(full["runs"][0]["msg"], "执行完成");
+        assert!(read_archive_in(dir.path(), "../state").is_err());
+        assert_eq!(
+            fs::metadata(&files.0).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        remove_archive_files(&files);
+        assert!(list_archives_in(dir.path()).is_empty());
+    }
     #[test]
     fn legacy_migration_and_schedule_isolation() {
         let mut data =

@@ -6,9 +6,24 @@ import { date } from "../shared/date";
 import { status } from "./model";
 import { timer } from "./schedule";
 export function WorkflowList() {
-  const { w, s, open, choose, create, send } = useApp();
+  const { w, s, open, choose, create, send, toast } = useApp();
   const [q, search] = useState(""),
     [menu, toggle] = useState("");
+  async function remove(work) {
+    const archived = work.runs.length
+      ? `，${work.runs.length} 条运行记录会归档保存`
+      : "";
+    if (!confirm(`删除“${work.flow.name}”后不可恢复${archived}。确认删除？`))
+      return;
+    const result = await send({ op: "delete", uid: work.uid });
+    if (!result) return;
+    toggle("");
+    toast(
+      work.runs.length
+        ? `工作流已删除，${work.runs.length} 条运行记录已归档`
+        : "工作流已删除",
+    );
+  }
   return (
     <nav className="workList">
       <div className="listTitle">
@@ -28,7 +43,7 @@ export function WorkflowList() {
         {s.works
           .filter((x) => x.flow.name.toLowerCase().includes(q.toLowerCase()))
           .map((x) => {
-            const selected = x.uid === w.uid;
+            const selected = x.uid === w?.uid;
             const last = x.runs[0];
             const event = x.runs.find(
               (r) => r.event && ["hit", "pending"].includes(r.state),
@@ -83,13 +98,8 @@ export function WorkflowList() {
                     </button>
                     <button
                       className="danger"
-                      disabled={
-                        x.running || !!x.pending || s.works.length === 1
-                      }
-                      onClick={() =>
-                        confirm("确认删除工作流及其记录？") &&
-                        send({ op: "delete", uid: x.uid })
-                      }
+                      disabled={x.running || !!x.pending}
+                      onClick={() => remove(x)}
                     >
                       删除
                     </button>
@@ -100,6 +110,7 @@ export function WorkflowList() {
               </div>
             );
           })}
+        {!s.works.length && <div className="listEmpty">暂无工作流</div>}
       </div>
       <div className="listFooter">
         <span className="signal" data-status="运行中" />
