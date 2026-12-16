@@ -2896,7 +2896,18 @@ aside button {
   background: #202127;
 }
 .issueRunFooter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 46%);
+  align-items: center;
+  gap: 10px 18px;
   margin: 18px 0 0;
+}
+.issueRunFooter > div:first-child {
+  margin-bottom: 0;
+}
+.issueRunFooter .issueHint {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 .issueRunBar > div:first-child {
   display: grid;
@@ -2958,7 +2969,9 @@ aside button {
   text-decoration: underline;
 }
 .issueTable {
+  max-height: clamp(240px, calc(100vh - 620px), 540px);
   overflow: hidden;
+  overflow-y: auto;
   border: 1px solid var(--line-soft);
   border-radius: 11px;
   background: #1b1c20;
@@ -2975,6 +2988,9 @@ aside button {
   align-items: center;
 }
 .issueTableHead {
+  position: sticky;
+  z-index: 2;
+  top: 0;
   padding: 9px 14px;
   border-bottom: 1px solid var(--line-soft);
   background: #202127;
@@ -3128,6 +3144,9 @@ aside button {
   .issueRunControls {
     align-items: stretch;
     flex-direction: column;
+  }
+  .issueRunFooter {
+    grid-template-columns: 1fr;
   }
   .issueRunControls .primary {
     width: 100%;
