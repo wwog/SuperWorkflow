@@ -21,83 +21,6 @@ fn contract() -> Value {
     }})
 }
 
-fn toml_string(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.starts_with('"') {
-        serde_json::from_str::<String>(raw).ok()
-    } else if let Some(body) = raw.strip_prefix('\'') {
-        body.rfind('\'').map(|end| body[..end].to_owned())
-    } else {
-        Some(raw.split('#').next()?.trim().to_owned())
-    }
-}
-
-// Reuse only the local model route configured by Codex/cc-switch. User
-// plugins, MCP servers, hooks, notifications and skill directories are never
-// copied into the disposable Worker configuration.
-fn route_config(user: &Path, model: &str) -> (String, Vec<(String, String)>) {
-    let mut route = format!("model = {}\n", json!(model));
-    let Ok(text) = fs::read_to_string(user.join(".codex/config.toml")) else {
-        return (route, vec![]);
-    };
-    let mut top = BTreeMap::new();
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') {
-            section = line.to_owned();
-        } else if section.is_empty()
-            && let Some((key, value)) = line.split_once('=')
-        {
-            top.insert(key.trim().to_owned(), value.trim().to_owned());
-        }
-    }
-    for key in ["openai_base_url", "model_catalog_json"] {
-        if let Some(value) = top.get(key) {
-            route.push_str(&format!("{key} = {value}\n"));
-        }
-    }
-    let provider = top
-        .get("model_provider")
-        .and_then(|value| toml_string(value));
-    let mut env_vars = vec![];
-    if let Some(provider) = provider {
-        route.push_str(&format!("model_provider = {}\n", json!(provider)));
-        let mut inside = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') {
-                inside = trimmed
-                    .strip_prefix("[model_providers.")
-                    .and_then(|value| value.strip_suffix(']'))
-                    .is_some_and(|id| id.trim_matches(['"', '\'']) == provider);
-                if inside {
-                    route.push_str(line);
-                    route.push('\n');
-                }
-                continue;
-            }
-            if !inside {
-                continue;
-            }
-            route.push_str(line);
-            route.push('\n');
-            if let Some((key, value)) = trimmed.split_once('=')
-                && key.trim() == "env_key"
-                && let Some(name) = toml_string(value)
-                && let Some(secret) = env::var_os(&name)
-                && let Some(secret) = secret.to_str()
-            {
-                env_vars.push((name, secret.to_owned()));
-            }
-        }
-    }
-    (route, env_vars)
-}
-
 // The app-server authenticates in a disposable CODEX_HOME. Its tools run under
 // Codex's native restricted filesystem profile, with a separate writable HOME.
 fn worker(
@@ -116,7 +39,10 @@ fn worker(
         fs::create_dir(path)?;
     }
     std::os::unix::fs::symlink(login, config.join("auth.json"))?;
-    let (route, route_env) = route_config(&user, model);
+    let (route, route_env) = cli::route_config(
+        login.parent().context("Codex 登录目录无效")?,
+        model,
+    );
     let (mut profile, sections) = match route.find("\n[") {
         Some(index) => (route[..=index].to_owned(), route[index + 1..].to_owned()),
         None => (route, String::new()),
@@ -233,8 +159,8 @@ pub(super) async fn run(
         .await?;
     let version = String::from_utf8_lossy(&version.stdout);
     ensure!(
-        version.trim() == "codex-cli 0.178.0-alpha.5",
-        "未验证的 Codex CLI 协议版本 {}",
+        version.trim() == cli::APP_SERVER_VERSION,
+        "当前 Codex app-server 协议版本 {} 尚未适配，请更新 SuperWorkflow 或切换匹配版本的 Codex",
         version.trim()
     );
     let login = env::var_os("CODEX_HOME")
@@ -436,7 +362,7 @@ enabled = true
 "#,
     )
     .unwrap();
-    let (route, _) = route_config(dir.path(), "deepseek-flash");
+    let (route, _) = cli::route_config(&codex, "deepseek-flash");
     assert!(route.contains("model = \"deepseek-flash\""));
     assert!(route.contains("openai_base_url = \"http://127.0.0.1:15721/v1\""));
     assert!(route.contains("[model_providers.custom]"));

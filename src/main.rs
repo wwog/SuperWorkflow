@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    future::Future,
     io::Write,
     net::{Ipv4Addr, Ipv6Addr, UdpSocket},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -24,7 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, watch};
 
 const DB: &str = ".superworkflow/state.json";
 const ARCHIVES: &str = ".superworkflow/archives";
@@ -150,6 +151,121 @@ struct TestUpdate {
     actor: Option<String>,
     at: Option<u64>,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyStep {
+    id: &'static str,
+    label: &'static str,
+    status: &'static str,
+    detail: String,
+    started_at: Option<u64>,
+    finished_at: Option<u64>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Verification {
+    id: String,
+    app: String,
+    model: String,
+    effort: String,
+    status: &'static str,
+    message: String,
+    error: Option<String>,
+    started_at: u64,
+    updated_at: u64,
+    finished_at: Option<u64>,
+    steps: Vec<VerifyStep>,
+}
+const VERIFY_STEPS: [(&str, &str); 6] = [
+    ("cli", "检查 Codex 接入点"),
+    ("catalog", "读取 app-server 模型目录"),
+    ("validate", "校验所选模型与思考程度"),
+    ("process", "启动 app-server 会话"),
+    ("response", "完成握手并等待模型响应"),
+    ("save", "保存配置到服务端"),
+];
+const VERIFY_CANCELLED: &str = "验证已取消";
+impl Verification {
+    fn new(id: String, app: String, model: String, effort: String) -> Self {
+        let at = now();
+        Self {
+            id,
+            app,
+            model,
+            effort,
+            status: "running",
+            message: "准备验证模型".into(),
+            error: None,
+            started_at: at,
+            updated_at: at,
+            finished_at: None,
+            steps: VERIFY_STEPS
+                .into_iter()
+                .map(|(id, label)| VerifyStep {
+                    id,
+                    label,
+                    status: "pending",
+                    detail: String::new(),
+                    started_at: None,
+                    finished_at: None,
+                })
+                .collect(),
+        }
+    }
+    fn begin_step(&mut self, id: &str, detail: impl Into<String>) {
+        let at = now();
+        if let Some(step) = self.steps.iter_mut().find(|step| step.id == id) {
+            step.status = "running";
+            step.detail = detail.into();
+            step.started_at.get_or_insert(at);
+            step.finished_at = None;
+            self.message = step.label.to_owned();
+        }
+        self.updated_at = at;
+    }
+    fn finish_step(&mut self, id: &str, detail: impl Into<String>) {
+        let at = now();
+        if let Some(step) = self.steps.iter_mut().find(|step| step.id == id) {
+            step.status = "done";
+            step.detail = detail.into();
+            step.finished_at = Some(at);
+        }
+        self.updated_at = at;
+    }
+    fn finish(&mut self, status: &'static str, message: impl Into<String>, error: Option<String>) {
+        let at = now();
+        if status == "succeeded" {
+            for step in &mut self.steps {
+                if step.status == "running" {
+                    step.status = "done";
+                    step.finished_at = Some(at);
+                }
+            }
+        } else if let Some(step) = self
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|step| step.status == "running")
+        {
+            step.status = if status == "cancelled" {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            step.detail = if status == "cancelled" {
+                "已停止".into()
+            } else {
+                "执行失败".into()
+            };
+            step.finished_at = Some(at);
+        }
+        self.status = status;
+        self.message = message.into();
+        self.error = error;
+        self.updated_at = at;
+        self.finished_at = Some(at);
+    }
+}
 struct Service {
     data: Data,
     root: PathBuf,
@@ -159,6 +275,8 @@ struct Service {
     ticket: Option<qr::Ticket>,
     tests: Vec<TestRun>,
     cache_reset: bool,
+    verification: Option<Verification>,
+    verify_cancel: Option<watch::Sender<bool>>,
 }
 type Shared = Arc<Mutex<Service>>;
 fn key(source: &str, p: &str) -> Result<String> {
@@ -1003,6 +1121,221 @@ fn rollback_prompt(
     )
 }
 
+async fn wait_verify_cancel(cancel: &mut watch::Receiver<bool>) {
+    if *cancel.borrow() {
+        return;
+    }
+    loop {
+        if cancel.changed().await.is_ok() && *cancel.borrow() {
+            return;
+        }
+        if cancel.has_changed().is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+async fn verify_guarded<T>(
+    cancel: &mut watch::Receiver<bool>,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = wait_verify_cancel(cancel) => bail!(VERIFY_CANCELLED),
+        result = future => result,
+    }
+}
+async fn patch_verification(
+    state: &Shared,
+    id: &str,
+    update: impl FnOnce(&mut Verification),
+) {
+    let mut s = state.lock().await;
+    if let Some(job) = s.verification.as_mut().filter(|job| job.id == id) {
+        update(job);
+    }
+}
+fn save_codex_binding(
+    s: &mut Service,
+    kind: &str,
+    old: &Option<(String, String)>,
+    info: String,
+    model: String,
+    effort: String,
+) -> Result<()> {
+    ensure!(
+        s.data
+            .apps
+            .get(kind)
+            .map(|binding| (binding.model.clone(), binding.effort.clone()))
+            == *old,
+        "工具配置已更改，请刷新后重试"
+    );
+    let mut next = s.data.clone();
+    next.apps.insert(
+        kind.into(),
+        Binding {
+            info,
+            model,
+            effort,
+            ..Default::default()
+        },
+    );
+    next.persist()?;
+    s.data = next;
+    Ok(())
+}
+fn requested_effort_or_default(effort: &str) -> &str {
+    if effort.is_empty() {
+        "默认思考程度"
+    } else {
+        effort
+    }
+}
+async fn verify_codex_steps(
+    state: Shared,
+    id: &str,
+    kind: &str,
+    requested_model: &str,
+    requested_effort: &str,
+    old: &Option<(String, String)>,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<()> {
+    patch_verification(&state, id, |job| {
+        job.begin_step("cli", "正在检查本机 Codex 接入点与版本")
+    })
+    .await;
+    let info = verify_guarded(
+        cancel,
+        providers::probe(kind, &Binding::default(), ""),
+    )
+    .await?;
+    patch_verification(&state, id, |job| {
+        job.finish_step("cli", info.clone())
+    })
+    .await;
+
+    patch_verification(&state, id, |job| {
+        job.begin_step("catalog", "正在通过 app-server 读取模型目录")
+    })
+    .await;
+    let options = verify_guarded(cancel, cli::model_options()).await?;
+    patch_verification(&state, id, |job| {
+        job.finish_step("catalog", format!("发现 {} 个可用模型", options.len()))
+    })
+    .await;
+
+    patch_verification(&state, id, |job| {
+        job.begin_step(
+            "validate",
+            format!(
+                "正在检查 {requested_model} · {}",
+                requested_effort_or_default(requested_effort)
+            ),
+        )
+    })
+    .await;
+    let (model, effort) = cli::validate(&options, requested_model, requested_effort)?;
+    patch_verification(&state, id, |job| {
+        job.finish_step(
+            "validate",
+            format!("{model} · {}", requested_effort_or_default(&effort)),
+        )
+    })
+    .await;
+
+    patch_verification(&state, id, |job| {
+        job.begin_step(
+            "process",
+            "正在启动 codex app-server --stdio（临时配置、只读沙箱）",
+        )
+    })
+    .await;
+    let reply = {
+        let (spawned_tx, mut spawned_rx) = mpsc::unbounded_channel();
+        let verify = cli::verify_selected(&model, &effort, move || {
+            let _ = spawned_tx.send(());
+        });
+        tokio::pin!(verify);
+        let mut spawned = false;
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_verify_cancel(cancel) => bail!(VERIFY_CANCELLED),
+                event = spawned_rx.recv(), if !spawned => {
+                    spawned = true;
+                    if event.is_some() {
+                        patch_verification(&state, id, |job| {
+                            job.finish_step("process", "app-server 进程已启动");
+                            job.begin_step(
+                                "response",
+                                "已建立 JSON-RPC 通道，正在初始化并等待模型响应",
+                            );
+                        }).await;
+                    }
+                }
+                result = &mut verify => break result,
+            }
+        }?
+    };
+    patch_verification(&state, id, |job| {
+        job.finish_step("process", "app-server 会话已正常结束");
+        job.begin_step("response", "正在检查 app-server 返回内容");
+        job.finish_step("response", format!("app-server 已返回有效响应：{}", reply.trim()));
+    })
+    .await;
+
+    if *cancel.borrow() {
+        bail!(VERIFY_CANCELLED);
+    }
+    patch_verification(&state, id, |job| {
+        job.begin_step("save", "正在保存默认模型与思考程度")
+    })
+    .await;
+    let mut s = state.lock().await;
+    if *cancel.borrow() {
+        bail!(VERIFY_CANCELLED);
+    }
+    save_codex_binding(&mut s, kind, old, info, model, effort)?;
+    if let Some(job) = s.verification.as_mut().filter(|job| job.id == id) {
+        job.finish_step("save", "模型与思考程度已保存到服务端");
+    }
+    Ok(())
+}
+async fn run_codex_verification(
+    state: Shared,
+    id: String,
+    kind: String,
+    requested_model: String,
+    requested_effort: String,
+    old: Option<(String, String)>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let result = verify_codex_steps(
+        state.clone(),
+        &id,
+        &kind,
+        &requested_model,
+        &requested_effort,
+        &old,
+        &mut cancel,
+    )
+    .await;
+    let cancelled =
+        *cancel.borrow() || result.as_ref().is_err_and(|e| e.to_string() == VERIFY_CANCELLED);
+    let mut s = state.lock().await;
+    if let Some(job) = s.verification.as_mut().filter(|job| job.id == id) {
+        match result {
+            Ok(()) => job.finish("succeeded", "模型已验证并保存", None),
+            Err(_) if cancelled => job.finish("cancelled", "已取消验证", None),
+            Err(error) => {
+                let message = error.to_string();
+                job.finish("failed", "模型验证失败", Some(message));
+            }
+        }
+    }
+    s.verify_cancel.take();
+}
+
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
     if op == "bash_test" {
@@ -1463,6 +1796,73 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             drop(s);
             return Ok(json!({"models":cli::model_options().await?}));
         }
+        "verify_status" => {
+            let job = s.verification.as_ref().filter(|job| {
+                v["app"]
+                    .as_str()
+                    .is_none_or(|app| job.app == app)
+            });
+            return Ok(json!({"verification": job}));
+        }
+        "verify_start" if v["app"] == "codex" => {
+            let kind = field(&v, "app")?.to_owned();
+            agent_kind(&kind)?;
+            if let Some(job) = s
+                .verification
+                .as_ref()
+                .filter(|job| job.status == "running")
+            {
+                return Ok(json!({"verification": job}));
+            }
+            let requested_model = field(&v["binding"], "model")?.to_owned();
+            let requested_effort = v["binding"]["effort"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let old = s
+                .data
+                .apps
+                .get(&kind)
+                .map(|binding| (binding.model.clone(), binding.effort.clone()));
+            let id = uid();
+            let job = Verification::new(
+                id.clone(),
+                kind.clone(),
+                requested_model.clone(),
+                requested_effort.clone(),
+            );
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            s.verification = Some(job.clone());
+            s.verify_cancel = Some(cancel_tx);
+            drop(s);
+            tokio::spawn(run_codex_verification(
+                state.clone(),
+                id,
+                kind,
+                requested_model,
+                requested_effort,
+                old,
+                cancel_rx,
+            ));
+            return Ok(json!({"verification": job}));
+        }
+        "verify_cancel" if v["app"] == "codex" => {
+            let kind = field(&v, "app")?;
+            let control = s.verify_cancel.clone();
+            if let Some(job) = s.verification.as_mut().filter(|job| job.app == kind) {
+                let same =
+                    v["id"].as_str().is_none_or(|id| id == job.id);
+                if same && job.status == "running" {
+                    if let Some(control) = control {
+                        control.send_replace(true);
+                    }
+                    job.message = "正在取消验证…".into();
+                    job.updated_at = now();
+                }
+            }
+            let job = s.verification.as_ref().filter(|job| job.app == kind);
+            return Ok(json!({"verification": job}));
+        }
         "bind" | "probe" if v["app"] == "codex" => {
             let kind = field(&v, "app")?;
             let old = s
@@ -1488,62 +1888,13 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 cli::validate(&options, &requested_model, &requested_effort)?;
             cli::verify(&model, &effort).await?;
             s = state.lock().await;
-            ensure!(
-                s.data
-                    .apps
-                    .get(kind)
-                    .map(|b| (b.model.clone(), b.effort.clone()))
-                    == old,
-                "工具配置已更改，请刷新后重试"
-            );
-            let mut next = s.data.clone();
-            if old.as_ref() != Some(&(model.clone(), effort.clone())) {
-                for w in &mut next.works {
-                    if w.graph.uses_agent_defaults() {
-                        ensure!(
-                            !w.running && w.pending.is_none() && w.pending_agents.is_empty(),
-                            "请先结束运行或处理待审批任务"
-                        );
-                        w.pause();
-                        w.revision += 1;
-                    }
-                }
-            }
-            next.apps.insert(
-                kind.into(),
-                Binding {
-                    info,
-                    model,
-                    effort,
-                    ..Default::default()
-                },
-            );
-            next.persist()?;
-            s.data = next;
+            save_codex_binding(&mut s, kind, &old, info, model, effort)?;
         }
         "version" => {
             let kind = field(&v, "app")?;
             agent_kind(kind)?;
             drop(s);
-            let (version, runnable) = providers::local_version(kind).await?;
-            if v["latest"] == true {
-                let latest = semver::Version::parse(&providers::latest(kind).await?)?;
-                return Ok(json!({"version":latest.to_string(),"update": latest>version}));
-            }
-            let version = version.to_string();
-            return Ok(json!({"version":version,"runnable":runnable}));
-        }
-        "install" => {
-            let kind = field(&v, "app")?.to_owned();
-            agent_kind(&kind)?;
-            drop(s);
-            let _log = providers::install(&kind).await?;
-            let info = providers::probe(&kind, &Binding::default(), "").await?;
-            s = state.lock().await;
-            if let Some(binding) = s.data.apps.get_mut(&kind) {
-                binding.info = info;
-                s.data.persist()?;
-            }
+            return Ok(providers::codex_status().await);
         }
         "test_send" => {
             let binding = s.data.apps.get("im").cloned().context("请先连接 TMM")?;
@@ -1961,6 +2312,8 @@ async fn main() -> Result<()> {
         ticket: None,
         tests: vec![],
         cache_reset,
+        verification: None,
+        verify_cancel: None,
     }));
     let agent_state = state.clone();
     tokio::spawn(async move {
@@ -2159,6 +2512,88 @@ mod tests {
     }
 
     #[test]
+    fn verification_tracks_each_step_and_failed_phase() {
+        let mut job = Verification::new(
+            "verify-1".into(),
+            "codex".into(),
+            "deepseek-flash".into(),
+            "high".into(),
+        );
+        assert_eq!(job.steps.len(), 6);
+        assert!(job.steps.iter().all(|step| step.status == "pending"));
+        job.begin_step("cli", "读取版本");
+        job.finish_step("cli", "codex-cli 0.178.0");
+        job.begin_step("catalog", "读取目录");
+        job.finish("failed", "模型验证失败", Some("读取超时".into()));
+        assert_eq!(job.status, "failed");
+        assert_eq!(job.steps[0].status, "done");
+        assert_eq!(job.steps[1].status, "failed");
+        assert_eq!(job.error.as_deref(), Some("读取超时"));
+        assert!(job.finished_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn verification_cancel_interrupts_pending_work() {
+        let (tx, mut rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            verify_guarded(&mut rx, async {
+                std::future::pending::<Result<()>>().await
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        tx.send_replace(true);
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.to_string(), VERIFY_CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn saving_codex_defaults_does_not_pause_following_workflows() {
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [{"id":"r","kind":"repair","x":0,"y":0,"text":""}],
+            "edges": []
+        }))
+        .unwrap();
+        let mut s = Service {
+            root: env::current_dir().unwrap(),
+            data: Data {
+                works: vec![Work {
+                    uid: "flow-1".into(),
+                    enabled: true,
+                    running: true,
+                    revision: 7,
+                    graph,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            store: store::Store::memory().unwrap(),
+            ticket: None,
+            im: None,
+            tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
+            cache_reset: false,
+            verification: None,
+            verify_cancel: None,
+        };
+        save_codex_binding(
+            &mut s,
+            "codex",
+            &None,
+            "codex-cli 0.178.0-alpha.5".into(),
+            "deepseek-flash".into(),
+            "high".into(),
+        )
+        .unwrap();
+        let work = &s.data.works[0];
+        assert!(work.enabled);
+        assert!(work.running);
+        assert_eq!(work.revision, 7);
+        assert_eq!(s.data.apps["codex"].model, "deepseek-flash");
+        assert_eq!(s.data.apps["codex"].effort, "high");
+    }
+
+    #[test]
     fn host_validation_allows_local_and_lan_addresses() {
         for (host, allowed) in [
             ("localhost:4317", true),
@@ -2354,6 +2789,8 @@ utun4: flags=8051
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         }));
         let result = route(state.clone(), request.clone()).await?;
         assert_eq!(result["stdout"], format!("{}|测试运行|sh", dir.display()));
@@ -2399,6 +2836,8 @@ utun4: flags=8051
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         };
         let mut save = json!({
             "op": "save",
@@ -2448,6 +2887,8 @@ utun4: flags=8051
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         };
         let w = &s.data.works[0];
         let mut v =
@@ -2490,6 +2931,8 @@ utun4: flags=8051
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: true,
+            verification: None,
+            verify_cancel: None,
         }));
         let first = route(state.clone(), json!({"op":"state"})).await.unwrap();
         assert_eq!(first["cacheReset"], true);

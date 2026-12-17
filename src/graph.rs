@@ -163,10 +163,9 @@ impl Graph {
         self.nodes.iter().any(|n| n.kind == k)
     }
     pub fn uses_agent_defaults(&self) -> bool {
-        self.nodes.iter().any(|n| {
-            n.kind == "repair"
-                && (n.agent.trim().is_empty() || n.model.trim().is_empty())
-        })
+        self.nodes
+            .iter()
+            .any(|n| n.kind == "repair" && n.model.trim().is_empty())
     }
     pub fn batches_issues(&self) -> Result<bool> {
         // A notification before the scan (or on another branch) must not
@@ -852,6 +851,22 @@ mod tests {
                 .contains("请选择模型")
         }));
         assert!(inherited["r"].iter().all(|item| item["to"] != "codex"));
+    }
+
+    #[test]
+    fn only_nodes_without_explicit_model_follow_global_defaults() {
+        let mut g = graph(
+            &[("t", "timer"), ("i", "issue"), ("r", "repair"), ("d", "record")],
+            &[
+                ("t", "out", "i"),
+                ("i", "out", "r"),
+                ("r", "yes", "d"),
+            ],
+        );
+        g.nodes[2].model = "deepseek-flash".into();
+        assert!(!g.uses_agent_defaults());
+        g.nodes[2].model.clear();
+        assert!(g.uses_agent_defaults());
     }
 
     #[test]

@@ -1289,6 +1289,8 @@ mod tests {
             tests: vec![],
             runtime: Arc::new(runtime::Runtime::memory()),
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         }));
         for op in ["approve", "card_ok"] {
             assert!(

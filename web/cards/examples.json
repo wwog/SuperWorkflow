@@ -117,7 +117,7 @@
       },
       "\n",
       {
-        "children": ["看板、项目目录、TMM 和 Codex CLI 均已就绪"],
+        "children": ["看板、项目目录、TMM 和 Codex 均已就绪"],
         "tag": "p"
       },
       {
@@ -154,7 +154,7 @@
       "\n",
       {
         "children": [
-          "消息通知 · TMM IM：登录已过期，请重新连接\n编程工具 · Codex CLI：尚未验证模型"
+          "消息通知 · TMM IM：登录已过期，请重新连接\n编程工具 · Codex：尚未验证模型"
         ],
         "tag": "p"
       },

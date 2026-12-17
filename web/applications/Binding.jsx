@@ -22,20 +22,8 @@ export function Binding({ view }) {
     ...a,
   });
   const [project] = useState(
-      f?.source === "tapd" && f?.project ? f.project : "45336192",
-    ),
-    [installing, setInstalling] = useState(false);
-  const installAgent = async () => {
-    setInstalling(true);
-    try {
-      if (await send({ op: "install", app: view })) {
-        toast(names[view] + " 已安装，请验证模型");
-        return true;
-      }
-    } finally {
-      setInstalling(false);
-    }
-  };
+    f?.source === "tapd" && f?.project ? f.project : "45336192",
+  );
   const act = async (v, to) => {
     if (await send(v)) open(to);
   };
@@ -65,22 +53,16 @@ export function Binding({ view }) {
         {isCli ? (
           <Tool
             app={view}
-            installing={installing}
-            install={installAgent}
-            bind={async (model, effort, fail) => {
-              if (
-                await send(
-                  { op: "bind", app: view, binding: { model, effort } },
-                  fail,
-                )
-              ) {
-                open("apps");
-                toast(
-                  "模型已验证并保存 · " +
-                    model +
-                    (effort ? " · " + effortLabel(effort) : ""),
-                );
-              }
+            onVerified={async (verification) => {
+              await send({ op: "state" });
+              open("apps");
+              toast(
+                "模型已验证并保存 · " +
+                  verification.model +
+                  (verification.effort
+                    ? " · " + effortLabel(verification.effort)
+                    : ""),
+              );
             }}
           />
         ) : view === "im" ? (

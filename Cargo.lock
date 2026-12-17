@@ -4413,7 +4413,6 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
- "semver",
  "serde",
  "serde_json",
  "tempfile",

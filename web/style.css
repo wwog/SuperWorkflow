@@ -1776,6 +1776,236 @@ main {
   color: var(--purple);
   padding: 7px;
 }
+.verifyPanel {
+  margin: 16px 0 4px;
+  overflow: hidden;
+  border: 1px solid #383843;
+  border-radius: 12px;
+  background: #17171c;
+}
+.verifyPanel.running {
+  border-color: #594d82;
+}
+.verifyPanel.succeeded {
+  border-color: #355b47;
+}
+.verifyPanel.failed {
+  border-color: #6b3e45;
+}
+.verifyHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #2d2d36;
+  background: #1b1b21;
+}
+.verifyHead > div {
+  min-width: 0;
+}
+.verifyHead strong,
+.verifyHead small {
+  display: block;
+}
+.verifyHead strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.verifyHead > div small {
+  margin-top: 3px;
+  color: #9695a8;
+  font-size: 11.5px;
+}
+.verifyHead > small {
+  margin: 0;
+  flex: none;
+  color: #aaa7bd;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.verifySteps {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 7px 14px;
+  list-style: none;
+}
+.verifyStep {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 7px 0;
+  color: #7f7f8d;
+  font-size: 12px;
+}
+.verifyStep > svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+.verifyStep.running {
+  color: #f1edff;
+}
+.verifyStep.running > svg {
+  color: var(--purple);
+}
+.verifyStep.done {
+  color: #b8d8c4;
+}
+.verifyStep.done > svg {
+  color: #68c391;
+}
+.verifyStep.failed {
+  color: #ffb2b2;
+}
+.verifyStep.failed > svg {
+  color: #ed7777;
+}
+.verifyStep.cancelled {
+  color: #d8bc84;
+}
+.verifyStep.cancelled > svg {
+  color: #cda65d;
+}
+.verifyStepBody {
+  min-width: 0;
+}
+.verifyStepBody strong {
+  display: block;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.verifyStepBody small {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  color: #858594;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.verifyStep.running .verifyStepBody small {
+  color: #aaa6bd;
+}
+.verifyStepTime {
+  margin-top: 1px;
+  color: #777786;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.verifyResult {
+  margin: 0;
+  padding: 0 14px 12px;
+  overflow-wrap: anywhere;
+  color: #ffa6a6;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.verifyActions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 9px 12px;
+  border-top: 1px solid #2d2d36;
+  background: #19191f;
+}
+.verifyActions button {
+  width: auto;
+  height: 30px;
+  margin: 0;
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid #444451;
+  color: #c8c5d6;
+  font-size: 12px;
+}
+.verifyActions button:hover {
+  background: #272730;
+}
+.verifyActions button svg {
+  width: 14px;
+}
+.verifyActions .verifyCancel {
+  border-color: #624149;
+  color: #ffaaaa;
+}
+.connectionNote {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid #343441;
+  border-radius: 9px;
+  background: #18181e;
+  color: #aaa8ba;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.codexGuide {
+  margin: 14px 0 4px;
+  padding: 14px;
+  border: 1px solid #3e3c4d;
+  border-radius: 12px;
+  background: #18181d;
+}
+.codexGuide > strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.codexGuide p {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.codexGuideOption {
+  margin: 12px 0;
+  padding: 11px 12px;
+  border: 1px solid #32323c;
+  border-radius: 9px;
+  background: #1d1d23;
+}
+.codexGuideOption b {
+  display: block;
+  margin-bottom: 5px;
+  color: #e4e1ef;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.codexGuide code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #2b2b35;
+  color: #d7ccff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+.codexGuide .installCommand {
+  display: block;
+  margin: 8px 0 6px;
+  padding: 8px 9px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.5;
+}
+.codexGuideOption small {
+  display: block;
+  margin-top: 4px;
+}
+.codexGuideLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+}
+.codexGuideLinks a {
+  color: var(--purple);
+  font-size: 12px;
+  text-decoration: none;
+}
+.codexGuideLinks a:hover {
+  text-decoration: underline;
+}
 .pathButton {
   height: auto;
   min-height: 44px;

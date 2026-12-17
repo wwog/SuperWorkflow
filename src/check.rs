@@ -144,12 +144,12 @@ async fn im_items(data: &Data, online: bool) -> Vec<Value> {
 }
 
 async fn agent_items(data: &Data) -> Vec<Value> {
-    let (kind, name) = ("codex", "Codex CLI");
+    let (kind, name) = ("codex", "Codex");
     let Some(binding) = data.apps.get(kind) else {
         return vec![missing(
             "missing",
             "未绑定编程工具",
-            "请绑定 Codex CLI 并验证模型",
+            "请接入 Codex（桌面端或 CLI）并验证模型",
             "codex",
         )];
     };
@@ -191,7 +191,7 @@ pub async fn suite(data: &Data, root: &Path, online: bool) -> Value {
             project,
         ),
         group("im", "消息通知", "TMM IM 用于发送卡片通知", im),
-        group("cli", "编程工具", "绑定 Codex CLI 并验证模型", agent),
+        group("cli", "编程工具", "接入 Codex（桌面端或 CLI）并验证模型", agent),
     ];
     let mut errors = Vec::new();
     for group in &groups {

@@ -2,7 +2,6 @@ import {
   ArrowRightLeft,
   Activity,
   Plus,
-  Scan,
   CalendarClock,
   Split,
   FileCheck2,
@@ -46,12 +45,6 @@ export const templates = {
     "新增缺陷群报",
     MessageSquare,
     ["timer", "issue", "condition", "send", "skip"],
-  ],
-  scan: ["扫描工作流", Scan, ["timer", "issue", "condition", "record", "skip"]],
-  process: [
-    "处理工作流",
-    SquareTerminal,
-    ["timer", "issue", "condition", "repair", "record", "skip"],
   ],
   review: [
     "自动处理工作流",
@@ -100,12 +93,6 @@ export function template(type) {
     [1, 2, "out"],
     [2, 3, "yes"],
     [2, nodes.length - 1, "no"],
-    ...(type === "process"
-      ? [
-          [3, 4, "yes"],
-          [3, 5, "no"],
-        ]
-      : []),
   ]
     .filter(([, b]) => nodes[b])
     .map(([a, b, port]) => ({
@@ -118,7 +105,7 @@ export function template(type) {
       ...initial,
       name,
 
-      minutes: type === "digest" ? 5 : type === "scan" ? 1 : 0,
+      minutes: type === "digest" ? 5 : 0,
     },
     graph: { nodes, edges },
   };

@@ -927,6 +927,8 @@ async fn queued_merge(conflict: bool) {
         ticket: None,
         tests: vec![],
         cache_reset: false,
+        verification: None,
+        verify_cancel: None,
     };
     let state = Arc::new(Mutex::new(svc));
     let mut approvals = 0;

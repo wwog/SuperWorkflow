@@ -68,7 +68,7 @@ const data = {
     ok: true,
     headline: "系统自检通过",
     summary: "应用套件就绪",
-    detail: "看板、项目目录、TMM 和 Codex CLI 均已就绪",
+    detail: "看板、项目目录、TMM 和 Codex 均已就绪",
     icon: "✅",
   },
 };

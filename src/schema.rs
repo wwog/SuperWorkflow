@@ -375,23 +375,23 @@ fn sample_check(success: bool) -> Value {
             {"id":"issue","name":"事项来源","hint":"TAPD、Jira 至少绑定一个","ok":true,"items":[{"id":"tapd","kind":"issue","name":"TAPD","ok":true,"message":"凭据有效","to":"tapd"}]},
             {"id":"project","name":"项目目录","hint":"目录可读取","ok":true,"items":[{"id":"project","kind":"project","name":"示例项目","ok":true,"message":"目录有效","to":"projects"}]},
             {"id":"im","name":"消息通知","hint":"TMM 可用","ok":true,"items":[{"id":"im","kind":"im","name":"TMM IM","ok":true,"message":"在线","to":"im"}]},
-            {"id":"cli","name":"编程工具","hint":"Codex 可用","ok":true,"items":[{"id":"codex","kind":"codex","name":"Codex CLI","ok":true,"message":"模型已验证","to":"codex"}]}
+            {"id":"cli","name":"编程工具","hint":"Codex 可用","ok":true,"items":[{"id":"codex","kind":"codex","name":"Codex","ok":true,"message":"模型已验证","to":"codex"}]}
         ])
     } else {
         json!([
             {"id":"im","name":"消息通知","hint":"TMM 可用","ok":false,"items":[{"id":"im","kind":"im","name":"TMM IM","ok":false,"message":"登录已过期，请重新连接","to":"im"}]},
-            {"id":"cli","name":"编程工具","hint":"Codex 可用","ok":false,"items":[{"id":"codex","kind":"codex","name":"Codex CLI","ok":false,"message":"尚未验证模型","to":"codex"}]}
+            {"id":"cli","name":"编程工具","hint":"Codex 可用","ok":false,"items":[{"id":"codex","kind":"codex","name":"Codex","ok":false,"message":"尚未验证模型","to":"codex"}]}
         ])
     };
     normalize_check(&json!({
         "ok": success,
         "checked": now(),
         "summary": if success {
-            "看板、项目目录、TMM 和 Codex CLI 均已就绪"
+            "看板、项目目录、TMM 和 Codex 均已就绪"
         } else {
             "发现 2 项异常"
         },
-        "errors": if success { json!([]) } else { json!(["消息通知 · TMM IM：登录已过期，请重新连接", "编程工具 · Codex CLI：尚未验证模型"]) },
+        "errors": if success { json!([]) } else { json!(["消息通知 · TMM IM：登录已过期，请重新连接", "编程工具 · Codex：尚未验证模型"]) },
         "groups": groups,
     }))
 }
@@ -1476,7 +1476,7 @@ mod tests {
         data["check"] = sample_check(false);
         assert_eq!(
             render_template("{check.icon} {check.headline} {check.detail}", &data, None).unwrap(),
-            "⚠️ 系统自检发现 2 项异常 消息通知 · TMM IM：登录已过期，请重新连接\n编程工具 · Codex CLI：尚未验证模型"
+            "⚠️ 系统自检发现 2 项异常 消息通知 · TMM IM：登录已过期，请重新连接\n编程工具 · Codex：尚未验证模型"
         );
         assert_eq!(
             render_template("{{#each bugs}}{bug.status}{{/each}}", &data, None).unwrap(),

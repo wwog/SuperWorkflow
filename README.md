@@ -20,7 +20,7 @@ Codex 修复队列
 
 ## 主要能力
 
-- 连接 TAPD、Jira、TMM IM 和 Codex CLI。
+- 连接 TAPD、Jira、TMM IM 和 Codex（桌面端内置或 Codex CLI，统一通过 app-server 接入）。
 - 将看板项目绑定到服务端本地目录，项目目录同时可作为 Git 修复仓库。
 - 用 React Flow 编排无环工作流，支持新增缺陷、重新进入待处理状态以及日历/周期触发。
 - 将缺陷规范化后用于条件判断、HTML 交互卡片、人工审批和记录。
@@ -184,8 +184,8 @@ Codex 请求执行命令、修改文件或申请额外权限时：
 - macOS。
 - Git。
 - Node.js，用于宿主检查变更的 JavaScript 文件。
-- 已登录的 Codex CLI。
-- 当前源码固定要求 `codex-cli 0.178.0-alpha.5`。
+- 已安装并登录 ChatGPT 桌面端（内置 Codex），或已安装并登录 Codex CLI。桌面端接入不需要在 Shell 的 PATH 中提供 `codex` 命令。
+- 当前源码固定要求 `codex-cli 0.178.0-alpha.5`，并通过 `codex app-server --stdio` 通信。
 
 未安装 TMM 依赖时仍可构建无默认特性版本，但不能连接 TMM：
 
@@ -236,7 +236,7 @@ SW_ROOT=/Users/me/projects SW_AGENT_HOST_LIMIT=4 npm start
 
 1. 在“应用”中连接 TAPD 或 Jira。
 2. 在“应用 → TMM IM”扫码连接目标消息环境。
-3. 在“应用 → Codex CLI”检查安装情况并验证模型。
+3. 在“应用 → Codex”查看检测到的接入来源并验证模型。
 4. 在“项目”中把看板项目绑定到允许范围内的服务端目录。
 5. 新建工作流，选择模板或自行添加节点并连接。
 6. 解决画布上的配置错误后保存并启用，或点击“立即运行”。

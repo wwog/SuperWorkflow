@@ -67,6 +67,7 @@ export function NodeEditor({ selected }) {
   const defaultEffortLabel = model
     ? effortLabel(selectedModel?.defaultEffort)
     : effortLabel(appDefault?.effort || selectedModel?.defaultEffort);
+  const defaultEffortMode = model ? "模型默认" : "跟随全局默认";
   const projects = s.projects.filter((p) => p.valid);
   const projectBinding = s.projects.find(
     (p) => p.key === f.source + "/" + f.project,
@@ -436,7 +437,7 @@ export function NodeEditor({ selected }) {
                   <div className="formSection agentConfig">
                     <h4>Agent 配置</h4>
                     <small className="fieldHint">
-                      应用中的设置仅作为默认值，这里的选择只影响当前节点。
+                      未单独选择时跟随应用中的全局默认配置；这里的选择只影响当前节点。
                     </small>
                     <label>
                       Agent
@@ -445,7 +446,7 @@ export function NodeEditor({ selected }) {
                         onChange={(e) => changeAgent(e.target.value)}
                       >
                         <option value="">
-                          应用默认（{names[defaultAgent] || defaultAgent}）
+                          跟随全局默认（{names[defaultAgent] || defaultAgent}）
                         </option>
                         {tools.map((tool) => (
                           <option key={tool} value={tool}>
@@ -466,8 +467,8 @@ export function NodeEditor({ selected }) {
                       >
                         <option value="">
                           {modelsStatus.loading && !appDefault?.model
-                            ? "应用默认（读取中…）"
-                            : `应用默认（${appDefault?.model || "未设置"}）`}
+                            ? "跟随全局默认（读取中…）"
+                            : `跟随全局默认（${appDefault?.model || "未设置"}）`}
                         </option>
                         {models.map((item) => (
                           <option key={item.id} value={item.id}>
@@ -489,7 +490,9 @@ export function NodeEditor({ selected }) {
                       >
                         {efforts.length ? (
                           <>
-                            <option value="">默认（{defaultEffortLabel}）</option>
+                            <option value="">
+                              {defaultEffortMode}（{defaultEffortLabel}）
+                            </option>
                             {efforts.map((item) => (
                               <option key={item.id} value={item.id}>
                                 {effortLabel(item.id)}

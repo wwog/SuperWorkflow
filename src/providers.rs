@@ -1,8 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{process::Stdio, sync::Arc, time::Duration};
-use tokio::process::Command;
+use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -249,115 +248,66 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
             )
             .await
             .context("版本检查超时")?
-            .context("服务端 PATH 中未找到此 CLI")?;
-            ensure!(out.status.success(), "CLI 版本检查失败");
-            Ok(String::from_utf8_lossy(&out.stdout)
+            .context("未找到 Codex 接入点")?;
+            ensure!(out.status.success(), "Codex 版本检查失败");
+            let version: String = String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .next()
                 .context("缺少版本号")?
                 .chars()
                 .take(90)
-                .collect())
+                .collect();
+            ensure!(
+                version.trim() == crate::cli::APP_SERVER_VERSION,
+                "当前 Codex app-server 版本 {} 尚未适配，请使用桌面端内置 Codex，或将 CLI 切换到 {}",
+                version.trim(),
+                crate::cli::APP_SERVER_VERSION
+            );
+            let support = timeout(
+                Duration::from_secs(8),
+                crate::cli::command()?
+                    .args(["app-server", "--help"])
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .context("app-server 能力检查超时")?
+            .context("无法检查 Codex app-server 能力")?;
+            ensure!(
+                support.status.success(),
+                "当前 Codex 接入点不支持 app-server"
+            );
+            Ok(version)
         }
         _ => bail!("未知应用"),
     }
 }
 
 pub fn installed(kind: &str) -> bool {
-    kind == "codex" && crate::cli::binary().is_some()
+    kind == "codex" && crate::cli::binary_info().is_some()
 }
-fn package(kind: &str) -> Result<&'static str> {
-    Ok(match kind {
-        "codex" => "@openai/codex",
-        _ => bail!("不支持的编程工具"),
+
+pub async fn codex_status() -> Value {
+    let Some(binary) = crate::cli::binary_info() else {
+        return json!({
+            "available": false,
+            "runnable": false,
+            "source": "none",
+            "protocol": "app-server",
+            "transport": "stdio"
+        });
+    };
+    let info = probe("codex", &Binding::default(), "").await;
+    json!({
+        "available": true,
+        "runnable": info.is_ok(),
+        "version": info.as_ref().ok(),
+        "error": info.as_ref().err().map(|error| error.to_string()),
+        "source": binary.source,
+        "path": binary.path.to_string_lossy(),
+        "protocol": "app-server",
+        "transport": "stdio"
     })
-}
-
-pub async fn local_version(kind: &str) -> Result<(semver::Version, bool)> {
-    let info = probe(kind, &Binding::default(), "").await;
-    if let Ok(output) = &info
-        && let Some(version) = output
-            .split_whitespace()
-            .find_map(|word| semver::Version::parse(word.trim_start_matches('v')).ok())
-    {
-        return Ok((version, true));
-    }
-    // npm may install the package even when its native binary is missing.
-    let name = package(kind)?;
-    let out = timeout(
-        Duration::from_secs(5),
-        Command::new("npm")
-            .args(["root", "-g"])
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await??;
-    ensure!(out.status.success(), "无法获取 npm 目录");
-    let path = std::path::PathBuf::from(String::from_utf8(out.stdout)?.trim())
-        .join(name)
-        .join("package.json");
-    let meta: Value =
-        serde_json::from_slice(&tokio::fs::read(path).await.context("无法获取本机版本")?)?;
-    ensure!(meta["name"] == name, "软件包名称不匹配");
-    Ok((
-        semver::Version::parse(meta["version"].as_str().context("缺少版本号")?)?,
-        info.is_ok(),
-    ))
-}
-
-pub async fn latest(kind: &str) -> Result<String> {
-    let out = timeout(
-        Duration::from_secs(15),
-        Command::new("npm")
-            .args(["view", package(kind)?, "version"])
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("检查更新超时")??;
-    ensure!(out.status.success(), "无法获取最新版本，请检查 npm 连接");
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-pub async fn install(kind: &str) -> Result<String> {
-    let package = package(kind)?;
-    let output = timeout(
-        Duration::from_secs(300),
-        Command::new("npm")
-            .args(["install", "--global", "--no-audit", "--no-fund"])
-            .arg(package)
-            .env("npm_config_update_notifier", "false")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("服务端安装超时")?
-    .context("服务端 PATH 中未找到 npm，无法远端安装")?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let log = format!("{stdout}\n{stderr}");
-    ensure!(
-        output.status.success(),
-        "服务端安装失败：{}",
-        log.chars()
-            .rev()
-            .take(1600)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect::<String>()
-    );
-    Ok(log
-        .chars()
-        .rev()
-        .take(4000)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect())
 }
 
 #[cfg(feature = "mailbox")]
@@ -509,5 +459,19 @@ mod tests {
         assert!(owner_matches(&json!("Charlotte"), &jira_accounts));
         assert!(owner_matches(&json!("account-123"), &jira_accounts));
         assert!(!owner_matches(&json!("Someone else"), &jira_accounts));
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires a locally installed Codex app-server"]
+    async fn live_codex_status_uses_app_server() {
+        let status = codex_status().await;
+        assert_eq!(status["available"], true);
+        assert_eq!(status["runnable"], true, "{status}");
+        assert_eq!(status["protocol"], "app-server");
+        assert_eq!(status["transport"], "stdio");
+        assert!(matches!(
+            status["source"].as_str(),
+            Some("desktop" | "cli")
+        ));
     }
 }

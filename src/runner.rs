@@ -1409,6 +1409,8 @@ mod tests {
             ticket: None,
             tests: vec![],
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         }));
         let mut s = state.lock().await;
         let error = start(
@@ -2138,6 +2140,8 @@ mod tests {
             ticket: None,
             tests: vec![],
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         }));
         (dir, state, runtime)
     }
@@ -2316,6 +2320,8 @@ mod tests {
             ticket: None,
             tests: vec![],
             cache_reset: false,
+            verification: None,
+            verify_cancel: None,
         }));
         let mut completed = None;
         for _ in 0..240 {

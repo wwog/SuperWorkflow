@@ -28,7 +28,7 @@ export function Applications() {
                     <strong>{names[k]}</strong>
                     {tools.includes(k) ? (
                       <>
-                        <Version app={k} installed={installed} info={a?.info} />
+                        <Version app={k} info={a?.info} />
                         {a?.model && (
                           <small className="modelName" title={a.model}>
                             {a.model}
