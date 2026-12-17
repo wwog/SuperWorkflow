@@ -17,6 +17,8 @@ import { specs } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
 import { readCard } from "../cards/model";
+import { querySummary, readQuery } from "./query";
+import { readCall } from "./call";
 import { useCanvas } from "./canvasContext";
 import { RunNodeSummary } from "../runs/History";
 
@@ -35,6 +37,13 @@ export function Card({ data, selected }) {
     f = w.flow,
     n = data.node,
     k = n.kind;
+  const conditionText = n.text || f.filter;
+  const callTarget =
+    k === "workflow"
+      ? s.works.find(
+          (item) => item.uid === readCall(n.text).workflowUid,
+        )
+      : null;
   const [title, I, color, desc] = specs[k];
   const rule = contracts[k];
   const ports = Object.entries(rule.ports);
@@ -60,12 +69,22 @@ export function Card({ data, selected }) {
       ? scheduled(f)
         ? "定时触发"
         : "手动触发"
-      : k === "issue"
-        ? names[f.source] + " 缺陷扫描"
-        : title;
+      : k === "pull"
+        ? names[f.source] + " 事项拉取"
+        : k === "query"
+          ? "查库筛选"
+          : k === "workflow"
+            ? "调用工作流"
+            : k === "issue"
+              ? names[f.source] + " 缺陷扫描"
+              : title;
   const caption = {
     timer: "触发器",
     issue: "事项来源",
+    pull: "入库",
+    query: "查库",
+    workflow: "子流程",
+    iterator: "循环",
     condition: "条件",
     check: "自检",
     approval: "审批",
@@ -75,6 +94,7 @@ export function Card({ data, selected }) {
     send: "TMM · 22",
     record: "输出",
     prompt: "注入",
+    set: "变量",
     note: "步骤",
   }[k];
   const conn = (app) => (
@@ -112,7 +132,7 @@ export function Card({ data, selected }) {
         </div>
       )}
       <div className="heading">
-        {k === "issue" ? (
+        {["issue", "pull", "query"].includes(k) ? (
           <Mark id={f.source} />
         ) : (
           <i className={color}>
@@ -136,6 +156,62 @@ export function Card({ data, selected }) {
           </span>
           <ChevronDown size={15} />
         </button>
+      ) : k === "pull" ? (
+        <>
+          <div className="details">
+            <button
+              className="nodrag"
+              onClick={() =>
+                project || !f.project
+                  ? edit()
+                  : open("projects", {
+                      source: f.source,
+                      project: f.project,
+                    })
+              }
+            >
+              <span>看板项目</span>
+              {project ? (
+                s.label(project.key)
+              ) : (
+                <em>
+                  {f.project ? "绑定项目" : "选择项目"} <Plus size={13} />
+                </em>
+              )}
+            </button>
+          </div>
+          {conn(f.source)}
+        </>
+      ) : k === "query" ? (
+        <>
+          <button
+            className="rule nodrag"
+            onClick={edit}
+            title={querySummary(readQuery(n.text))}
+          >
+            {querySummary(readQuery(n.text))}
+          </button>
+          <small className="nodePolicyHint">
+            本地数据库 · 最多 {readQuery(n.text).limit} 条
+          </small>
+        </>
+      ) : k === "workflow" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {callTarget
+              ? callTarget.flow.name
+              : readCall(n.text).workflowUid
+                ? "目标工作流已删除"
+                : "选择目标工作流"}
+          </button>
+          <small className="nodePolicyHint">
+            {w.subflowWait?.nodeId === n.id
+              ? "等待子工作流完成"
+              : callTarget?.running
+                ? "目标工作流运行中"
+                : "独立运行并返回上下文"}
+          </small>
+        </>
       ) : k === "issue" ? (
         <>
           <div className="details">
@@ -189,8 +265,10 @@ export function Card({ data, selected }) {
         </button>
       ) : k === "condition" ? (
         <button className="rule nodrag" onClick={edit}>
-          {n.text || f.filter
-            ? "状态为 " + (n.text || f.filter)
+          {conditionText
+            ? /[{}<>=!]/.test(conditionText)
+              ? "条件 " + conditionText
+              : "状态为 " + conditionText
             : "符合处理条件？"}
         </button>
       ) : k === "transition" ? (
@@ -214,7 +292,9 @@ export function Card({ data, selected }) {
               <span className="summaryText">
                 {k === "send"
                   ? readCard(n.text).name || "选择 TMM 会话"
-                  : brief(n.text || desc)}
+                  : k === "iterator"
+                    ? "遍历 " + (n.text || "issues")
+                    : brief(n.text || desc)}
               </span>
               {k !== "send" && n.text && (
                 <small className="templateTag">
@@ -277,7 +357,9 @@ export function Card({ data, selected }) {
       )}
       {ports.map(([port, label]) => {
         const bottom = data.fold && k === "issue";
-        const top = split ? (port === "yes" ? 70 : 126) : undefined;
+        const top = split
+          ? 70 + ports.findIndex(([key]) => key === port) * 56
+          : undefined;
         const connected = w.graph.edges.some(
           (e) => e.source === n.id && e.port === port,
         );
@@ -295,9 +377,11 @@ export function Card({ data, selected }) {
                   ? {
                       top,
                       borderColor:
-                        port === "yes"
+                        port === "yes" ||
+                        port === "each" ||
+                        (k === "workflow" && port === "out")
                           ? "#57c8aa"
-                          : k === "condition"
+                          : k === "condition" || k === "iterator"
                             ? "#9898a3"
                             : "#e06c75",
                     }

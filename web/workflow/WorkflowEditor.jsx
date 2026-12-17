@@ -6,11 +6,13 @@ import { request } from "../shared/request";
 import { specs, templates, uid, template } from "./model";
 import {
   addProblem,
+  contextName,
   contracts,
   inputLabel,
   withConnection,
 } from "./connections";
 import { defaultCard, presetContent } from "../cards/model";
+import { defaultQuery } from "./query";
 import { NodeHelp } from "./NodeHelp";
 export function WorkflowEditor({ view, selected }) {
   const { w, open, save, create } = useApp();
@@ -105,6 +107,7 @@ export function WorkflowEditor({ view, selected }) {
     );
     const choices = Object.keys(specs)
       .filter((kind) =>
+        !contracts[kind].hidden &&
         specs[kind][0].toLowerCase().includes(text.trim().toLowerCase()),
       )
       .map((kind) => ({ kind, reason: addProblem(w, kind, source) }));
@@ -123,6 +126,8 @@ export function WorkflowEditor({ view, selected }) {
         text:
           kind === "send"
             ? JSON.stringify({ ...defaultCard, ...presetContent(preset) })
+            : kind === "query"
+              ? JSON.stringify(defaultQuery)
             : "",
       };
       let i = 0;
@@ -152,7 +157,7 @@ export function WorkflowEditor({ view, selected }) {
             </strong>
             <small>
               可用数据 · 工作流与运行信息
-              {output.map((key) => "、" + contracts[key].name)}
+              {output.map((key) => "、" + contextName(key))}
             </small>
             {previous && (
               <small className="warn">

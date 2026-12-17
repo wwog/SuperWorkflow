@@ -2,11 +2,22 @@ import contracts from "./contracts.json" with { type: "json" };
 
 export { contracts };
 
+const contextLabels = {
+  iteration: "迭代器",
+  workflowCall: "工作流",
+  card: "卡片响应",
+  send: "发送卡片",
+};
+
+export function contextName(key) {
+  return contracts[key]?.name || contextLabels[key] || key;
+}
+
 export function inputLabel(kind) {
   const { entry, requires } = contracts[kind];
   if (entry) return "起点";
   return requires?.length
-    ? "需先经过" + requires.map((key) => contracts[key].name).join("、")
+    ? "需先经过" + requires.map(contextName).join("、")
     : "通用";
 }
 
@@ -21,7 +32,7 @@ function missingInput(work, source, kind, target) {
   for (const [key, consumer] of requirements) {
     if (!output.includes(key)) {
       const prefix = consumer === kind ? "" : "下游" + contracts[consumer].name;
-      return prefix + "需先经过「" + contracts[key].name + "」";
+      return prefix + "需先经过「" + contextName(key) + "」";
     }
   }
   return "";

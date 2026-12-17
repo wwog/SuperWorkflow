@@ -6,7 +6,7 @@ export default {
   args: {
     open: true,
     onClose: () => {},
-    schema: "superworkflow.node-data/1",
+    schema: "superworkflow.node-data/3",
     fields: [
       {
         path: "workflow.name",

@@ -98,6 +98,70 @@ use graph::Graph;
 fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
+fn has_board_data(graph: &Graph) -> bool {
+    graph.has("pull") || graph.has("query") || graph.has("issue")
+}
+fn migrate_issue_nodes(work: &mut Work) {
+    let issues: Vec<(String, f64, f64)> = work
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "issue")
+        .map(|node| (node.id.clone(), node.x, node.y))
+        .collect();
+    for (id, x, y) in issues {
+        let Some(node) = work.graph.nodes.iter_mut().find(|node| node.id == id) else {
+            continue;
+        };
+        node.kind = "pull".into();
+        node.x = x - 140.;
+        node.text.clear();
+        let query_id = uid();
+        let statuses = if work.flow.mode == "new" {
+            Vec::new()
+        } else if !work.flow.actionable.is_empty() {
+            work.flow.actionable.clone()
+        } else {
+            work.flow.statuses.clone()
+        };
+        let config = json!({
+            "scope": if work.flow.mode == "new" { "pulled_new" } else { "all" },
+            "statuses": statuses,
+            "ownerMode": "current",
+            "owner": "",
+            "title": work.flow.title,
+            "issueType": work.flow.issue_type,
+            "limit": 50,
+            "order": "modified_desc",
+            "skipRepaired": false,
+            "emptyContinue": false,
+        });
+        work.graph.nodes.push(graph::Node {
+            id: query_id.clone(),
+            kind: "query".into(),
+            x: x + 140.,
+            y,
+            text: config.to_string(),
+            owner: String::new(),
+            agent: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            policy: graph::NodePolicy::default(),
+            timeout: None,
+            cwd: String::new(),
+        });
+        for edge in &mut work.graph.edges {
+            if edge.source == id {
+                edge.source = query_id.clone();
+            }
+        }
+        work.graph.edges.push(graph::Edge {
+            source: id,
+            target: query_id,
+            port: "out".into(),
+        });
+    }
+}
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 struct Work {
@@ -113,6 +177,7 @@ struct Work {
     active_task: Option<String>,
     pending: Option<runner::Job>,
     pending_agents: Vec<runner::AgentWait>,
+    subflow_wait: Option<runner::SubflowWait>,
     repaired: Value,
     revision: u64,
 }
@@ -484,7 +549,7 @@ impl Data {
                 value["pending"] = w
                     .pending
                     .as_ref()
-                    .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.bug,"at":j.at}))
+                    .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.data["issue"],"iteration":j.data.get("iteration"),"at":j.at}))
                     .unwrap_or(Value::Null);
                 value["pendingAgents"] = json!(w
                     .pending_agents
@@ -496,6 +561,24 @@ impl Data {
                         "at": wait.at
                     }))
                     .collect::<Vec<_>>());
+                value["subflowWait"] = w
+                    .subflow_wait
+                    .as_ref()
+                    .map(|wait| {
+                        json!({
+                            "nodeId": wait.node_id,
+                            "workflowUid": wait.workflow_uid,
+                            "workflowName": self
+                                .works
+                                .iter()
+                                .find(|item| item.uid == wait.workflow_uid)
+                                .map(|item| item.flow.name.clone())
+                                .unwrap_or_default(),
+                            "taskId": wait.child_task_id,
+                            "at": wait.at,
+                        })
+                    })
+                    .unwrap_or(Value::Null);
                 value
             })
             .collect();
@@ -523,6 +606,7 @@ impl Data {
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
+            migrate_issue_nodes(w);
             for node in w.graph.nodes.iter_mut().filter(|node| node.kind == "send") {
                 cards::upgrade_repair(&mut node.text);
             }
@@ -550,6 +634,7 @@ impl Data {
             }
             if w.running {
                 w.running = false;
+                w.subflow_wait = None;
                 w.pause();
                 let task_id = w.active_task.take().unwrap_or_else(uid);
                 if let Some(db) = db {
@@ -609,11 +694,18 @@ impl Work {
         self.next = 0
     }
     fn due(&self, at: u64) -> bool {
-        self.enabled && !self.running && self.pending.is_none() && self.next <= at
+        self.enabled
+            && !self.running
+            && self.pending.is_none()
+            && self.subflow_wait.is_none()
+            && self.next <= at
     }
     fn invalidate(&mut self) -> Result<()> {
         ensure!(
-            !self.running && self.pending.is_none() && self.pending_agents.is_empty(),
+            !self.running
+                && self.pending.is_none()
+                && self.pending_agents.is_empty()
+                && self.subflow_wait.is_none(),
             "请先结束任务或处理待审批事项"
         );
         self.pause();
@@ -664,7 +756,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 for w in d
                     .works
                     .iter_mut()
-                    .filter(|w| w.flow.source == k && w.graph.has("issue"))
+                    .filter(|w| w.flow.source == k && has_board_data(&w.graph))
                 {
                     w.invalidate()?;
                 }
@@ -674,7 +766,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
         "unbind" => {
             let k = field(&v, "app")?;
             for w in &mut d.works {
-                if (w.flow.source == k && w.graph.has("issue"))
+                if (w.flow.source == k && has_board_data(&w.graph))
                     || (k == "im" && w.graph.has("send"))
                     || (k == "codex" && w.graph.uses_agent_defaults())
                 {
@@ -699,7 +791,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let k = key(&source, &project)?;
 
             for w in &mut d.works {
-                if w.graph.has("issue") && k == format!("{}/{}", w.flow.source, w.flow.project) {
+                if has_board_data(&w.graph) && k == format!("{}/{}", w.flow.source, w.flow.project) {
                     w.invalidate()?;
                     w.repaired = Value::Null;
                 }
@@ -808,7 +900,10 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 || g.edges != w.graph.edges;
             if changed || f.minutes != w.flow.minutes || f.schedule != w.flow.schedule {
                 ensure!(
-                    !w.running && w.pending.is_none() && w.pending_agents.is_empty(),
+                    !w.running
+                        && w.pending.is_none()
+                        && w.pending_agents.is_empty()
+                        && w.subflow_wait.is_none(),
                     "运行或待审批时无法更改执行逻辑"
                 );
                 w.pause();
@@ -828,7 +923,10 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let i = d.index(&v)?;
             let work = &d.works[i];
             ensure!(
-                !work.running && work.pending.is_none() && work.pending_agents.is_empty(),
+                !work.running
+                    && work.pending.is_none()
+                    && work.pending_agents.is_empty()
+                    && work.subflow_wait.is_none(),
                 "请先结束任务或处理待审批事项"
             );
             let runs = s.store.all_runs(&work.uid)?;
@@ -1411,7 +1509,8 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                             "card": j.card.is_some(),
                             "message": j.message,
                             "issue": j.issue,
-                            "bug": j.bug,
+                            "bug": j.data["issue"],
+                            "iteration": j.data.get("iteration"),
                             "at": j.at,
                         })
                     })
@@ -1457,7 +1556,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 .works
                 .iter()
                 .filter(|w| {
-                    w.graph.has("issue") && w.flow.source == source && w.flow.project == project
+                    has_board_data(&w.graph) && w.flow.source == source && w.flow.project == project
                 })
                 .flat_map(|w| w.flow.actionable.iter().cloned())
                 .collect::<BTreeSet<_>>()
@@ -2358,7 +2457,6 @@ async fn main() -> Result<()> {
             let at = now();
             let db = s.store.clone();
             let mut due = Vec::new();
-            let mut changed = false;
             for work in &mut s.data.works {
                 if !work.enabled || work.running || work.pending.is_some() {
                     continue;
@@ -2370,17 +2468,6 @@ async fn main() -> Result<()> {
                 if work.waiting_for_slot {
                     continue;
                 }
-                if let Ok(scan) = db.select_events(&work.flow, work.event_cursor, 1) {
-                    if !scan.selected.is_empty() {
-                        due.push(work.uid.clone());
-                    } else if scan.next_cursor > work.event_cursor {
-                        work.event_cursor = scan.next_cursor;
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                let _ = s.data.persist();
             }
             for workflow_uid in due {
                 if let Err(e) = runner::start(
@@ -2451,6 +2538,37 @@ async fn main() -> Result<()> {
                         let _ = s.runtime.ack_workflow_wait(&run_id);
                     }
                     Err(error) => eprintln!("恢复 Agent 后续分支失败: {error}"),
+                }
+            }
+            let waiting: Vec<(String, String)> = s
+                .data
+                .works
+                .iter()
+                .filter_map(|work| {
+                    work.subflow_wait
+                        .as_ref()
+                        .map(|wait| (work.uid.clone(), wait.workflow_uid.clone()))
+                })
+                .collect();
+            for (parent_uid, target_uid) in waiting {
+                let child_done = s
+                    .data
+                    .works
+                    .iter()
+                    .find(|work| work.uid == target_uid)
+                    .is_none_or(|work| {
+                        !work.running
+                            && work.pending.is_none()
+                            && work.pending_agents.is_empty()
+                            && work.subflow_wait.is_none()
+                    });
+                if !child_done {
+                    continue;
+                }
+                if let Err(error) =
+                    runner::resume_subflow(&mut s, worker.clone(), &parent_uid)
+                {
+                    eprintln!("恢复子工作流后续分支失败: {error}");
                 }
             }
         }
@@ -2673,6 +2791,15 @@ utun4: flags=8051
         )
         .unwrap();
         assert!(data.works[0].graph.validate(true).is_ok());
+        let kinds: Vec<&str> = data.works[0]
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.kind.as_str())
+            .collect();
+        assert!(kinds.contains(&"pull"));
+        assert!(kinds.contains(&"query"));
+        assert!(!kinds.contains(&"issue"));
         assert!(!data.works[0].due(59));
         assert!(data.works[0].due(60));
         data.works.push(Work {

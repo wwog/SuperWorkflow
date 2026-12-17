@@ -243,18 +243,6 @@ export function CommunicationTest() {
                   <option value="neutral">中性</option>
                 </select>
               </label>
-              <label>
-                行为
-                <select
-                  value={action.behavior}
-                  onChange={(e) =>
-                    updateTestAction(index, { behavior: e.target.value })
-                  }
-                >
-                  <option value="continue">继续下游</option>
-                  <option value="stop">结束流程</option>
-                </select>
-              </label>
               <button
                 type="button"
                 disabled={actions.length <= 1}

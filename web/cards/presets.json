@@ -31,7 +31,7 @@
       },
       {
         "id": "reject",
-        "label": "拒绝并结束",
+        "label": "拒绝",
         "style": "danger",
         "behavior": "stop"
       }
@@ -43,7 +43,7 @@
     "theme": "light",
     "center": false,
     "interactive": true,
-    "html": "<div class='sw-row'><small>{runtime.datetime}</small><small>{workflow.project}</small></div>\n{{#each issues}}<section class='sw-issue'><div class='sw-row'><code><a href='{issue.url}'>{issue.id}</a></code><span class='sw-badge sw-warning'>{issue.status}</span><span class='sw-badge sw-info'>{issue.priority}</span><small>{issue.owner}</small></div><h3><a href='{issue.url}'>{issue.title}</a></h3><p class='sw-description'>{issue.description}</p></section>{{/each}}\n<small>修复后自动合并，忽略则结束流程。</small>",
+    "html": "<div class='sw-row'><small>{runtime.datetime}</small><small>{workflow.project}</small></div>\n{{#each issues}}<section class='sw-issue'><div class='sw-row'><code><a href='{issue.url}'>{issue.id}</a></code><span class='sw-badge sw-warning'>{issue.status}</span><span class='sw-badge sw-info'>{issue.priority}</span><small>{issue.owner}</small></div><h3><a href='{issue.url}'>{issue.title}</a></h3><p class='sw-description'>{issue.description}</p></section>{{/each}}\n<small>修复后自动合并；后续节点可根据 card.action 决定处理分支。</small>",
     "actions": [
       {
         "id": "repair",

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../app/context";
-import { contracts } from "../workflow/connections";
+import { contextName } from "../workflow/connections";
 import { request } from "../shared/request";
 import { CardPreview } from "./CardPreview";
 import { MemberPicker } from "./MemberPicker";
@@ -36,6 +36,14 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
     ["bash", /\{bash\./],
     ["repair", /\{repair\./],
     ["prompt", /\{prompt\}/],
+    ["pull", /\{pull\./],
+    ["query", /\{query\./],
+    ["workflowCall", /\{workflowCall\./],
+    ["card", /\{card\./],
+    [
+      "iteration",
+      /\{(?:item|current|iteration[.}]|count\})|item\.|iteration\./,
+    ],
   ].filter(([key, pattern]) => !available.has(key) && pattern.test(body));
   const update = (patch) => write(JSON.stringify({ ...model, ...patch }));
   const updateAction = (index, patch) =>
@@ -106,7 +114,7 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
       {fields.length > 0 && missing.length > 0 && (
         <p className="warn">
           部分路径没有经过
-          {missing.map(([kind]) => contracts[kind].name).join("、")}
+          {missing.map(([kind]) => contextName(kind)).join("、")}
           ，相关变量可能为空。可改用通用通知。
         </p>
       )}
@@ -160,7 +168,8 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
         </label>
         {model.interactive && (
           <small className="fieldHint">
-            发送后等待按钮回复，首个有效操作决定继续或结束流程。
+            发送后等待按钮回复；响应动作会写入 {"{card.action}"} /{" "}
+            {"{card.label}"} / {"{card.actor}"}，流程沿下一步继续，由后续条件节点决定分支。
           </small>
         )}
       </section>
@@ -331,7 +340,8 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
             <p className="fieldHint">
               使用 {"{{#each issues}} … {{/each}}"} 遍历问题，循环内使用{" "}
               {"{issue.title}"}。旧版 {"{bug.title}"} 和 {"{bugs[0].title}"}{" "}
-              仍然兼容。
+              仍然兼容。迭代器内 issues 只包含当前项，也可直接引用{" "}
+              {"{item}"} 与 {"{iteration.number}"}。
             </p>
           </div>
         </details>
@@ -389,18 +399,6 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
                       <option value="neutral">中性</option>
                     </select>
                   </label>
-                  <label>
-                    工作流行为
-                    <select
-                      value={action.behavior}
-                      onChange={(event) =>
-                        updateAction(index, { behavior: event.target.value })
-                      }
-                    >
-                      <option value="continue">继续下游</option>
-                      <option value="stop">结束流程</option>
-                    </select>
-                  </label>
                   <button
                     type="button"
                     disabled={model.actions.length <= 1}
@@ -434,8 +432,9 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
                 添加按钮
               </button>
               <p className="fieldHint">
-                操作会在原会话公开回复。每个按钮可配置动作
-                ID、样式和工作流行为，24 小时超时后自动结束等待。
+                操作会在原会话公开回复。每个按钮的 ID 会进入{" "}
+                {"{card.action}"}，在后续条件节点中定义为哪个动作走哪个分支；24
+                小时超时记为 timeout 并继续下游。
               </p>
             </div>
           </details>

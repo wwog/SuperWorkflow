@@ -2,7 +2,118 @@ use super::*;
 use chrono::{Datelike, Local};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-pub const VERSION: &str = "superworkflow.node-data/1";
+pub const VERSION: &str = "superworkflow.node-data/3";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryConfig {
+    pub statuses: Vec<String>,
+    pub scope: String,
+    pub owner_mode: String,
+    pub owner: String,
+    pub title: String,
+    pub issue_type: String,
+    pub limit: u32,
+    pub order: String,
+    pub skip_repaired: bool,
+    pub empty_continue: bool,
+}
+
+impl Default for QueryConfig {
+    fn default() -> Self {
+        Self {
+            statuses: Vec::new(),
+            scope: "all".into(),
+            owner_mode: "all".into(),
+            owner: String::new(),
+            title: String::new(),
+            issue_type: String::new(),
+            limit: 50,
+            order: "modified_desc".into(),
+            skip_repaired: false,
+            empty_continue: false,
+        }
+    }
+}
+
+pub fn parse_query_config(text: &str) -> Result<QueryConfig> {
+    let config: QueryConfig = if text.trim().is_empty() {
+        QueryConfig::default()
+    } else {
+        serde_json::from_str(text).context("查库筛选配置必须是 JSON 对象")?
+    };
+    ensure!(
+        matches!(
+            config.scope.as_str(),
+            "all"
+                | "pulled_new"
+                | "pulled_changed"
+                | "today_new"
+                | "today_status"
+                | "today_repaired"
+        ),
+        "不支持的查库范围"
+    );
+    ensure!(
+        matches!(
+            config.owner_mode.as_str(),
+            "all" | "current" | "unassigned" | "name"
+        ),
+        "不支持的处理人筛选方式"
+    );
+    ensure!(
+        config.owner_mode != "name" || !config.owner.trim().is_empty(),
+        "指定处理人筛选需要填写处理人"
+    );
+    ensure!(
+        (1..=200).contains(&config.limit),
+        "查库数量上限需为 1 到 200"
+    );
+    ensure!(
+        matches!(
+            config.order.as_str(),
+            "modified_desc" | "created_desc" | "first_seen_desc"
+        ),
+        "不支持的排序方式"
+    );
+    ensure!(
+        config.statuses.len() <= 50
+            && config
+                .statuses
+                .iter()
+                .all(|status| !status.trim().is_empty() && status.len() <= 128),
+        "状态筛选格式无效"
+    );
+    ensure!(
+        config.title.len() <= 200 && config.issue_type.len() <= 64,
+        "标题或事项类型筛选过长"
+    );
+    Ok(config)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowCallConfig {
+    pub workflow_uid: String,
+}
+
+pub fn parse_workflow_call(text: &str) -> Result<WorkflowCallConfig> {
+    let trimmed = text.trim();
+    let config: WorkflowCallConfig = if trimmed.is_empty() {
+        WorkflowCallConfig::default()
+    } else if trimmed.starts_with('{') {
+        serde_json::from_str(trimmed).context("工作流调用配置必须是 JSON 对象")?
+    } else {
+        WorkflowCallConfig {
+            workflow_uid: trimmed.to_owned(),
+        }
+    };
+    ensure!(
+        !config.workflow_uid.trim().is_empty() && config.workflow_uid.len() <= 128,
+        "请选择要调用的工作流"
+    );
+    Ok(config)
+}
 
 const BUG_FIELDS: [&str; 15] = [
     "id",
@@ -65,6 +176,39 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
     });
     json!({
         "schema": VERSION,
+        "pipeline": {
+            "taskId": task_id,
+            "startedAt": if started == 0 { at.timestamp() as u64 } else { started },
+            "status": "running",
+            "current": Value::Null,
+            "lastStep": Value::Null,
+        },
+        "pull": {
+            "source": flow.source,
+            "project": flow.project,
+            "syncedAt": 0,
+            "total": 0,
+            "inserted": 0,
+            "updated": 0,
+            "events": 0,
+            "baseline": false,
+            "insertedIds": [],
+            "changedIds": [],
+            "insertedItems": [],
+            "changedItems": [],
+        },
+        "query": {
+            "scope": "all",
+            "source": flow.source,
+            "project": flow.project,
+            "total": 0,
+            "count": 0,
+            "limit": 0,
+            "generatedAt": 0,
+            "statuses": {},
+            "owners": {},
+        },
+        "workflowCall": Value::Null,
         "workflow": {
             "name": flow.name,
             "source": flow.source,
@@ -90,7 +234,104 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
             "timedOut": false,
             "truncated": false,
         },
+        "card": Value::Null,
+        "send": {
+            "interactive": false,
+            "status": "idle",
+            "cardId": "",
+            "action": "",
+            "label": "",
+            "behavior": "",
+            "actor": "",
+            "respondedAt": 0,
+        },
     })
+}
+
+pub fn initial_context(flow: &Flow, task_id: &str, started: u64, event: &str) -> Value {
+    let at = Local::now();
+    let mut data = base(flow, task_id, started, &at);
+    if !event.is_empty() {
+        data["workflow"]["event"] = json!(event);
+    }
+    data
+}
+
+// The runtime context is intentionally an open JSON object. Nodes may add any
+// keys they need; refreshing execution metadata must never discard them.
+pub fn refresh_context(data: &mut Value, flow: &Flow, task_id: &str, started: u64, event: &str) {
+    if !data.is_object() {
+        *data = initial_context(flow, task_id, started, event);
+    }
+    let at = Local::now();
+    let fresh = base(flow, task_id, started, &at);
+    let obj = data.as_object_mut().expect("context object");
+    obj.insert("schema".into(), json!(VERSION));
+    for key in [
+        "issue",
+        "issues",
+        "check",
+        "prompt",
+        "injectPrompt",
+        "repair",
+        "bash",
+        "pipeline",
+        "pull",
+        "query",
+        "workflowCall",
+        "card",
+        "send",
+    ] {
+        obj.entry(key).or_insert_with(|| fresh[key].clone());
+    }
+    for (key, value) in fresh["runtime"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        obj.entry("runtime")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("runtime object")
+            .insert(key.clone(), value.clone());
+    }
+    let issue_key = obj
+        .get("issue")
+        .and_then(|issue| issue.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(flow.id.as_str())
+        .to_owned();
+    let workflow = obj
+        .entry("workflow")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("workflow object");
+    for key in ["name", "source", "project"] {
+        workflow.insert(key.into(), fresh["workflow"][key].clone());
+    }
+    if !event.is_empty() {
+        workflow.insert("event".into(), json!(event));
+    }
+    workflow.insert("issueKey".into(), json!(issue_key));
+    let pipeline = obj
+        .entry("pipeline")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("pipeline object");
+    pipeline
+        .entry("taskId")
+        .or_insert_with(|| json!(task_id));
+    pipeline.entry("startedAt").or_insert_with(|| {
+        json!(if started == 0 {
+            at.timestamp() as u64
+        } else {
+            started
+        })
+    });
+    pipeline.entry("status").or_insert_with(|| json!("running"));
+    pipeline.entry("current").or_insert(Value::Null);
+    pipeline.entry("lastStep").or_insert(Value::Null);
 }
 
 pub fn normalize_bug(raw: &Value) -> Value {
@@ -106,6 +347,16 @@ pub fn normalize_bug(raw: &Value) -> Value {
         );
     }
     Value::Object(out)
+}
+
+fn normalized_item(raw: &Value) -> Value {
+    let mut out = normalize_bug(raw);
+    if let (Some(target), Some(source)) = (out.as_object_mut(), raw.as_object()) {
+        for (key, value) in source {
+            target.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    out
 }
 
 pub fn normalize_check(raw: &Value) -> Value {
@@ -311,7 +562,11 @@ fn diff_value(
     changed: &mut BTreeSet<String>,
     removed: &mut BTreeSet<String>,
 ) {
-    if before == after || path == "runtime.generatedAt" {
+    if before == after
+        || path == "runtime.generatedAt"
+        || path == "pipeline"
+        || path.starts_with("pipeline.")
+    {
         return;
     }
     if before.is_null() {
@@ -404,6 +659,130 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
             data["issues"] = json!([bug]);
             data["workflow"]["event"] = json!("新增");
             data["workflow"]["issueKey"] = json!("DEMO-1");
+        }
+        "pull" => {
+            let first = sample_issue(&flow.source, &flow.project);
+            let mut second = first.clone();
+            second["id"] = json!("DEMO-2");
+            second["title"] = json!("保存后列表没有更新");
+            data["pull"] = json!({
+                "source": flow.source,
+                "project": flow.project,
+                "syncedAt": now(),
+                "total": 120,
+                "inserted": 2,
+                "updated": 1,
+                "events": 3,
+                "baseline": false,
+                "insertedIds": ["DEMO-1", "DEMO-2"],
+                "changedIds": ["DEMO-1", "DEMO-2", "DEMO-3"],
+                "insertedItems": [first.clone(), second.clone()],
+                "changedItems": [first, second],
+            });
+        }
+        "query" => {
+            let first = sample_issue(&flow.source, &flow.project);
+            let mut second = first.clone();
+            second["id"] = json!("DEMO-2");
+            second["title"] = json!("保存后列表没有更新");
+            second["owner"] = json!("未分配");
+            let issues = json!([first, second]);
+            data["issue"] = issues[0].clone();
+            data["issues"] = issues.clone();
+            data["workflow"]["issueKey"] = issues[0]["id"].clone();
+            data["query"] = json!({
+                "scope": "all",
+                "source": flow.source,
+                "project": flow.project,
+                "total": 2,
+                "count": 2,
+                "limit": 50,
+                "generatedAt": now(),
+                "statuses": {"new": 2},
+                "owners": {"小林": 1, "未分配": 1},
+            });
+        }
+        "iterator" => {
+            let source = node.text.trim().trim_matches(|c| c == '{' || c == '}');
+            let source = if source.is_empty() { "issues" } else { source };
+            if let Ok(items) = iterable(data, source)
+                && let Some(item) = items.first()
+            {
+                data["item"] = item.clone();
+                data["current"] = item.clone();
+                data["iteration"] = json!({
+                    "index": 0,
+                    "number": 1,
+                    "count": items.len(),
+                    "first": true,
+                    "last": items.len() == 1,
+                    "source": source,
+                });
+                if item.get("id").is_some() && item.get("title").is_some() {
+                    data["issue"] = item.clone();
+                    data["issues"] = json!([item]);
+                    data["workflow"]["issueKey"] = item["id"].clone();
+                }
+            }
+        }
+        "set" => {
+            if let Ok(assignments) = parse_assignments(&node.text) {
+                let _ = apply_assignments(data, &assignments);
+            }
+        }
+        "workflow" => {
+            data["workflowCall"] = json!({
+                "workflowUid": "DEMO-WORKFLOW",
+                "workflowName": "示例子工作流",
+                "taskId": "CHILD-TASK",
+                "state": "hit",
+                "message": "子工作流完成",
+                "at": now(),
+                "output": {
+                    "repair": data["repair"],
+                    "issue": data["issue"],
+                },
+            });
+        }
+        "send" => {
+            let interactive = serde_json::from_str::<Value>(&node.text)
+                .ok()
+                .and_then(|value| value["interactive"].as_bool())
+                .unwrap_or(false);
+            if interactive {
+                let card = json!({
+                    "cardId": "DEMO-CARD",
+                    "taskId": "PREVIEW-TASK",
+                    "action": "confirm",
+                    "label": "确认",
+                    "behavior": "continue",
+                    "actor": "示例操作人",
+                    "at": now(),
+                });
+                data["card"] = card.clone();
+                data["send"] = json!({
+                    "interactive": true,
+                    "status": "responded",
+                    "cardId": "DEMO-CARD",
+                    "action": "confirm",
+                    "label": "确认",
+                    "behavior": "continue",
+                    "actor": "示例操作人",
+                    "respondedAt": now(),
+                });
+            } else {
+                data["card"] = Value::Null;
+                data["send"] = json!({
+                    "interactive": false,
+                    "status": "sent",
+                    "cardId": "",
+                    "action": "",
+                    "label": "",
+                    "behavior": "",
+                    "actor": "",
+                    "respondedAt": 0,
+                });
+            }
         }
         "check" => data["check"] = sample_check(success),
         "transition" if !node.text.trim().is_empty() => {
@@ -504,6 +883,53 @@ fn ordered_nodes<'a>(
     (ordered, immediate)
 }
 
+fn node_produces(kind: &str, text: &str) -> bool {
+    matches!(
+        kind,
+        "timer"
+            | "pull"
+            | "query"
+            | "issue"
+            | "iterator"
+            | "check"
+            | "bash"
+            | "repair"
+            | "prompt"
+            | "transition"
+            | "workflow"
+            | "send"
+            | "set"
+    ) || (kind == "condition" && !text.trim().is_empty())
+}
+
+fn produced_snapshot(kind: &str, text: &str, before: &Value, after: &Value) -> Value {
+    if !node_produces(kind, text) {
+        return json!({});
+    }
+    if kind == "timer" {
+        return json!({
+            "workflow": after["workflow"],
+            "runtime": after["runtime"],
+        });
+    }
+    let delta = diff(before, after);
+    let mut keys = BTreeSet::new();
+    for group in ["added", "changed", "removed"] {
+        for path in delta[group].as_array().into_iter().flatten() {
+            if let Some(path) = path.as_str()
+                && let Some(key) = path.split('.').next()
+            {
+                keys.insert(key.to_owned());
+            }
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for key in keys {
+        out.insert(key.clone(), after.get(&key).cloned().unwrap_or(Value::Null));
+    }
+    Value::Object(out)
+}
+
 fn field(path: &str, kind: &str, description: &str, example: &str, availability: &str) -> Value {
     json!({
         "path": path,
@@ -601,6 +1027,237 @@ fn fields() -> Vec<Value> {
             "base",
         ),
         field(
+            "pipeline.status",
+            "string",
+            "管线执行状态：running、pending、pending_agent、completed 或 error",
+            "running",
+            "base",
+        ),
+        field(
+            "pipeline.current",
+            "object | null",
+            "当前正在执行的节点与迭代上下文",
+            "对象",
+            "base",
+        ),
+        field(
+            "pipeline.lastStep",
+            "object | null",
+            "最近一个 step 的输入、输出、分支与差值",
+            "对象",
+            "base",
+        ),
+        field(
+            "pull.syncedAt",
+            "number",
+            "本次增量拉取完成时间（Unix 秒）",
+            "1765854600",
+            "pull",
+        ),
+        field(
+            "pull.total",
+            "number",
+            "项目当前在数据库中的事项总数",
+            "120",
+            "pull",
+        ),
+        field(
+            "pull.inserted",
+            "number",
+            "本次拉取新写入数据库的事项数量，即数据库口径的新增",
+            "2",
+            "pull",
+        ),
+        field(
+            "pull.updated",
+            "number",
+            "本次拉取状态发生变化的事项数量",
+            "1",
+            "pull",
+        ),
+        field(
+            "pull.baseline",
+            "boolean",
+            "是否为本项目首次建立数据库基线",
+            "false",
+            "pull",
+        ),
+        field(
+            "pull.insertedIds",
+            "string[]",
+            "本次新写入数据库的事项编号",
+            r#"["BUG-1","BUG-2"]"#,
+            "pull",
+        ),
+        field(
+            "pull.changedIds",
+            "string[]",
+            "本次新增或状态发生变化的事项编号",
+            r#"["BUG-1","BUG-2"]"#,
+            "pull",
+        ),
+        field(
+            "pull.insertedItems",
+            "Issue[]",
+            "本次新写入数据库的事项详情（最多 50 条）",
+            "数组",
+            "pull",
+        ),
+        field(
+            "pull.changedItems",
+            "Issue[]",
+            "本次新增或状态变化的事项详情（最多 50 条）",
+            "数组",
+            "pull",
+        ),
+        field(
+            "query.scope",
+            "string",
+            "本次查库范围：all、pulled_new、pulled_changed、today_new、today_status 或 today_repaired",
+            "pulled_new",
+            "query",
+        ),
+        field(
+            "query.total",
+            "number",
+            "筛选命中数量（截断前）",
+            "8",
+            "query",
+        ),
+        field(
+            "query.count",
+            "number",
+            "实际输出到 issues 的事项数量",
+            "5",
+            "query",
+        ),
+        field(
+            "query.statuses",
+            "object",
+            "命中事项按状态统计的数量",
+            r#"{"new":3,"resolved":2}"#,
+            "query",
+        ),
+        field(
+            "query.owners",
+            "object",
+            "命中事项按处理人统计的数量",
+            r#"{"小林":2,"未分配":1}"#,
+            "query",
+        ),
+        field(
+            "query.generatedAt",
+            "number",
+            "本次查库时间（Unix 秒）",
+            "1765854600",
+            "query",
+        ),
+        field(
+            "workflowCall.workflowUid",
+            "string",
+            "被调用工作流的编号",
+            "工作流 UUID",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.workflowName",
+            "string",
+            "被调用工作流名称",
+            "自动修复子流程",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.taskId",
+            "string",
+            "子工作流本次运行的任务编号",
+            "任务 UUID",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.state",
+            "string",
+            "子工作流最终状态：hit、skip 或 error",
+            "hit",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.message",
+            "string",
+            "子工作流最终消息",
+            "运行完成",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.at",
+            "number",
+            "子工作流结束时间（Unix 秒）",
+            "1765854600",
+            "workflowCall",
+        ),
+        field(
+            "workflowCall.output",
+            "object",
+            "子流程返回并通过合并写回父上下文的字段",
+            "对象",
+            "workflowCall",
+        ),
+        field(
+            "send.interactive",
+            "boolean",
+            "本次发送是否为等待按钮响应的交互卡片",
+            "true",
+            "send",
+        ),
+        field(
+            "send.status",
+            "string",
+            "发送状态：sent、waiting 或 responded",
+            "responded",
+            "send",
+        ),
+        field(
+            "send.cardId",
+            "string",
+            "交互卡片的消息标识",
+            "卡片 UUID",
+            "send",
+        ),
+        field(
+            "card.action",
+            "string",
+            "用户点击按钮的动作标识，供后续条件节点分支，例如 confirm、reject、timeout",
+            "confirm",
+            "card",
+        ),
+        field(
+            "card.label",
+            "string",
+            "用户点击按钮的显示文字",
+            "确认",
+            "card",
+        ),
+        field(
+            "card.actor",
+            "string",
+            "响应卡片操作的用户标识",
+            "操作人",
+            "card",
+        ),
+        field(
+            "card.behavior",
+            "string",
+            "按钮配置的原始行为元数据；发送节点不会据此自动结束流程",
+            "continue",
+            "card",
+        ),
+        field(
+            "card.at",
+            "number",
+            "卡片响应时间（Unix 秒）",
+            "1765854600",
+            "card",
+        ),
+        field(
             "count",
             "number",
             "当前问题列表数量，等同 issues 的长度",
@@ -620,6 +1277,62 @@ fn fields() -> Vec<Value> {
             "规范化的问题列表，可配合 each 循环",
             "数组",
             "issue",
+        ),
+        field(
+            "item",
+            "any",
+            "迭代器当前项；迭代 issues 时同时更新 issue 与 issues",
+            "对象或基础值",
+            "iteration",
+        ),
+        field(
+            "current",
+            "any",
+            "当前迭代项的通用别名",
+            "对象或基础值",
+            "iteration",
+        ),
+        field(
+            "iteration.index",
+            "number",
+            "从 0 开始的迭代下标",
+            "0",
+            "iteration",
+        ),
+        field(
+            "iteration.number",
+            "number",
+            "从 1 开始的迭代序号",
+            "1",
+            "iteration",
+        ),
+        field(
+            "iteration.count",
+            "number",
+            "本次迭代的总项数",
+            "2",
+            "iteration",
+        ),
+        field(
+            "iteration.first",
+            "boolean",
+            "是否为首项",
+            "true",
+            "iteration",
+        ),
+        field(
+            "iteration.last",
+            "boolean",
+            "是否为末项",
+            "false",
+            "iteration",
+        ),
+        field(
+            "iteration.source",
+            "string",
+            "迭代器读取的数组表达式",
+            "issues",
+            "iteration",
         ),
     ];
     for key in BUG_FIELDS {
@@ -657,6 +1370,36 @@ fn fields() -> Vec<Value> {
             "issue",
         ));
     }
+    fields.extend([
+        field(
+            "issue.firstSeenAt",
+            "number",
+            "该事项首次写入本地数据库的时间（Unix 秒），即数据库口径的新增时间",
+            "1765854600",
+            "issue",
+        ),
+        field(
+            "issue.lastSeenAt",
+            "number",
+            "最近一次拉取看到该事项的时间（Unix 秒）",
+            "1765854600",
+            "issue",
+        ),
+        field(
+            "issue.repairedAt",
+            "number",
+            "本系统最近一次成功修复该事项的时间；未修复时为 0",
+            "0",
+            "issue",
+        ),
+        field(
+            "issue.lastStatusEventAt",
+            "number",
+            "本地数据库最近一次观察到状态变化的时间（Unix 秒）",
+            "1765854600",
+            "issue",
+        ),
+    ]);
     fields.extend([
         field(
             "check.ok",
@@ -839,19 +1582,48 @@ pub fn node_doc(kind: &str) -> Value {
         "issue" => {
             sections.push(json!({
                 "title": "读取并归一化问题",
-                "body": "从 TAPD 或 Jira 读取匹配事件后，服务端会补齐固定字段：id、title、description、status、owner、assets 等。自动扫描只处理负责人为当前登录账户或未分配负责人的事项；下游不需要判断看板品牌，字段始终为同一结构。",
+                "body": "每次扫描会一次取回最多 50 条匹配事件，全部写入 issues，并把首条同步到 issue。自动扫描只处理负责人为当前登录账户或未分配负责人的事项。后续可以直接用 {{#each issues}} 渲染整批卡片，也可以用迭代器逐项处理；不需要按下游节点类型切换批量或单条模式。",
                 "examples": [
                     doc_example("直接引用当前问题", "text", "{issue.id} · {issue.title}"),
-                    doc_example("遍历全部问题", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.owner}</p>{{/each}}")
+                    doc_example("一次卡片遍历全部问题", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.owner}</p>{{/each}}"),
+                    doc_example("接入迭代器后逐项发送", "text", "{iteration.number}/{iteration.count} · {issue.id} {issue.title}")
                 ]
             }));
-            "写入 issue（当前问题）与 issues（问题列表），并保留事件原因。"
+            "写入 issue（当前项）与 issues（完整批次），并保留事件原因。"
+        }
+        "pull" => {
+            sections.push(json!({
+                "title": "把看板增量同步到本地数据库",
+                "body": "拉取节点读取当前绑定项目的看板列表，与本地 SQLite 实际数据逐条比对：本地不存在的记录写入并记为新增，已有记录更新标题、处理人、状态等字段，状态变化写入事件表。它不筛选、不消费游标，也不修改 issues 上下文，只输出清晰的拉取摘要 pull。",
+                "examples": [
+                    doc_example("查看本次新增数量", "text", "本次新增 {pull.inserted} 条，状态变化 {pull.updated} 条"),
+                    doc_example("数据库当前总量", "text", "当前库内 {pull.total} 条事项")
+                ]
+            }));
+            "写入 pull 对象：syncedAt、total、inserted、updated、baseline、insertedIds、changedIds、insertedItems、changedItems。"
+        }
+        "query" => {
+            sections.push(json!({
+                "title": "只查询本地数据库并按条件筛选",
+                "body": "查询节点的数据内容只读取本地数据库，因此范围、状态和处理人统计稳定可复现；只有选择“当前账号”处理人模式时会读取一次登录账号别名用于身份匹配。范围支持数据库全部、本次拉取新增、本次拉取变化、今天首次入库、今天状态变化、今天已修复；还可按状态、处理人、标题、事项类型和数量上限筛选。输出写入 issues 与 issue，并生成按状态和处理人聚合的 query 摘要，适合全员日报和定期修复存量事项。",
+                "examples": [
+                    doc_example("今天新增了多少 bug", "html", "<h3>今日新增 · {query.count} 条</h3><p>{query.statuses.new} 条待处理</p>"),
+                    doc_example("接入迭代器", "text", "查询范围=本次拉取新增 → 迭代器（issues）→ 修复/通知"),
+                    doc_example("按处理人统计", "html", "{{#each issues}}<p>{issue.owner} · {issue.status} · {issue.title}</p>{{/each}}")
+                ]
+            }));
+            "写入 issue、issues 与 query 摘要（total、count、statuses、owners、generatedAt）。"
         }
         "condition" => {
             sections.push(json!({
                 "title": "只改变流程分支",
-                "body": "条件命中走“是”，未命中走“否”。若在设置中填写目标状态，会把 issues 筛成匹配项；原有字段结构保持不变。",
-                "examples": []
+                "body": "条件命中走“是”，未命中走“否”。设置普通状态名（如 resolved）时保留批量筛选语义；填写 {字段}、字段路径或比较表达式时直接基于任意 JSON 上下文判断，例如 {check.ok}、{issue.status} == resolved、{iteration.number} < 2。原有字段结构保持不变，仅可能过滤 issues。",
+                "examples": [
+                    doc_example("布尔字段", "text", "{check.ok}"),
+                    doc_example("字符串比较", "text", "{issue.status} != resolved"),
+                    doc_example("迭代边界", "text", "{iteration.number} < 2"),
+                    doc_example("卡片动作分支", "text", "{card.action} == repair")
+                ]
             }));
             "保持数据结构，可能过滤 issues。"
         }
@@ -866,10 +1638,44 @@ pub fn node_doc(kind: &str) -> Value {
             }));
             "写入 check 对象，包含状态、摘要、图标、错误与分组明细。"
         }
+        "iterator" => {
+            sections.push(json!({
+                "title": "逐项执行后续子流程",
+                "body": "迭代器读取上下文中的任意数组（默认 issues），沿「每项处理」出口执行后续流程。一条路径执行结束后自动推进下一项，全部完成后从「迭代完成」出口继续。迭代时 item/current 指向当前项，iteration.index、number、count、first、last 描述进度；迭代 issues 时 issue 与 issues 会收窄为当前缺陷。流程可以嵌套，也可以在迭代中暂停审批或等待 Agent，恢复后继续当前项。",
+                "examples": [
+                    doc_example("遍历缺陷", "text", "issues"),
+                    doc_example("遍历自检错误", "text", "check.errors"),
+                    doc_example("遍历自定义集合", "text", "report.items")
+                ]
+            }));
+            "提供 item、current 与 iteration 上下文；每项处理完成后再推进下一项。"
+        }
+        "set" => {
+            sections.push(json!({
+                "title": "向 JSON 上下文写入任意变量",
+                "body": "使用 JSON 对象定义赋值，键支持点分路径，字符串值支持 {字段} 模板。例如 {\"report.title\":\"{issue.id} {issue.title}\",\"retry\":2}。写入后的字段会直接出现在后续节点的 JSON 上下文与模板中。",
+                "examples": [
+                    doc_example("构造自定义结果", "json", "{\n  \"report.title\": \"{issue.id} {issue.title}\",\n  \"report.owner\": \"{issue.owner}\",\n  \"retry\": 2\n}"),
+                    doc_example("记录迭代位置", "json", "{\n  \"progress\": \"{iteration.number}/{iteration.count}\"\n}")
+                ]
+            }));
+            "把配置的 JSON 变量写入开放上下文，返回被修改的字段路径。"
+        }
+        "workflow" => {
+            sections.push(json!({
+                "title": "调用并等待另一个工作流",
+                "body": "工作流节点把当前完整 JSON 上下文作为输入，启动目标工作流的独立运行，并等待它完成；目标工作流可以正常包含审批、TMM 卡片、拉取、查库、迭代和 Agent 开发。目标工作流结束后，其业务上下文字段会合并回父流程，并写入 workflowCall 摘要（workflowUid、workflowName、taskId、state、message、output、at）。成功或跳过后走「完成」出口，失败走「失败」出口。被调用工作流及其子流程在运行期间不能被其他调用占用，且不能形成循环调用。",
+                "examples": [
+                    doc_example("读取子流程状态", "text", "子流程 {workflowCall.workflowName} · {workflowCall.state}"),
+                    doc_example("读取子流程输出", "text", "{workflowCall.output.repair.output}")
+                ]
+            }));
+            "调用子工作流；完成后合并其业务上下文，并写入 workflowCall 摘要。"
+        }
         "send" => {
             sections.push(json!({
                 "title": "用变量编写 22 型卡片",
-                "body": "可直接接在触发器、Bash 或任意有出口的节点后。模板正文使用 {字段路径} 插入变量。数组用 {{#each issues}}…{{/each}} 遍历，循环内用 {issue.title}。变量会按纯文本转义，不能注入脚本。",
+                "body": "发送卡片是独立操作节点，TMM 只是投递渠道。模板正文使用 {字段路径} 插入变量，数组用 {{#each issues}}…{{/each}} 遍历。交互卡片等待回复后只把动作写入 card 对象（action、label、actor、behavior、cardId、at）和 send 摘要，然后统一沿 out 出口继续；发送节点本身不再根据按钮行为结束流程，后续用条件节点按 {card.action} 定义分支，例如 {card.action} == repair 或 {card.action} == timeout。",
                 "examples": [
                     doc_example("通用通知 HTML", "html", "<h3>{workflow.name}</h3><p>{runtime.datetime}</p>"),
                     doc_example("命令结果 HTML", "html", "<p>{bash.status} · {bash.exitCode}</p><blockquote>{bash.stdout}</blockquote>"),
@@ -901,7 +1707,7 @@ pub fn node_doc(kind: &str) -> Value {
         "repair" => {
             sections.push(json!({
                 "title": "异步开发并在完成后自动续跑",
-                "body": "可在节点内独立选择 Agent、模型与思考程度；应用中的配置仅作为默认值。Agent 会消费上游修复提示词节点注入到 injectPrompt 的内容，在独立 Git worktree 中开发、测试并自动合并，不占用工作流扫描过程。成功后从「完成」分支继续，失败后从「错误」分支继续。非黑名单审批自动通过，命中默认或自定义黑名单时进入待审批；开启 TMM 后同步发送审批卡片。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
+                "body": "Agent 开发是独立的自成节点，包含自己的模型配置、隔离工作区、双向执行审批与完成回调；TMM 只是审批通信渠道之一，不依赖发送卡片节点。配合迭代器时可以为每一条缺陷依次执行修复并继续后续通知。成功后从「完成」分支继续，失败后从「错误」分支继续。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
                 "examples": [
                     doc_example("修复记录 Markdown", "markdown", "## {issue.id} {issue.title}\n\n状态：{repair.status}\n\n{repair.output}")
                 ]
@@ -911,18 +1717,18 @@ pub fn node_doc(kind: &str) -> Value {
         "transition" => {
             sections.push(json!({
                 "title": "更新当前问题状态",
-                "body": "状态流转成功后，服务端会同步更新 issue.status 与 issues 中对应项；配置处理人时同时更新 issue.owner 与 issues[].owner，后续节点读到的是流转后的状态和处理人。",
+                "body": "迭代中更新当前缺陷；迭代器外且存在多条事项时依次流转整批 issues，适合在一次统一批准后批量执行。成功后同步更新 issue、issues 中的对应项，配置处理人时同时更新 owner。",
                 "examples": []
             }));
             "更新 issue.status 与 issues 中对应项，配置处理人时同步更新 owner。"
         }
         "approval" => {
             sections.push(json!({
-                "title": "通过后继续",
-                "body": "审批节点暂停当前任务并保留上下文。通过后从“是”分支继续执行，原有数据保持不变。",
+                "title": "等待人工决定",
+                "body": "审批节点暂停当前任务并保留完整 JSON 上下文及迭代位置。通过后走「审批通过」分支，拒绝后走「拒绝」分支；如果拒绝出口没有连线且位于迭代器中，则跳过当前项并继续下一项。审批说明支持 {字段} 模板。",
                 "examples": []
             }));
-            "保持上下文，不增加字段。"
+            "保持上下文与迭代栈，不增加字段。"
         }
         "note" => {
             sections.push(json!({
@@ -969,17 +1775,33 @@ pub fn node_doc(kind: &str) -> Value {
     }
     if kind == "issue" {
         tips.push("自动扫描仅处理处理人为当前登录账户或处理人为空的事项；手动选择事项不受此限制。");
+        tips.push("迭代器外可直接用 {{#each issues}} 在卡片中展示整批事项，并用一次操作统一批准后续流程。");
+    }
+    if kind == "pull" {
+        tips.push("拉取只更新本地数据库并输出 pull 摘要；要得到 issues，请继续连接查库筛选节点。");
+        tips.push("本地不存在的记录记为新增；已存在记录只更新快照并记录状态变化。");
+    }
+    if kind == "query" {
+        tips.push("事项内容和统计只取决于当前本地数据库与筛选配置；“当前账号”模式只额外解析登录账号别名。");
+        tips.push("“本次拉取新增”读取上游 pull.insertedIds；“今天状态变化”按数据库观察到变化的时间统计。");
     }
     if kind == "bash" {
         tips.push("Bash 命令拥有服务端工作目录的进程权限，请只配置可信命令。");
         tips.push("命令超时范围为 1 到 600 秒，默认 60 秒；超时会终止整个进程组。");
-        tips.push("命令不会替换 {字段} 模板；请使用 $SW_ISSUE_ID 等环境变量读取上下文。");
+        tips.push("命令不会替换 {字段} 模板；请使用 $SW_ISSUE_ID、$SW_ITEM 或 $SW_CONTEXT 读取完整 JSON 上下文。");
     }
     if kind == "prompt" {
         tips.push("提示词会沿当前执行分支传递给后续 Agent 开发节点，不会触发模型调用。");
     }
     if kind == "repair" {
         tips.push("节点内选择优先；未选择时回退到应用中的默认 Agent、模型与思考程度。");
+    }
+    if kind == "iterator" {
+        tips.push("每项路径执行完后自动推进下一项；路径没有后续连线就表示当前项结束。");
+        tips.push("迭代器内暂停审批或等待 Agent 不会丢失进度，恢复后继续当前项。");
+    }
+    if kind == "set" {
+        tips.push("字符串值会渲染 {字段} 模板，非字符串值按 JSON 原样写入。");
     }
     json!({
         "kind": kind,
@@ -1059,8 +1881,36 @@ pub fn preview(
     }
     let mut output_data = input_data.clone();
     apply_sample(&work.flow, &mut output_data, target, success);
-    let produces = !graph::CONTRACTS[&target.kind].provides.is_empty()
-        || matches!(target.kind.as_str(), "timer" | "condition" | "transition");
+    let produced = if target.kind == "condition" && target.text.trim().is_empty() {
+        json!({})
+    } else {
+        produced_snapshot(&target.kind, &target.text, &input_data, &output_data)
+    };
+    let produces = node_produces(&target.kind, &target.text)
+        && (target.kind == "timer"
+            || produced
+                .as_object()
+                .is_some_and(|value| !value.is_empty()));
+    let output_fields = fields_for(&ctx.output);
+    let produced_fields: Vec<Value> = if produces {
+        let keys: BTreeSet<&str> = produced
+            .as_object()
+            .into_iter()
+            .flat_map(|value| value.keys().map(String::as_str))
+            .collect();
+        output_fields
+            .iter()
+            .filter(|field| {
+                field["path"]
+                    .as_str()
+                    .and_then(|path| path.split('.').next())
+                    .is_some_and(|key| keys.contains(key))
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut card = Value::Null;
     if let Some(text) = template
         && target.kind == "send"
@@ -1095,7 +1945,11 @@ pub fn preview(
         },
         "outputs": {
             "produces": produces,
-            "fields": fields_for(&ctx.output),
+            "fields": produced_fields,
+            "data": if produces { produced } else { json!({}) },
+        },
+        "context": {
+            "fields": output_fields,
             "data": output_data,
         },
         "card": card,
@@ -1178,7 +2032,7 @@ fn legacy_issues(data: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(normalize_bug)
+        .map(normalized_item)
         .collect();
     if issues.is_empty() && data["check"].is_object() {
         vec![legacy_check_bug(&data["check"])]
@@ -1284,6 +2138,95 @@ pub fn resolve_expr(expr: &str, data: &Value, current: Option<&Value>) -> Result
     lookup(data, &path_parts(expr)?)
 }
 
+pub fn validate_expr(expr: &str) -> Result<()> {
+    let expr = expr.trim().trim_matches(|c| c == '{' || c == '}');
+    ensure!(!expr.is_empty(), "表达式不能为空");
+    ensure!(expr.len() <= 256, "表达式过长");
+    path_parts(expr)?;
+    Ok(())
+}
+
+pub fn iterable(data: &Value, expr: &str) -> Result<Vec<Value>> {
+    let expr = expr.trim().trim_matches(|c| c == '{' || c == '}');
+    if expr.is_empty() || expr == "issues" {
+        let items = data["issues"].as_array().cloned().unwrap_or_default();
+        return Ok(items.into_iter().map(|item| normalized_item(&item)).collect());
+    }
+    if expr == "bugs" {
+        return Ok(legacy_issues(data));
+    }
+    let value = resolve_expr(expr, data, None)?;
+    value
+        .as_array()
+        .cloned()
+        .with_context(|| format!("{expr} 不是可遍历的数组"))
+}
+
+pub fn parse_assignments(text: &str) -> Result<Value> {
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    let value: Value = serde_json::from_str(text).context("变量配置必须是 JSON 对象")?;
+    let map = value.as_object().context("变量配置必须是 JSON 对象")?;
+    for key in map.keys() {
+        let parts = path_parts(key)?;
+        ensure!(
+            parts.iter().all(|part| part.parse::<usize>().is_err()),
+            "赋值路径不能使用数组下标：{key}"
+        );
+    }
+    Ok(value)
+}
+
+fn render_value(value: &Value, data: &Value) -> Result<Value> {
+    match value {
+        Value::String(text) => Ok(json!(render_template(text, data, None)?)),
+        Value::Array(items) => Ok(Value::Array(
+            items
+                .iter()
+                .map(|item| render_value(item, data))
+                .collect::<Result<Vec<_>>>()?,
+        )),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, value) in map {
+                out.insert(key.clone(), render_value(value, data)?);
+            }
+            Ok(Value::Object(out))
+        }
+        _ => Ok(value.clone()),
+    }
+}
+
+fn assign_path(data: &mut Value, parts: &[String], value: Value) -> Result<()> {
+    let Some((head, tail)) = parts.split_first() else {
+        bail!("赋值路径不能为空");
+    };
+    let object = data.as_object_mut().context("上下文不是 JSON 对象")?;
+    if tail.is_empty() {
+        object.insert(head.clone(), value);
+        return Ok(());
+    }
+    let next = object
+        .entry(head.clone())
+        .or_insert_with(|| json!({}));
+    if !next.is_object() {
+        *next = json!({});
+    }
+    assign_path(next, tail, value)
+}
+
+pub fn apply_assignments(data: &mut Value, assignments: &Value) -> Result<Vec<String>> {
+    let map = assignments.as_object().context("变量配置必须是 JSON 对象")?;
+    let mut changed = Vec::new();
+    for (path, value) in map {
+        let rendered = render_value(value, data)?;
+        assign_path(data, &path_parts(path)?, rendered)?;
+        changed.push(path.clone());
+    }
+    Ok(changed)
+}
+
 pub fn interpolate(text: &str, data: &Value, current: Option<&Value>) -> Result<String> {
     let mut out = String::new();
     let mut rest = text;
@@ -1296,6 +2239,94 @@ pub fn interpolate(text: &str, data: &Value, current: Option<&Value>) -> Result<
     }
     out.push_str(rest);
     Ok(out)
+}
+
+fn operand(raw: &str, data: &Value, left: bool) -> Result<Value> {
+    let text = raw.trim();
+    if text.starts_with('{') && text.ends_with('}') {
+        let expr = &text[1..text.len() - 1];
+        return resolve_expr(expr.trim(), data, None);
+    }
+    if left && (text.contains('.') || text.contains('[')) {
+        return resolve_expr(text, data, None);
+    }
+    let unquoted = if (text.starts_with('"') && text.ends_with('"'))
+        || (text.starts_with('\'') && text.ends_with('\''))
+    {
+        &text[1..text.len() - 1]
+    } else {
+        text
+    };
+    match unquoted {
+        "true" => Ok(json!(true)),
+        "false" => Ok(json!(false)),
+        "null" => Ok(Value::Null),
+        _ => {
+            if let Ok(number) = unquoted.parse::<i64>() {
+                Ok(json!(number))
+            } else if let Ok(number) = unquoted.parse::<f64>() {
+                Ok(json!(number))
+            } else {
+                Ok(json!(unquoted))
+            }
+        }
+    }
+}
+
+fn numeric(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(value) => !value.is_empty() && value != "false" && value != "0",
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
+    }
+}
+
+pub fn evaluate_condition(text: &str, data: &Value) -> Result<Option<bool>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    for operator in ["==", "!=", ">=", "<=", ">", "<"] {
+        if let Some((left, right)) = text.split_once(operator) {
+            let left = operand(left, data, true)?;
+            let right = operand(right, data, false)?;
+            let result = match operator {
+                "==" => left == right || value_text(&left) == value_text(&right),
+                "!=" => left != right && value_text(&left) != value_text(&right),
+                ">" | ">=" | "<" | "<=" => {
+                    let (Some(a), Some(b)) = (numeric(&left), numeric(&right)) else {
+                        return Ok(Some(false));
+                    };
+                    match operator {
+                        ">" => a > b,
+                        ">=" => a >= b,
+                        "<" => a < b,
+                        "<=" => a <= b,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            return Ok(Some(result));
+        }
+    }
+    if (text.starts_with('{') && text.ends_with('}'))
+        || text.contains('.')
+        || text.contains('[')
+    {
+        let value = operand(text, data, true)?;
+        return Ok(Some(truthy(&value)));
+    }
+    Ok(None)
 }
 
 pub fn find_each(text: &str) -> Option<(usize, usize, String, String)> {
@@ -1335,7 +2366,7 @@ pub fn array_items(data: &Value, name: &str) -> Result<Vec<Value>> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(normalize_bug)
+                .map(normalized_item)
                 .collect::<Vec<_>>()
         )
     } else {
@@ -1595,16 +2626,63 @@ mod tests {
     }
 
     #[test]
+    fn preview_exposes_input_output_and_context_for_every_node() {
+        let flow = Flow {
+            source: "tapd".into(),
+            project: "P1".into(),
+            ..Default::default()
+        };
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"q","kind":"query","x":0,"y":0,"text":"{}"},
+                {"id":"n","kind":"note","x":260,"y":0,"text":""}
+            ],
+            "edges": [{"source":"q","target":"n","port":"out"}]
+        }))
+        .unwrap();
+        let work = Work {
+            uid: "w".into(),
+            flow,
+            graph,
+            ..Default::default()
+        };
+        let query = preview(&work, Some("q"), None, None, None).unwrap();
+        assert_eq!(query["outputs"]["produces"], true);
+        assert_eq!(query["outputs"]["data"]["query"]["count"], 2);
+        assert_eq!(query["outputs"]["data"]["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(query["context"]["data"]["issue"]["id"], "DEMO-1");
+        assert!(
+            query["outputs"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["path"] == "query.count")
+        );
+
+        let note = preview(&work, Some("n"), None, None, None).unwrap();
+        assert_eq!(note["outputs"]["produces"], false);
+        assert_eq!(note["outputs"]["data"], json!({}));
+        assert_eq!(note["outputs"]["fields"], json!([]));
+        assert_eq!(note["inputs"]["data"]["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(note["context"]["data"]["issues"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn docs_cover_all_node_kinds() {
         let catalog = catalog();
         for kind in [
             "timer",
             "issue",
+            "pull",
+            "query",
             "condition",
             "check",
+            "iterator",
             "approval",
             "repair",
             "prompt",
+            "set",
+            "workflow",
             "note",
             "transition",
             "send",
@@ -1666,5 +2744,45 @@ mod tests {
         assert_eq!(delta["added"], json!(["issue"]));
         assert_eq!(delta["changed"], json!(["issues", "workflow.event"]));
         assert_eq!(delta["removed"], json!([]));
+    }
+
+    #[test]
+    fn open_context_preserves_custom_json_and_assigns_nested_paths() {
+        let flow = Flow {
+            name: "开放上下文".into(),
+            ..Default::default()
+        };
+        let mut data = json!({
+            "issue": {"id":"BUG-1","title":"原始标题"},
+            "issues": [{"id":"BUG-1","title":"原始标题"}],
+            "custom": {"keep": true, "count": 7}
+        });
+        refresh_context(&mut data, &flow, "task-open", 10, "新增");
+        assert_eq!(data["custom"], json!({"keep": true, "count": 7}));
+        assert_eq!(data["schema"], VERSION);
+        assert_eq!(data["pipeline"]["status"], "running");
+        let assignments = parse_assignments(
+            r#"{"report.title":"{issue.id} {issue.title}","report.meta.owner":"{custom.count}"}"#,
+        )
+        .unwrap();
+        apply_assignments(&mut data, &assignments).unwrap();
+        assert_eq!(data["report"]["title"], "BUG-1 原始标题");
+        assert_eq!(data["report"]["meta"]["owner"], "7");
+        refresh_context(&mut data, &flow, "task-open", 10, "");
+        assert_eq!(data["report"]["title"], "BUG-1 原始标题");
+        assert_eq!(data["custom"]["keep"], true);
+        assert_eq!(evaluate_condition("BUG-1", &data).unwrap(), None);
+        assert_eq!(
+            evaluate_condition("{issue.id} == BUG-1", &data).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_condition("{custom.count} >= 7", &data).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_condition("{custom.keep}", &data).unwrap(),
+            Some(true)
+        );
     }
 }

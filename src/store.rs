@@ -9,7 +9,7 @@ use std::{
 };
 
 // Pre-release cache schema. Version mismatches discard the derived cache instead of migrating it.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone)]
 pub struct Store {
@@ -37,7 +37,10 @@ pub struct SyncResult {
     pub baseline: bool,
     pub total: usize,
     pub inserted: usize,
+    pub updated: usize,
     pub events: usize,
+    pub inserted_ids: Vec<String>,
+    pub changed_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -46,6 +49,12 @@ pub struct IssueRecord {
     pub issue_type: String,
     pub title: String,
     pub status: String,
+    pub owner: String,
+    pub priority: String,
+    pub severity: String,
+    pub reporter: String,
+    pub description: String,
+    pub url: String,
     pub created_at: i64,
     pub modified_at: i64,
     pub first_seen_at: i64,
@@ -53,6 +62,7 @@ pub struct IssueRecord {
     pub repaired_at: i64,
     pub repaired_task_id: String,
     pub repaired_workflow_uid: String,
+    pub last_status_event_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -165,7 +175,10 @@ impl Store {
         let baseline = initial == 0;
         let mut ids = HashSet::new();
         let mut inserted = 0;
+        let mut updated = 0;
         let mut events = 0;
+        let mut inserted_ids = Vec::new();
+        let mut changed_ids = Vec::new();
         for row in rows {
             ensure!(
                 !row.id.is_empty()
@@ -183,11 +196,17 @@ impl Store {
                 .optional()?;
             if let Some(old_status) = previous {
                 tx.execute(
-                    "UPDATE issues SET issue_type=?1, title=?2, status=?3, created_at=?4, modified_at=?5, last_seen_at=?6 WHERE source=?7 AND project=?8 AND issue_id=?9",
+                    "UPDATE issues SET issue_type=?1, title=?2, status=?3, owner=?4, priority=?5, severity=?6, reporter=?7, description=?8, url=?9, created_at=?10, modified_at=?11, last_seen_at=?12 WHERE source=?13 AND project=?14 AND issue_id=?15",
                     params![
                         row.issue_type,
                         row.title,
                         row.status,
+                        row.owner,
+                        row.priority,
+                        row.severity,
+                        row.reporter,
+                        row.description,
+                        row.url,
                         row.created,
                         row.modified,
                         at as i64,
@@ -196,22 +215,26 @@ impl Store {
                         row.id
                     ],
                 )?;
-                if !baseline && old_status != row.status {
-                    insert_event(
-                        &tx,
-                        source,
-                        project,
-                        row,
-                        "status",
-                        &old_status,
-                        row.modified,
-                        at,
-                    )?;
-                    events += 1;
+                if old_status != row.status {
+                    updated += 1;
+                    changed_ids.push(row.id.clone());
+                    if !baseline {
+                        insert_event(
+                            &tx,
+                            source,
+                            project,
+                            row,
+                            "status",
+                            &old_status,
+                            row.modified,
+                            at,
+                        )?;
+                        events += 1;
+                    }
                 }
             } else {
                 tx.execute(
-                    "INSERT INTO issues(source,project,issue_id,issue_type,title,status,created_at,modified_at,first_seen_at,last_seen_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+                    "INSERT INTO issues(source,project,issue_id,issue_type,title,status,owner,priority,severity,reporter,description,url,created_at,modified_at,first_seen_at,last_seen_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15)",
                     params![
                         source,
                         project,
@@ -219,12 +242,20 @@ impl Store {
                         row.issue_type,
                         row.title,
                         row.status,
+                        row.owner,
+                        row.priority,
+                        row.severity,
+                        row.reporter,
+                        row.description,
+                        row.url,
                         row.created,
                         row.modified,
                         at as i64
                     ],
                 )?;
                 inserted += 1;
+                inserted_ids.push(row.id.clone());
+                changed_ids.push(row.id.clone());
                 if !baseline {
                     insert_event(&tx, source, project, row, "new", "", row.created, at)?;
                     events += 1;
@@ -241,7 +272,10 @@ impl Store {
             baseline,
             total: rows.len(),
             inserted,
+            updated,
             events,
+            inserted_ids,
+            changed_ids,
         })
     }
 
@@ -295,7 +329,7 @@ impl Store {
     pub fn get_issue(&self, source: &str, project: &str, id: &str) -> Result<Option<IssueRecord>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,'')
+            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,''),issues.owner,issues.priority,issues.severity,issues.reporter,issues.description,issues.url,COALESCE((SELECT MAX(e.ingested_at) FROM issue_events e WHERE e.source=issues.source AND e.project=issues.project AND e.issue_id=issues.issue_id AND e.kind='status'),0)
              FROM issues
              LEFT JOIN workflow_repairs r ON r.id=(
                 SELECT x.id FROM workflow_repairs x
@@ -372,7 +406,7 @@ impl Store {
             |row| row.get(0),
         )?;
         let mut stmt = conn.prepare(
-            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,'')
+            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,''),issues.owner,issues.priority,issues.severity,issues.reporter,issues.description,issues.url,COALESCE((SELECT MAX(e.ingested_at) FROM issue_events e WHERE e.source=issues.source AND e.project=issues.project AND e.issue_id=issues.issue_id AND e.kind='status'),0)
              FROM issues
              LEFT JOIN workflow_repairs r ON r.id=(
                 SELECT x.id FROM workflow_repairs x
@@ -406,6 +440,25 @@ impl Store {
             "limit": limit,
             "offset": offset,
         }))
+    }
+
+    pub fn project_issues(&self, source: &str, project: &str) -> Result<Vec<IssueRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT issues.issue_id,issues.issue_type,issues.title,issues.status,issues.created_at,issues.modified_at,issues.first_seen_at,issues.last_seen_at,COALESCE(r.repaired_at,0),COALESCE(r.task_id,''),COALESCE(r.workflow_uid,''),issues.owner,issues.priority,issues.severity,issues.reporter,issues.description,issues.url,COALESCE((SELECT MAX(e.ingested_at) FROM issue_events e WHERE e.source=issues.source AND e.project=issues.project AND e.issue_id=issues.issue_id AND e.kind='status'),0)
+             FROM issues
+             LEFT JOIN workflow_repairs r ON r.id=(
+                SELECT x.id FROM workflow_repairs x
+                WHERE x.source=issues.source AND x.project=issues.project AND x.issue_id=issues.issue_id
+                ORDER BY x.repaired_at DESC,x.id DESC LIMIT 1
+             )
+             WHERE issues.source=?1 AND issues.project=?2
+             ORDER BY issues.modified_at DESC,issues.issue_id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![source, project], issue_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     pub fn select_events(&self, flow: &Flow, cursor: i64, limit: usize) -> Result<EventScan> {
@@ -998,6 +1051,12 @@ fn init(conn: &Connection) -> Result<()> {
             issue_type TEXT NOT NULL DEFAULT '',
             title TEXT NOT NULL,
             status TEXT NOT NULL,
+            owner TEXT NOT NULL DEFAULT '',
+            priority TEXT NOT NULL DEFAULT '',
+            severity TEXT NOT NULL DEFAULT '',
+            reporter TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL DEFAULT 0,
             modified_at INTEGER NOT NULL DEFAULT 0,
             first_seen_at INTEGER NOT NULL,
@@ -1135,6 +1194,13 @@ fn issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRecord> {
         repaired_at: row.get(8)?,
         repaired_task_id: row.get(9)?,
         repaired_workflow_uid: row.get(10)?,
+        owner: row.get(11)?,
+        priority: row.get(12)?,
+        severity: row.get(13)?,
+        reporter: row.get(14)?,
+        description: row.get(15)?,
+        url: row.get(16)?,
+        last_status_event_at: row.get(17)?,
     })
 }
 
@@ -1276,6 +1342,12 @@ mod tests {
             issue_type: "bug".into(),
             title: "sample".into(),
             status: status.into(),
+            owner: String::new(),
+            priority: String::new(),
+            severity: String::new(),
+            reporter: String::new(),
+            description: String::new(),
+            url: String::new(),
             created,
             modified,
         }
@@ -1350,6 +1422,46 @@ mod tests {
         assert_eq!(result.events, 0);
         assert_eq!(store.latest_event_id("tapd", "1").unwrap(), 0);
         assert_eq!(store.sync_state("tapd", "1").unwrap().total_issues, 2);
+    }
+
+    #[test]
+    fn database_sync_exposes_inserted_changed_ids_and_owner_snapshot() {
+        let store = Store::memory().unwrap();
+        let mut first = row("1", "new", 10, 20);
+        first.owner = "小林".into();
+        first.priority = "高".into();
+        first.description = "列表不刷新".into();
+        first.url = "https://example.test/1".into();
+        let baseline = store
+            .sync_project("tapd", "1", &[first.clone()], 100)
+            .unwrap();
+        assert!(baseline.baseline);
+        assert_eq!(baseline.inserted, 1);
+        assert_eq!(baseline.updated, 0);
+        assert_eq!(baseline.inserted_ids, ["1"]);
+        let stored = store.project_issues("tapd", "1").unwrap();
+        assert_eq!(stored[0].owner, "小林");
+        assert_eq!(stored[0].priority, "高");
+        assert_eq!(stored[0].description, "列表不刷新");
+
+        let mut changed = first;
+        changed.status = "resolved".into();
+        changed.owner = "小王".into();
+        let mut second = row("2", "new", 30, 40);
+        second.owner = "小王".into();
+        let result = store
+            .sync_project("tapd", "1", &[changed, second], 200)
+            .unwrap();
+        assert!(!result.baseline);
+        assert_eq!(result.inserted, 1);
+        assert_eq!(result.updated, 1);
+        assert_eq!(result.inserted_ids, ["2"]);
+        assert_eq!(result.changed_ids, ["1", "2"]);
+        let stored = store.project_issues("tapd", "1").unwrap();
+        let one = stored.iter().find(|issue| issue.id == "1").unwrap();
+        assert_eq!(one.status, "resolved");
+        assert_eq!(one.owner, "小王");
+        assert_eq!(one.last_status_event_at, 200);
     }
 
     #[test]

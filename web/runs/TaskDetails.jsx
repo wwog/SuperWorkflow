@@ -113,6 +113,12 @@ export function TaskDetails({ id }) {
           ? pending?.bug?.title || current?.bug?.title || current?.msg
           : test.name}
       </p>
+      {pending?.iteration && (
+        <p className="warn">
+          迭代第 {pending.iteration.number}/{pending.iteration.count} 项 ·{" "}
+          {pending.iteration.source}
+        </p>
+      )}
       {error && <p className="danger">{error}</p>}
       {workflow && (
         <>

@@ -13,6 +13,9 @@ const branches = {
   yes: "是分支",
   no: "否分支",
   out: "默认出口",
+  each: "每项处理",
+  done: "迭代完成",
+  error: "失败分支",
 };
 
 function JsonDetails({ title, data }) {

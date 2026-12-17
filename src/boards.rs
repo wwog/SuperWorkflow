@@ -278,16 +278,35 @@ pub struct Row {
     pub id: String,
     pub issue_type: String,
     pub status: String,
+    pub owner: String,
+    pub priority: String,
+    pub severity: String,
+    pub reporter: String,
+    pub description: String,
+    pub url: String,
     pub created: i64,
     pub modified: i64,
 }
 impl Row {
     fn parse(id: &str, v: &Value, issue_type: &str) -> Result<Self> {
+        let text = |key: &str| {
+            v[key]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
         Ok(Self {
             title: field(v, "title")?.into(),
             id: id.into(),
             issue_type: issue_type.into(),
             status: field(v, "status")?.into(),
+            owner: text("current_owner"),
+            priority: text("priority"),
+            severity: text("severity"),
+            reporter: text("reporter"),
+            description: text("description"),
+            url: String::new(),
             created: seconds(field(v, "created")?)?,
             modified: seconds(field(v, "modified")?)?,
         })
@@ -306,7 +325,10 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
                     ("page", &page.to_string()),
                     ("limit", "200"),
                     ("order", "id asc"),
-                    ("fields", "id,title,status,created,modified,workspace_id"),
+                    (
+                        "fields",
+                        "id,title,status,created,modified,workspace_id,current_owner,priority,severity,reporter,description",
+                    ),
                 ],
             )
             .await?;
@@ -314,7 +336,12 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
             for item in data {
                 let bug = &item["Bug"];
                 ensure!(bug["workspace_id"] == f.project, "TAPD 项目不一致");
-                rows.push(Row::parse(field(bug, "id")?, bug, "bug")?);
+                let mut row = Row::parse(field(bug, "id")?, bug, "bug")?;
+                row.url = format!(
+                    "https://www.tapd.cn/tapd_fe/{}/bug/detail/{}",
+                    f.project, row.id
+                );
+                rows.push(row);
             }
             if data.len() < 200 {
                 return Ok(rows);
@@ -324,7 +351,10 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
             let mut q = http(GET, jira(b, "search/jql")?, b)?.query(&[
                 ("jql", &*jql),
                 ("maxResults", "100"),
-                ("fields", "summary,status,created,updated,issuetype"),
+                (
+                    "fields",
+                    "summary,status,created,updated,issuetype,assignee,reporter,priority,description",
+                ),
             ]);
             if !token.is_empty() {
                 q = q.query(&[("nextPageToken", &token)]);
@@ -335,16 +365,22 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
                 let issue_type = fields["issuetype"]["id"]
                     .as_str()
                     .context("Jira 事项缺少类型编号")?;
-                rows.push(Row::parse(
+                let mut row = Row::parse(
                     field(item, "key")?,
                     &json!({
                         "title": fields["summary"],
                         "created": fields["created"],
                         "modified": fields["updated"],
-                        "status": fields["status"]["name"]
+                        "status": fields["status"]["name"],
+                        "current_owner": fields["assignee"]["displayName"],
+                        "priority": fields["priority"]["name"],
+                        "reporter": fields["reporter"]["displayName"],
+                        "description": fields["description"]
                     }),
                     issue_type,
-                )?);
+                )?;
+                row.url = format!("{}/browse/{}", b.url.trim_end_matches('/'), row.id);
+                rows.push(row);
             }
             if v["isLast"] == true {
                 return Ok(rows);
@@ -452,7 +488,12 @@ pub async fn transition(
     let owner = owner.trim();
     ensure!(!target.is_empty(), "缺少目标状态");
     let current = issue(db, &f.source, b, &f.project, &f.id).await?;
-    ensure!(&current == bug, "缺陷已变化，取消状态流转");
+    ensure!(
+        ["id", "title", "status", "owner"]
+            .iter()
+            .all(|key| current[*key] == bug[*key]),
+        "缺陷已变化，取消状态流转"
+    );
     let status_changed = current["status"] != target;
     let owner_changed =
         !owner.is_empty() && current["owner"].as_str().unwrap_or_default() != owner;

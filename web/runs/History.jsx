@@ -140,7 +140,17 @@ export function branchLabel(step) {
     return branch === "yes" ? "是分支" : branch === "no" ? "否分支" : branch;
   }
   if (step.kind === "approval") {
-    return branch === "yes" ? "通过分支" : branch;
+    return branch === "yes"
+      ? "通过分支"
+      : branch === "no"
+        ? "拒绝分支"
+        : branch;
+  }
+  if (step.kind === "iterator") {
+    return branch === "each" ? "每项处理" : "迭代完成";
+  }
+  if (step.kind === "workflow") {
+    return branch === "error" ? "失败分支" : "完成分支";
   }
   if (branch === "out") return "默认出口";
   if (branch === "yes") return "通过分支";
@@ -171,6 +181,34 @@ export function stepSummary(step) {
       text = issues.length
         ? `读取 ${issues.length} 条缺陷`
         : message || "未发现匹配缺陷";
+      break;
+    case "pull":
+      text =
+        message ||
+        `拉取完成 · 新增 ${step?.output?.pull?.inserted || 0} 条`;
+      break;
+    case "query":
+      text =
+        message ||
+        `查库命中 ${step?.output?.query?.total ?? issues.length} 条`;
+      break;
+    case "iterator":
+      text =
+        step?.branch === "done"
+          ? message || "迭代完成"
+          : step?.output?.iteration
+            ? `迭代 ${step.output.iteration.number}/${step.output.iteration.count} · ${step.output.iteration.source || "数组"}`
+            : message || "迭代后续流程";
+      break;
+    case "set":
+      text = message || "设置上下文变量";
+      break;
+    case "workflow":
+      text =
+        message ||
+        (step?.output?.workflowCall?.workflowName
+          ? `调用 ${step.output.workflowCall.workflowName}`
+          : "调用工作流");
       break;
     case "condition":
       text = branchLabel(step) || message || "判断条件";
@@ -234,7 +272,7 @@ export function stepSummary(step) {
   return {
     text: oneLine(text),
     full: text,
-    issues: ["issue", "send"].includes(kind) ? issues : [],
+    issues: ["issue", "query", "send"].includes(kind) ? issues : [],
     branch: branchLabel(step),
     status: step?.status || "success",
   };
@@ -494,7 +532,7 @@ function HistoryBranch({
   const title = latest?.bug?.title || item.title || item.msg;
   const listedIssues = new Set();
   for (const step of steps) {
-    if (step.kind !== "issue") continue;
+    if (!["issue", "query"].includes(step.kind)) continue;
     const stepIssues = stepSummary(step).issues;
     for (const issue of stepIssues.length ? stepIssues : fullIssues) {
       listedIssues.add(issue.id);
@@ -544,7 +582,7 @@ function HistoryBranch({
               {steps.map((step, index) => {
                 const summary = stepSummary(step);
                 const stepIssues =
-                  step.kind === "issue"
+                  ["issue", "query"].includes(step.kind)
                     ? summary.issues.length
                       ? summary.issues
                       : fullIssues
@@ -746,6 +784,11 @@ export function HistoryDock({
               </b>
               <strong>{w.pending.message}</strong>
               {w.pending.bug?.title && <small>{w.pending.bug.title}</small>}
+              {w.pending.iteration && (
+                <small>
+                  迭代第 {w.pending.iteration.number}/{w.pending.iteration.count} 项
+                </small>
+              )}
               {w.pending.card ? (
                 <small>请在原 TMM 会话中处理</small>
               ) : (
@@ -764,7 +807,7 @@ export function HistoryDock({
                     disabled={acting}
                     onClick={() => decide("reject")}
                   >
-                    拒绝并结束
+                    拒绝
                   </button>
                 </div>
               )}

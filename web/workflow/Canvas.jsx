@@ -331,12 +331,14 @@ export function Canvas() {
         );
       const traversed = historyMode && Boolean(historyStep);
       const baseStroke =
-        e.port === "yes"
+        e.port === "yes" || e.port === "each"
           ? "#56c9ad"
-          : e.port === "no"
+          : e.port === "no" || e.port === "error"
             ? g.nodes.find((n) => n.id === e.source)?.kind === "check" ||
               g.nodes.find((n) => n.id === e.source)?.kind === "repair" ||
-              g.nodes.find((n) => n.id === e.source)?.kind === "bash"
+              g.nodes.find((n) => n.id === e.source)?.kind === "bash" ||
+              g.nodes.find((n) => n.id === e.source)?.kind === "approval" ||
+              g.nodes.find((n) => n.id === e.source)?.kind === "workflow"
               ? "#d97b7b"
               : "#8a8b99"
             : "#a38af8";
@@ -584,8 +586,13 @@ export function Canvas() {
                 ({
                   timer: "#b08243",
                   issue: "#578cd6",
+                  pull: "#578cd6",
+                  query: "#578cd6",
+                  workflow: "#907ad3",
+                  iterator: "#907ad3",
                   condition: "#907ad3",
                   check: "#c08a48",
+                  set: "#4aa68b",
                   record: "#4aa68b",
                   repair: "#907ad3",
                   bash: "#c08a48",

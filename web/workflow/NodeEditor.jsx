@@ -19,6 +19,8 @@ import { names, tools } from "../applications/catalog";
 import { SendEditor } from "../cards/SendEditor";
 import { DataPreview } from "./DataPreview";
 import { NodeHelp } from "./NodeHelp";
+import { QueryEditor } from "./QueryEditor";
+import { readCall, writeCall } from "./call";
 export function NodeEditor({ selected }) {
   const { w, s, runtime, open, save, toast } = useApp(),
     g = w.graph,
@@ -217,6 +219,15 @@ export function NodeEditor({ selected }) {
       const error = bashError();
       if (error) return toast(error);
     }
+    if (k === "set" && text.trim()) {
+      try {
+        const value = JSON.parse(text);
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          return toast("变量配置必须是 JSON 对象");
+      } catch {
+        return toast("变量配置不是有效的 JSON");
+      }
+    }
     if (k === "repair") {
       if (!model && !appDefault?.model) return toast("请选择模型");
       if (models.length) {
@@ -243,7 +254,7 @@ export function NodeEditor({ selected }) {
       merge_approval: Boolean(policy.merge_approval),
     };
     const issueContextChanged =
-      k === "issue" &&
+      ["issue", "pull", "query"].includes(k) &&
       (draft.source !== f.source ||
         draft.project !== f.project ||
         draft.issue_type !== f.issue_type);
@@ -341,6 +352,155 @@ export function NodeEditor({ selected }) {
                 管理项目绑定 <ArrowRight />
               </button>
               {draft.project && <BoardFields draft={draft} set={set} />}
+            </>
+          ) : k === "pull" ? (
+            <>
+              <p>
+                从当前绑定的 TAPD / Jira 项目增量同步到本地数据库：新出现的事项写入并记为新增，已有事项更新标题、状态、处理人等信息。拉取节点只更新数据库，不筛选、不产出 issues。
+              </p>
+              <label>
+                已绑定的看板项目
+                <select
+                  required
+                  value={
+                    projects.some(
+                      (project) =>
+                        project.key === draft.source + "/" + draft.project,
+                    )
+                      ? draft.source + "/" + draft.project
+                      : ""
+                  }
+                  onChange={(event) => {
+                    const [source, project] = event.target.value.split("/");
+                    set({ ...draft, source, project, issue_type: "" });
+                  }}
+                >
+                  <option disabled value="">
+                    请选择已绑定的项目
+                  </option>
+                  {projects.map((project) => (
+                    <option key={project.key} value={project.key}>
+                      {s.label(project.key)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="back"
+                onClick={() => open("projects")}
+              >
+                管理项目绑定 <ArrowRight />
+              </button>
+              <p>
+                下游接「查库筛选」读取本地数据库。可通过 {"{pull.inserted}"}、
+                {"{pull.updated}"} 查看本次拉取摘要。
+              </p>
+            </>
+          ) : k === "query" ? (
+            <QueryEditor draft={draft} set={set} text={text} write={write} />
+          ) : k === "workflow" ? (
+            <>
+              <p>
+                工作流节点会把当前完整 JSON 上下文传入目标工作流，并等待目标工作流运行完成。目标工作流中的审批、卡片、迭代和 Agent 开发都会按独立运行处理；完成后业务字段合并回父流程，并写入{" "}
+                {"{workflowCall}"} 摘要。
+              </p>
+              <label>
+                目标工作流
+                <select
+                  required
+                  value={readCall(text).workflowUid}
+                  onChange={(event) =>
+                    write(writeCall(event.target.value))
+                  }
+                >
+                  <option disabled value="">
+                    选择要调用的工作流
+                  </option>
+                  {s.works
+                    .filter((item) => item.uid !== w.uid)
+                    .map((item) => (
+                      <option key={item.uid} value={item.uid}>
+                        {item.flow.name}
+                        {item.running ? "（运行中）" : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              {readCall(text).workflowUid && (
+                <p className="fieldHint">
+                  {(() => {
+                    const target = s.works.find(
+                      (item) => item.uid === readCall(text).workflowUid,
+                    );
+                    if (!target) return "目标工作流已不存在，请重新选择";
+                    if (target.running) return "目标工作流正在运行，调用时会报错";
+                    if (target.pending) return "目标工作流正在等待审批或卡片";
+                    if (target.pendingAgents?.length)
+                      return "目标工作流正在等待 Agent";
+                    if (target.problem)
+                      return "目标工作流尚未就绪：" + target.problem;
+                    return "目标工作流将按完整输入上下文独立执行，完成后回到当前节点继续。";
+                  })()}
+                </p>
+              )}
+              <p>
+                成功或跳过后走「完成」出口；目标工作流失败时走「失败」出口，未连接失败出口则当前流程失败。
+              </p>
+            </>
+          ) : k === "iterator" ? (
+            <>
+              <p>
+                选择要遍历的 JSON 数组。每项会沿「每项处理」出口执行后续流程，路径结束后自动推进下一项；全部完成再从「迭代完成」继续。
+              </p>
+              <label>
+                数组表达式
+                <input
+                  value={text}
+                  placeholder="issues"
+                  spellCheck={false}
+                  onChange={(event) => write(event.target.value)}
+                />
+                <small className="fieldHint">
+                  留空默认使用 issues；也可以写 check.errors、report.items 等任意数组字段。
+                </small>
+              </label>
+              <div className="tags">
+                {["issues", "check.errors"].map((value) => (
+                  <button
+                    type="button"
+                    key={value}
+                    onClick={() => write(value)}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
+              <p>
+                迭代时可直接使用 {"{item}"}、{"{iteration.number}"}、
+                {"{iteration.count}"} 与 {"{current}"}。当数组来自 issues
+                时，当前缺陷同时映射到 {"{issue}"}，且 issues 会收窄为当前项。
+              </p>
+            </>
+          ) : k === "set" ? (
+            <>
+              <p>
+                用 JSON 对象向管线上下文写入变量。键支持点分路径，字符串值支持{" "}
+                {"{字段}"} 模板；后续节点可以直接读取这些字段。
+              </p>
+              <label>
+                变量配置（JSON）
+                <textarea
+                  className="markup"
+                  rows={8}
+                  spellCheck={false}
+                  value={text}
+                  placeholder={
+                    '{\n  "report.title": "{issue.id} {issue.title}",\n  "retry": 2\n}'
+                  }
+                  onChange={(event) => write(event.target.value)}
+                />
+              </label>
             </>
           ) : k === "check" ? (
             <>
@@ -603,7 +763,7 @@ export function NodeEditor({ selected }) {
                               })
                             }
                           >
-                            <option value="">跟随发送卡片节点</option>
+                            <option value="">请选择独立审批会话</option>
                             {policy.tmm_chat &&
                               !chatList?.chats?.some(
                                 (chat) => chat.id === policy.tmm_chat,
@@ -638,6 +798,7 @@ export function NodeEditor({ selected }) {
                         )}
                         <small className="fieldHint">
                           系统账号始终拥有审批权限，不受允许名单限制。
+                          TMM 只是审批通信渠道，修复节点不依赖发送卡片节点。
                         </small>
                       </>
                     )}
@@ -679,7 +840,7 @@ export function NodeEditor({ selected }) {
               )}
               <label>
                 {{
-                  condition: "缺陷状态（留空仅判断有无变化）",
+                  condition: "条件（状态名，或如 {card.action} == repair、{iteration.number} < 2 的表达式）",
                   approval: "审批说明",
                   repair: "补充修复要求",
                   record: "记录模板（支持 Markdown 与数据变量）",

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Database, Info, Search } from "lucide-react";
 import { Segmented } from "../shared/ui";
 
@@ -59,14 +59,7 @@ export function DataPreview({ info, scenario, onScenario }) {
   const template = info?.template;
   const outputs = info?.outputs || {};
   const inputs = info?.inputs || {};
-  const addedFields = useMemo(() => {
-    const inputPaths = new Set(
-      (inputs.fields || []).map((field) => field.path),
-    );
-    return (outputs.fields || []).filter(
-      (field) => !inputPaths.has(field.path),
-    );
-  }, [inputs.fields, outputs.fields]);
+  const context = info?.context || { fields: [], data: outputs.data || {} };
 
   if (!info) {
     return (
@@ -102,23 +95,19 @@ export function DataPreview({ info, scenario, onScenario }) {
   const hasScenario =
     inputs.data?.check != null ||
     outputs.data?.check != null ||
+    context.data?.check != null ||
     inputs.fields?.some((field) => field.availability === "bash") ||
     info.node?.kind === "bash";
   const tabs = [
+    { value: "input", label: "输入" },
+    { value: "output", label: "输出" },
+    { value: "context", label: "上下文" },
     { value: "fields", label: "字段", count: inputs.fields?.length },
   ];
-  tabs.push({ value: "sample", label: "示例" });
-  if (outputs.produces) {
-    tabs.push({
-      value: "output",
-      label: "输出",
-      count: addedFields.length || undefined,
-    });
-  }
   if (template) {
     tabs.push({ value: "preview", label: "模板预览" });
   }
-  const initialTab = template ? "preview" : "fields";
+  const initialTab = template ? "preview" : "input";
   const activeTab = tabs.some((tab) => tab.value === selectedTab)
     ? selectedTab
     : initialTab;
@@ -163,23 +152,36 @@ export function DataPreview({ info, scenario, onScenario }) {
           options={tabs}
         />
         <div className="dataContent">
-          {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
-          {activeTab === "sample" && <JsonBlock data={inputs.data} />}
+          {activeTab === "input" && (
+            <>
+              <p className="dataNote">进入本节点时的完整 JSON 上下文。</p>
+              <JsonBlock data={inputs.data} />
+            </>
+          )}
           {activeTab === "output" && (
             <>
-              {addedFields.length > 0 ? (
-                <FieldReference fields={addedFields} />
-              ) : (
-                <p className="dataNote">
-                  本节点保持上游字段结构，不增加新字段。
-                </p>
+              <p className="dataNote">
+                {outputs.produces
+                  ? "本节点产生并写入上下文的数据。"
+                  : "本节点不产生数据，输出为空。"}
+              </p>
+              {outputs.produces && outputs.fields?.length > 0 && (
+                <FieldReference fields={outputs.fields} />
               )}
+              <JsonBlock data={outputs.data || {}} />
+            </>
+          )}
+          {activeTab === "context" && (
+            <>
+              <p className="dataNote">本节点执行后的完整 JSON 上下文。</p>
+              <JsonBlock data={context.data} />
               <details className="dataDetails">
-                <summary>查看输出示例</summary>
-                <JsonBlock data={outputs.data} />
+                <summary>查看上下文字段说明</summary>
+                <FieldReference fields={context.fields || []} />
               </details>
             </>
           )}
+          {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
           {activeTab === "preview" && template && (
             <pre className={"dataCode" + (template.error ? " danger" : "")}>
               {template.error || template.rendered || "（空模板）"}

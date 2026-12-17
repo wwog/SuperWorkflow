@@ -7,6 +7,9 @@ use std::sync::LazyLock;
 pub struct Contract {
     pub name: String,
     pub entry: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub hidden: bool,
     unique: bool,
     pub requires: BTreeSet<String>,
     pub provides: BTreeSet<String>,
@@ -167,22 +170,6 @@ impl Graph {
             .iter()
             .any(|n| n.kind == "repair" && n.model.trim().is_empty())
     }
-    pub fn batches_issues(&self) -> Result<bool> {
-        // A notification before the scan (or on another branch) must not
-        // consume ten events for a workflow that processes one at a time.
-        if !self.has("send")
-            || ["transition", "repair", "approval", "prompt", "bash"]
-                .iter()
-                .any(|k| self.has(k))
-        {
-            return Ok(false);
-        }
-        let contexts = self.contexts()?;
-        Ok(self
-            .nodes
-            .iter()
-            .any(|n| n.kind == "send" && contexts[n.id.as_str()].input.contains("issue")))
-    }
     pub fn node(&self, id: &str) -> Result<&Node> {
         self.nodes.iter().find(|n| n.id == id).context("节点不存在")
     }
@@ -301,18 +288,22 @@ impl Graph {
         let mut ordered = Vec::new();
         while let Some(n) = ready.pop() {
             let contract = CONTRACTS.get(&n.kind).context("未知节点类型")?;
-            let mut parents = self
-                .edges
-                .iter()
-                .filter(|e| e.target == n.id)
-                .map(|e| &result[e.source.as_str()]);
+            let mut parents = self.edges.iter().filter(|e| e.target == n.id).map(|e| {
+                let parent = &result[e.source.as_str()];
+                let source = self.node(&e.source).expect("validated edge source");
+                let mut output = parent.output.clone();
+                if source.kind == "iterator" && e.port == "done" {
+                    output.remove("iteration");
+                }
+                (output, parent.reachable)
+            });
             let mut ctx = NodeContext::default();
             if let Some(first) = parents.next() {
-                ctx.input = first.output.clone();
-                ctx.reachable = first.reachable;
+                ctx.input = first.0;
+                ctx.reachable = first.1;
                 for parent in parents {
-                    ctx.input.retain(|key| parent.output.contains(key));
-                    ctx.reachable &= parent.reachable;
+                    ctx.input.retain(|key| parent.0.contains(key));
+                    ctx.reachable &= parent.1;
                 }
             } else {
                 ctx.reachable = contract.entry;
@@ -382,6 +373,33 @@ pub struct Report<'a> {
     pub ready: Result<()>,
 }
 
+fn workflow_call_targets(graph: &Graph) -> Vec<String> {
+    graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "workflow")
+        .filter_map(|node| schema::parse_workflow_call(&node.text).ok())
+        .map(|config| config.workflow_uid)
+        .collect()
+}
+
+fn workflow_reaches(works: &[Work], from: &str, goal: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![from.to_owned()];
+    while let Some(uid) = stack.pop() {
+        if uid == goal {
+            return true;
+        }
+        if !seen.insert(uid.clone()) {
+            continue;
+        }
+        if let Some(work) = works.iter().find(|work| work.uid == uid) {
+            stack.extend(workflow_call_targets(&work.graph));
+        }
+    }
+    false
+}
+
 impl Data {
     #[cfg(test)]
     pub fn problems(&self, w: &Work, root: &Path) -> BTreeMap<String, Vec<Value>> {
@@ -428,6 +446,44 @@ impl Data {
                         add("请选择 Jira 缺陷类型", "edit");
                     }
                 }
+                "pull" => {
+                    if !self.apps.contains_key(&f.source) {
+                        add(
+                            &format!("未连接 {}，去连接", f.source.to_uppercase()),
+                            &f.source,
+                        );
+                    }
+                    if f.project.is_empty() {
+                        add("请选择已绑定的看板项目", "edit");
+                    } else if !self
+                        .projects
+                        .contains_key(&format!("{}/{}", f.source, f.project))
+                    {
+                        add("项目未绑定，去选择", "project");
+                    }
+                }
+                "query" => {
+                    if f.project.is_empty() {
+                        add("请选择已绑定的看板项目", "edit");
+                    } else if !self
+                        .projects
+                        .contains_key(&format!("{}/{}", f.source, f.project))
+                    {
+                        add("项目未绑定，去选择", "project");
+                    }
+                    match schema::parse_query_config(&n.text) {
+                        Ok(config) => {
+                            if config.scope.starts_with("pulled_")
+                                && !contexts
+                                    .get(n.id.as_str())
+                                    .is_some_and(|ctx| ctx.input.contains("pull"))
+                            {
+                                add("选择本次拉取范围时，需先连接事项拉取节点", "edit");
+                            }
+                        }
+                        Err(error) => add(&error.to_string(), "edit"),
+                    }
+                }
                 "send" => {
                     if let Some(b) = self.apps.get("im") {
                         if let Err(e) = cards::model(&n.text, &b.account) {
@@ -449,21 +505,8 @@ impl Data {
                         add("请选择模型，或在应用中设置默认模型", "edit");
                     }
                     if n.policy.tmm_approval {
-                        let fallback = g
-                            .nodes
-                            .iter()
-                            .filter(|item| item.kind == "send")
-                            .filter_map(|item| {
-                                cards::model(&item.text, &self.apps.get("im")?.account).ok()
-                            })
-                            .find_map(|model| (!model.chat.is_empty()).then_some(model.chat));
-                        let chat = if n.policy.tmm_chat.is_empty() {
-                            fallback.as_deref()
-                        } else {
-                            Some(n.policy.tmm_chat.as_str())
-                        };
-                        if chat.is_none() {
-                            add("开启 TMM 审批后请选择审批会话", "edit");
+                        if n.policy.tmm_chat.is_empty() {
+                            add("开启 TMM 审批后请选择独立审批会话", "edit");
                         }
                         if !self.apps.contains_key("im") {
                             add("未连接 TMM，去连接", "im");
@@ -480,6 +523,35 @@ impl Data {
                         add("工作目录无效，请重新选择", "edit");
                     }
                 }
+                "iterator" => {
+                    let expr = n.text.trim().trim_matches(|c| c == '{' || c == '}');
+                    if !expr.is_empty()
+                        && let Err(error) = schema::validate_expr(expr)
+                    {
+                        add(&error.to_string(), "edit");
+                    }
+                }
+                "set" => {
+                    if let Err(error) = schema::parse_assignments(&n.text) {
+                        add(&error.to_string(), "edit");
+                    }
+                }
+                "workflow" => match schema::parse_workflow_call(&n.text) {
+                    Ok(config) => {
+                        if config.workflow_uid == w.uid {
+                            add("工作流不能调用自身", "edit");
+                        } else if !self
+                            .works
+                            .iter()
+                            .any(|item| item.uid == config.workflow_uid)
+                        {
+                            add("被调用的工作流不存在", "edit");
+                        } else if workflow_reaches(&self.works, &config.workflow_uid, &w.uid) {
+                            add("不能形成循环工作流调用", "edit");
+                        }
+                    }
+                    Err(error) => add(&error.to_string(), "edit"),
+                },
                 _ => {}
             }
             if matches!(n.kind.as_str(), "issue" | "transition" | "repair")
@@ -533,12 +605,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_downstream_digest_enables_batch_scans() {
-        let nodes = &[("t", "timer"), ("s", "send"), ("i", "issue")];
-        let before = graph(nodes, &[("t", "out", "s"), ("s", "out", "i")]);
-        let after = graph(nodes, &[("t", "out", "i"), ("i", "out", "s")]);
-        assert!(!before.batches_issues().unwrap());
-        assert!(after.batches_issues().unwrap());
+    fn iterator_exposes_loop_data_only_on_each_branch() {
+        let g = graph(
+            &[
+                ("t", "timer"),
+                ("i", "issue"),
+                ("it", "iterator"),
+                ("body", "record"),
+                ("done", "record"),
+            ],
+            &[
+                ("t", "out", "i"),
+                ("i", "out", "it"),
+                ("it", "each", "body"),
+                ("it", "done", "done"),
+            ],
+        );
+        let contexts = g.contexts().unwrap();
+        assert!(!contexts["it"].input.contains("iteration"));
+        assert!(contexts["body"].input.contains("iteration"));
+        assert!(!contexts["done"].input.contains("iteration"));
     }
 
     #[test]
@@ -548,7 +634,12 @@ mod tests {
                 assert!(contract.ports.contains_key(port));
             }
             for key in contract.requires.union(&contract.provides) {
-                assert!(CONTRACTS[key].provides.contains(key));
+                if !matches!(
+                    key.as_str(),
+                    "iteration" | "workflowCall" | "card" | "send"
+                ) {
+                    assert!(CONTRACTS[key].provides.contains(key));
+                }
             }
         }
     }
@@ -631,7 +722,7 @@ mod tests {
 
     #[test]
     fn only_issue_consumers_require_a_scan() {
-        for kind in ["condition", "transition", "repair", "prompt"] {
+        for kind in ["transition", "repair"] {
             let mut g = graph(
                 &[("t", "timer"), ("s", "send"), ("n", kind)],
                 &[("t", "out", "s"), ("s", "out", "n")],

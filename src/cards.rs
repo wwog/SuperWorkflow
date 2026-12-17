@@ -955,7 +955,7 @@ pub async fn listen(state: Shared) {
                         id: "timeout".into(),
                         label: "超时".into(),
                         style: "neutral".into(),
-                        behavior: "stop".into(),
+                        behavior: "timeout".into(),
                     },
                     "超时".to_owned(),
                 )
@@ -971,10 +971,11 @@ pub async fn listen(state: Shared) {
             let v = json!({
                 "uid":uid,
                 "ticket":ticket,
-                "op":if action.behavior=="continue"{"card_ok"}else{"reject"},
+                "op":"card_response",
                 "actor":actor,
                 "action":action.id,
-                "label":action.label
+                "label":action.label,
+                "behavior":action.behavior
             });
             if let Err(e) = runner::start(&mut s, state.clone(), &v) {
                 eprintln!("卡片处理失败 {e}");

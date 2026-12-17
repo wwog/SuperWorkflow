@@ -40,7 +40,7 @@ const fields = [
 ];
 
 const data = {
-  schema: "superworkflow.node-data/1",
+  schema: "superworkflow.node-data/3",
   workflow: {
     name: "系统自检",
     source: "tapd",
@@ -74,7 +74,7 @@ const data = {
 };
 
 const info = {
-  schema: "superworkflow.node-data/1",
+  schema: "superworkflow.node-data/3",
   node: { id: "send", kind: "send", name: "发送卡片" },
   inputs: {
     nodes: [{ id: "i", kind: "issue", name: "缺陷扫描" }],

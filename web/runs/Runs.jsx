@@ -20,7 +20,7 @@ function EventHead() {
       </div>
 
       <div className="runHeadMeta">
-        {has(w, "issue") && (
+        {(has(w, "pull") || has(w, "query") || has(w, "issue")) && (
           <p>
             {modes[w.flow.mode]} · 服务启动于 {date(s.started)}
             <br />
@@ -111,11 +111,23 @@ export function Runs() {
           Agent 处理中 · {w.pendingAgents.length} 个任务等待回调分支
         </div>
       )}
+      {w.subflowWait && (
+        <div className="intro">
+          <LoaderCircle />
+          调用子工作流 · {w.subflowWait.workflowName || w.subflowWait.workflowUid}
+        </div>
+      )}
       {w.pending && (
         <article className="current">
           <b className="warn">待审批</b>
           <h3>{w.pending.message}</h3>
           <p>{w.pending.bug?.title}</p>
+          {w.pending.iteration && (
+            <p>
+              迭代第 {w.pending.iteration.number}/{w.pending.iteration.count} 项
+              · {w.pending.iteration.source}
+            </p>
+          )}
           <small>
             {s.label(f.source + "/" + f.project)} · {w.pending.issue}
           </small>
@@ -137,7 +149,7 @@ export function Runs() {
             className="wide"
             onClick={() => send({ op: "reject", ticket: w.pending.id })}
           >
-            拒绝并结束
+            拒绝
           </button>
         </article>
       )}

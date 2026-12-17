@@ -184,7 +184,9 @@ export function ProjectIssues({ info, source, project }) {
 
   const workflows = s.works.filter(
     (work) =>
-      work.graph.nodes.some((node) => node.kind === "issue") &&
+      work.graph.nodes.some((node) =>
+        ["query", "issue"].includes(node.kind),
+      ) &&
       work.flow.source === source &&
       work.flow.project === project,
   );
@@ -198,7 +200,7 @@ export function ProjectIssues({ info, source, project }) {
     if (!workflow) {
       return workflows.length
         ? "请选择手动运行工作流"
-        : "该项目还没有配备「缺陷扫描」节点的工作流";
+        : "该项目还没有配备「查库筛选」节点的工作流";
     }
     if (workflow.problem) return `工作流配置未就绪：${workflow.problem}`;
     if (workflow.running) return "工作流正在运行，请等待本轮结束";
