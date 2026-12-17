@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { RefreshCw, Unplug } from "lucide-react";
 import { useApp } from "../app/context";
 import { submit } from "../shared/ui";
 import { effortLabel } from "../shared/effort";
 import { names, tools } from "./catalog";
-import { QR } from "./QR";
 import { Tool } from "./Tool";
+const QR = lazy(() =>
+  import("./QR").then((module) => ({ default: module.QR })),
+);
 export function Binding({ view }) {
   const { w, s, open, send, toast } = useApp(),
     f = w?.flow,
@@ -82,7 +84,9 @@ export function Binding({ view }) {
             }}
           />
         ) : view === "im" ? (
-          <QR />
+          <Suspense fallback={<p className="empty">正在加载二维码…</p>}>
+            <QR />
+          </Suspense>
         ) : (
           submit(
             () => act({ op: "bind", app: view, binding: b, project }, "apps"),

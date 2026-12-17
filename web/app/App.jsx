@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
   Workflow,
   Bot,
@@ -16,7 +16,6 @@ import {
   ArrowLeft,
   LoaderCircle,
 } from "lucide-react";
-import { ReactFlowProvider } from "@xyflow/react";
 import { titles, routes, parents, readPage } from "./navigation";
 import { Context } from "./context";
 import { Logo, Mark, Button } from "../shared/ui";
@@ -25,13 +24,13 @@ import { request } from "../shared/request";
 import { effortLabel } from "../shared/effort";
 import { has } from "../workflow/model";
 import { WorkflowList } from "../workflow/WorkflowList";
-import { Canvas } from "../workflow/Canvas";
 import { scheduled } from "../workflow/schedule";
 import { useMeta } from "../projects/Boards";
 import { names, tools } from "../applications/catalog";
 import { Applications } from "../applications/Applications";
 import { Panel } from "./Panel";
 import { useRuntime, Inbox, Badge } from "../runtime/Runtime";
+const Canvas = lazy(() => import("../workflow/Canvas"));
 export function App() {
   const runtime = useRuntime();
   const agentCount = runtime.data?.projects.reduce(
@@ -447,9 +446,15 @@ export function App() {
           <>
             {!collapsed && <WorkflowList />}
             {w ? (
-              <ReactFlowProvider key={w.uid + collapsed}>
-                <Canvas />
-              </ReactFlowProvider>
+              <Suspense
+                fallback={
+                  <main className="emptyMain">
+                    <div className="empty">正在加载画布…</div>
+                  </main>
+                }
+              >
+                <Canvas key={w.uid + collapsed} />
+              </Suspense>
             ) : (
               <main className="emptyMain">
                 {view === "history" ? (

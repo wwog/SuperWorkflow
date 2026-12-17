@@ -391,7 +391,10 @@ impl Data {
         if d.device.is_empty() {
             d.device = uid();
         }
-        if d.works.is_empty() {
+        let legacy = raw.get("works").is_none()
+            && (raw.get("flow").is_some_and(Value::is_object)
+                || raw.get("layout").is_some_and(Value::is_array));
+        if d.works.is_empty() && legacy {
             let mut w: Work = serde_json::from_value(raw.clone())?;
             w.uid = uid();
             w.graph = Graph::legacy(&raw["layout"]);
@@ -2127,6 +2130,34 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn legacy_state(mut raw: Value) -> Value {
+        if raw.get("flow").is_none() {
+            raw["flow"] = json!({
+                "name": "旧版工作流",
+                "source": "tapd",
+                "project": "45336192",
+                "minutes": 5,
+            });
+        }
+        if raw.get("layout").is_none() {
+            raw["layout"] = json!([[0, 40], [333, 8], [715, 40], [1050, 0], [1050, 184]]);
+        }
+        raw
+    }
+
+    #[test]
+    fn fresh_and_cleared_state_do_not_create_default_workflow() {
+        for raw in [
+            json!({}),
+            json!({"works": [], "apps": {}, "projects": {}, "device": "device-1"}),
+        ] {
+            let data = Data::load(raw, None).unwrap();
+            assert!(data.works.is_empty());
+            let reloaded = Data::load(serde_json::to_value(&data).unwrap(), None).unwrap();
+            assert!(reloaded.works.is_empty());
+        }
+    }
+
     #[test]
     fn host_validation_allows_local_and_lan_addresses() {
         for (host, allowed) in [
@@ -2198,7 +2229,11 @@ utun4: flags=8051
     fn legacy_migration_and_schedule_isolation() {
         let store = store::Store::memory().unwrap();
         let mut data = Data::load(
-            json!({"enabled":true,"next":60,"apps":{"tapd":{"secret":"test-only"}}}),
+            legacy_state(json!({
+                "enabled": true,
+                "next": 60,
+                "apps": {"tapd": {"secret": "test-only"}},
+            })),
             None,
         )
         .unwrap();
@@ -2226,7 +2261,8 @@ utun4: flags=8051
     #[test]
     fn tasks_link_pending_and_interrupted_runs() {
         let store = store::Store::memory().unwrap();
-        let mut data = Data::load(json!({"pending":{"id":"ticket"}}), None).unwrap();
+        let mut data =
+            Data::load(legacy_state(json!({"pending": {"id": "ticket"}})), None).unwrap();
         let work = &mut data.works[0];
         let task = work.pending.take().unwrap().task_id;
         assert!(!task.is_empty());
@@ -2249,7 +2285,7 @@ utun4: flags=8051
     }
     #[test]
     fn per_node_issues_clear_after_binding() {
-        let mut d = Data::load(json!({}), None).unwrap();
+        let mut d = Data::load(legacy_state(json!({})), None).unwrap();
         let here = env::current_dir().unwrap();
         let root = here.parent().unwrap();
         let w = &d.works[0];
@@ -2405,7 +2441,7 @@ utun4: flags=8051
     async fn cannot_select_unbound_project() {
         let mut s = Service {
             root: env::current_dir().unwrap(),
-            data: Data::load(json!({}), None).unwrap(),
+            data: Data::load(legacy_state(json!({})), None).unwrap(),
             store: store::Store::memory().unwrap(),
             ticket: None,
             im: None,

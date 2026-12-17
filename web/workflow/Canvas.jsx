@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   ReactFlow,
+  ReactFlowProvider,
   MiniMap,
   useNodesState,
   useEdgesState,
@@ -705,5 +706,13 @@ export function Canvas() {
         )}
       </main>
     </CanvasContext.Provider>
+  );
+}
+
+export default function CanvasPage() {
+  return (
+    <ReactFlowProvider>
+      <Canvas />
+    </ReactFlowProvider>
   );
 }

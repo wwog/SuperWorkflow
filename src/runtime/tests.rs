@@ -283,9 +283,9 @@ fn task_snapshot_exposes_worktree_merge_and_rollback_tasks() {
     assert_eq!(rollbacks[0]["id"], rollback_id);
     assert_eq!(rollbacks[0]["rollback"]["originalRunId"], id);
     assert_eq!(rollbacks[0]["outcome"], "succeeded");
-    let state = db.rollback_state(&id).unwrap();
-    assert_eq!(state["status"], "succeeded");
-    assert_eq!(state["runId"], rollback_id);
+    let states = db.rollback_states(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(states[&id]["status"], "succeeded");
+    assert_eq!(states[&id]["runId"], rollback_id);
 }
 
 #[test]

@@ -385,28 +385,6 @@ impl Runtime {
         Ok(tasks)
     }
 
-    pub fn rollback_state(&self, original_run_id: &str) -> Result<Value> {
-        let db = self.db()?;
-        let row = db
-            .query_row(
-                "SELECT id,phase,outcome FROM agent_runs
-                 WHERE json_extract(plan,'$.input.rollback.originalRunId')=?
-                 ORDER BY seq DESC LIMIT 1",
-                [original_run_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        Ok(row
-            .map(|(id, phase, outcome)| rollback_status(id, phase, outcome))
-            .unwrap_or_else(|| json!({"status":"none"})))
-    }
-
     pub fn rollback_states(&self, original_ids: &[String]) -> Result<BTreeMap<String, Value>> {
         let mut states = BTreeMap::new();
         if original_ids.is_empty() {
