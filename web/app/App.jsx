@@ -64,31 +64,34 @@ export function App() {
     );
   };
   const view = page.view;
-  function open(view, selected) {
+  function open(view, selected, filter = "") {
     if (view === "works") view = null;
     if (view === "runs" || view === "task") view = "history";
     if (routes.includes(view) || !view || view === "history") {
-      const hash =
-        view === "history"
-          ? "#history" + (selected ? "/" + selected : "")
-          : view === "agent"
-            ? "#agent/" + selected
-            : view === "settings" && selected
-              ? "#settings/" + selected
-              : "#" + (view || "works");
+      let hash = "#" + (view || "works");
+      if (view === "history") {
+        hash =
+          "#history" +
+          (selected ? "/" + encodeURIComponent(selected) : "") +
+          (filter ? "?filter=" + encodeURIComponent(filter) : "");
+      } else if (view === "agent") {
+        hash = "#agent/" + encodeURIComponent(selected);
+      } else if (view === "settings" && selected) {
+        hash = "#settings/" + encodeURIComponent(selected);
+      }
       if (location.hash !== hash)
         history.pushState({ sw: (history.state?.sw || 0) + 1 }, "", hash);
     }
-    show({ view, selected });
+    show({ view, selected, filter: view === "history" ? filter : "" });
   }
   function back(fallback) {
     if (history.state?.sw) history.back();
     else open(fallback);
   }
-  function choose(id, to, selected) {
+  function choose(id, to, selected, filter = "") {
     localStorage.workflow = id;
     select(id);
-    open(to, selected);
+    open(to, selected, filter);
   }
   function toast(msg) {
     say(msg);
@@ -267,6 +270,7 @@ export function App() {
         w,
         view,
         selected: page.selected,
+        filter: page.filter || "",
         s: { ...s, catalog, label },
         open,
         send,

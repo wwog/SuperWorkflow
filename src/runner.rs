@@ -1954,6 +1954,86 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn prompt_node_injects_into_chain_and_agent_consumes_it() {
+        let flow = Flow {
+            name: "修复".into(),
+            source: "tapd".into(),
+            project: "123".into(),
+            id: "B-1".into(),
+            ..Default::default()
+        };
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0},
+                {"id":"i","kind":"issue","x":100,"y":0},
+                {"id":"p","kind":"prompt","x":200,"y":0,"text":"只修改 app.js"},
+                {"id":"r","kind":"repair","x":300,"y":0,"text":"补充测试"}
+            ],
+            "edges": [
+                {"source":"t","target":"i","port":"out"},
+                {"source":"i","target":"p","port":"out"},
+                {"source":"p","target":"r","port":"out"}
+            ]
+        }))
+        .unwrap();
+        let mut work = Work {
+            flow: flow.clone(),
+            graph,
+            ..Default::default()
+        };
+        let mut job = Job {
+            task_id: "task-prompt".into(),
+            bug: json!({"id":"B-1","title":"示例"}),
+            ..Default::default()
+        };
+        let prompt_node = work.graph.node("p").unwrap().clone();
+        let cfg = Data::default();
+        let store = store::Store::memory().unwrap();
+        let mut flow_active = flow.clone();
+        let mut msg = String::new();
+        let outcome = execute_node(
+            &mut work,
+            &mut flow_active,
+            &mut job,
+            &prompt_node,
+            &cfg,
+            Path::new("."),
+            None,
+            None,
+            &store,
+            &mut msg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.port, "out");
+        assert_eq!(job.inject_prompt.len(), 1);
+        assert_eq!(job.inject_prompt[0]["node"], "prompt");
+        assert_eq!(job.inject_prompt[0]["id"], "p");
+        assert!(
+            job.inject_prompt[0]["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("只修改 app.js")
+        );
+        job.refresh_data(&flow);
+        assert_eq!(job.data["injectPrompt"][0]["id"], "p");
+        assert_eq!(job.data["prompt"], job.prompt);
+
+        let repair_node = work.graph.node("r").unwrap();
+        let task_prompt = agent_prompt(
+            &flow,
+            &job.bug,
+            &repair_node.text,
+            &job.inject_prompt,
+        );
+        assert!(task_prompt.contains("只修改 app.js"));
+        assert!(task_prompt.contains("补充要求：补充测试"));
+        let fallback = agent_prompt(&flow, &job.bug, &repair_node.text, &[]);
+        assert!(fallback.contains("补充测试"));
+        assert!(fallback.contains("请在当前项目修复 tapd 项目 123 的缺陷 B-1"));
+    }
+
     fn card_fixture() -> (
         tempfile::TempDir,
         Arc<Mutex<Service>>,

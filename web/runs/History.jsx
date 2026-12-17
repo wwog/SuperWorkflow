@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Paperclip,
   RefreshCw,
+  Search,
   X,
 } from "lucide-react";
 import { useApp } from "../app/context";
@@ -210,7 +211,7 @@ export function stepSummary(step) {
       text = message || "记录结果";
       break;
     case "prompt":
-      text = step?.output?.prompt ? "已生成提示词" : message || "修复提示词";
+      text = step?.output?.prompt ? "已注入提示词" : message || "修复提示词";
       break;
     case "transition":
       text = message || "状态流转";
@@ -624,8 +625,10 @@ export function HistoryDock({
   loadingMore,
   error,
   selectedId,
+  filter = "",
   detail,
   onSelect,
+  onFilterChange,
   onFocusNode,
   onIssue,
   onClose,
@@ -696,7 +699,11 @@ export function HistoryDock({
         </span>
         <div>
           <strong>执行历史</strong>
-          <small>{data?.total ?? items.length} 条执行分支</small>
+          <small>
+            {filter.trim()
+              ? `匹配 ${data?.total ?? items.length} 条`
+              : `${data?.total ?? items.length} 条执行分支`}
+          </small>
         </div>
         <button
           type="button"
@@ -763,9 +770,31 @@ export function HistoryDock({
               )}
             </div>
           )}
+          <div className="historyFilter">
+            <Search size={14} />
+            <input
+              type="text"
+              aria-label="按历史 ID 筛选执行记录"
+              placeholder="按历史 ID 筛选"
+              value={filter}
+              onChange={(event) => onFilterChange?.(event.target.value)}
+            />
+            {filter && (
+              <button
+                type="button"
+                onClick={() => onFilterChange?.("")}
+                aria-label="清空执行历史筛选"
+                title="清空筛选"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
           {error && <p className="danger">{error}</p>}
           {!items.length && !loading && (
-            <div className="historyEmptyLine">暂无执行历史</div>
+            <div className="historyEmptyLine">
+              {filter.trim() ? "没有匹配的执行历史" : "暂无执行历史"}
+            </div>
           )}
           {loading && !items.length && (
             <div className="historyEmptyLine">

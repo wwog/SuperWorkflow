@@ -788,6 +788,96 @@ mod tests {
     }
 
     #[test]
+    fn prompt_node_does_not_require_an_agent_tool() {
+        let g = graph(
+            &[("t", "timer"), ("i", "issue"), ("p", "prompt"), ("r", "record")],
+            &[
+                ("t", "out", "i"),
+                ("i", "out", "p"),
+                ("p", "out", "r"),
+            ],
+        );
+        let work = Work {
+            flow: Flow {
+                source: "tapd".into(),
+                project: "P1".into(),
+                ..Default::default()
+            },
+            graph: g,
+            ..Default::default()
+        };
+        let mut data = Data::default();
+        data.apps.insert("tapd".into(), Binding::default());
+        let problems = data.problems(&work, Path::new("."));
+        assert!(!problems.contains_key("p"));
+        assert!(problems.get("p").is_none());
+    }
+
+    #[test]
+    fn repair_node_uses_its_own_agent_config_before_app_defaults() {
+        let build = |agent: &str, model: &str| {
+            let mut g = graph(
+                &[("t", "timer"), ("i", "issue"), ("r", "repair"), ("d", "record")],
+                &[
+                    ("t", "out", "i"),
+                    ("i", "out", "r"),
+                    ("r", "yes", "d"),
+                ],
+            );
+            g.nodes[2].agent = agent.into();
+            g.nodes[2].model = model.into();
+            g.nodes[2].effort = "high".into();
+            let work = Work {
+                flow: Flow {
+                    source: "tapd".into(),
+                    project: "P1".into(),
+                    ..Default::default()
+                },
+                graph: g,
+                ..Default::default()
+            };
+            let mut data = Data::default();
+            data.apps.insert("tapd".into(), Binding::default());
+            data.problems(&work, Path::new("."))
+        };
+        let explicit = build("codex", "deepseek-flash");
+        assert!(explicit["r"]
+            .iter()
+            .all(|item| !item["message"].as_str().unwrap_or("").contains("模型")));
+        let inherited = build("", "");
+        assert!(inherited["r"].iter().any(|item| {
+            item["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("请选择模型")
+        }));
+        assert!(inherited["r"].iter().all(|item| item["to"] != "codex"));
+    }
+
+    #[test]
+    fn agent_config_is_limited_to_repair_nodes() {
+        let mut g = graph(&[("t", "timer"), ("p", "prompt")], &[("t", "out", "p")]);
+        g.nodes[1].model = "deepseek-flash".into();
+        assert!(
+            g.validate(false)
+                .unwrap_err()
+                .to_string()
+                .contains("仅 Agent 开发节点")
+        );
+        let mut g = graph(
+            &[("t", "timer"), ("i", "issue"), ("r", "repair")],
+            &[("t", "out", "i"), ("i", "out", "r")],
+        );
+        g.nodes[2].agent = "other".into();
+        assert!(
+            g.validate(false)
+                .unwrap_err()
+                .to_string()
+                .contains("不支持的 Agent")
+        );
+    }
+
+    #[test]
     fn bash_node_validates_branches_timeout_and_command() {
         let mut node: Node = serde_json::from_value(json!({
             "id":"sh",

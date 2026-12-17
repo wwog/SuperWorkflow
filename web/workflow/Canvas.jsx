@@ -28,10 +28,19 @@ import { AgentStream } from "../runtime/AgentStream";
 const types = { card: Card };
 const eid = (e) => e.source + "-" + e.port + "-" + e.target;
 export function Canvas() {
-  const { w, open, save, toast, faults = [], view, selected } = useApp(),
-    g = w.graph,
-    api = useReactFlow(),
-    { zoom } = useViewport();
+  const {
+    w,
+    open,
+    save,
+    toast,
+    faults = [],
+    view,
+    selected,
+    filter: routeFilter = "",
+  } = useApp();
+  const g = w.graph;
+  const api = useReactFlow();
+  const { zoom } = useViewport();
   const historyMode = view === "history";
   const [hand, h] = useState(false),
     [mini, m] = useState(true);
@@ -48,40 +57,61 @@ export function Canvas() {
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [historyId, setHistoryId] = useState(selected || "");
+  const [historyFilter, setHistoryFilter] = useState(routeFilter || "");
   const [historyDetail, setHistoryDetail] = useState(null);
   const [historyIssue, setHistoryIssue] = useState(null);
   const [agentStreamId, setAgentStreamId] = useState("");
   const [historyRefresh, refreshHistory] = useState(0);
-  const historyOwner = useRef(w.uid);
+  const historyOwner = useRef("");
   const moreLock = useRef(false);
 
   useEffect(() => {
     setHistoryId(selected || "");
-  }, [selected, w.uid, historyMode]);
+    setHistoryFilter(routeFilter || "");
+  }, [selected, routeFilter, w.uid, historyMode]);
 
   useEffect(() => {
     if (!historyMode) return;
+    const filter = historyFilter.trim();
+    const owner = `${w.uid}\0${filter.toLowerCase()}`;
+    const switched = historyOwner.current !== owner;
+    if (switched) {
+      historyOwner.current = owner;
+      setHistory({
+        items: [],
+        total: 0,
+        loading: true,
+        error: "",
+        hasMore: false,
+        nextCursor: null,
+      });
+    }
     let live = true;
     let timer;
+    let first = switched;
     async function load() {
-      setHistory((current) => ({
-        ...current,
-        loading: !current.items.length,
-        error: "",
-      }));
+      if (!first) {
+        setHistory((current) => ({
+          ...current,
+          loading: !current.items.length,
+          error: "",
+        }));
+      }
+      first = false;
       try {
         const result = await request({
           op: "history",
           uid: w.uid,
+          filter,
           limit: 20,
         });
         if (!live) return;
         const items = result.items || [];
         setHistory((current) => {
-          const base = historyOwner.current === w.uid ? current.items : [];
-          historyOwner.current = w.uid;
           const fresh = new Set(items.map((item) => item.taskId));
-          const older = base.filter((item) => !fresh.has(item.taskId));
+          const older = current.items.filter(
+            (item) => !fresh.has(item.taskId),
+          );
           const merged = [...items, ...older].sort(
             (left, right) =>
               (right.cursor || 0) - (left.cursor || 0),
@@ -102,8 +132,9 @@ export function Canvas() {
           };
         });
         setHistoryId((current) => {
-          if (current) return current;
-          if (selected) return selected;
+          if (items.some((item) => item.taskId === current)) return current;
+          if (selected && items.some((item) => item.taskId === selected))
+            return selected;
           return items[0]?.taskId || "";
         });
         const active = items.some((item) =>
@@ -120,7 +151,7 @@ export function Canvas() {
           }));
       }
     }
-    load();
+    timer = setTimeout(load, 140);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -133,6 +164,7 @@ export function Canvas() {
     w.running,
     w.pendingAgents?.length,
     selected,
+    historyFilter,
     historyRefresh,
   ]);
 
@@ -146,13 +178,17 @@ export function Canvas() {
       return;
     moreLock.current = true;
     setLoadingMore(true);
+    const filter = historyFilter.trim();
+    const owner = `${w.uid}\0${filter.toLowerCase()}`;
     try {
       const result = await request({
         op: "history",
         uid: w.uid,
         before: history.nextCursor,
+        filter,
         limit: 20,
       });
+      if (historyOwner.current !== owner) return;
       setHistory((current) => {
         const seen = new Set(current.items.map((item) => item.taskId));
         const appended = (result.items || []).filter(
@@ -640,8 +676,10 @@ export function Canvas() {
               loadingMore={loadingMore}
               error={history.error}
               selectedId={historyId}
+              filter={historyFilter}
               detail={historyDetail}
               onSelect={setHistoryId}
+              onFilterChange={setHistoryFilter}
               onFocusNode={focusNode}
               onIssue={setHistoryIssue}
               onClose={() => open(null)}

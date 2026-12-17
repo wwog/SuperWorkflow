@@ -21,6 +21,28 @@ pub struct Binding {
     pub info: String,
 }
 
+pub fn mask(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    if chars.len() <= 6 {
+        return "***".into();
+    }
+    let head: String = chars.iter().take(3).collect();
+    let tail: String = chars.iter().skip(chars.len() - 3).collect();
+    format!("{head}***{tail}")
+}
+
+pub fn keep_masked(old: &Binding, next: &mut Binding) {
+    if !old.account.is_empty() && next.account == mask(&old.account) {
+        next.account = old.account.clone();
+    }
+    if !old.secret.is_empty() && next.secret == mask(&old.secret) {
+        next.secret = old.secret.clone();
+    }
+}
+
 pub fn https(raw: &str) -> Result<String> {
     let url = reqwest::Url::parse(raw).context("请输入完整的 HTTPS 地址")?;
     ensure!(
@@ -402,6 +424,39 @@ pub async fn connect(_: &Binding) -> Result<Mailbox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credentials_are_masked_and_masked_values_keep_the_original() {
+        assert_eq!(mask(""), "");
+        assert_eq!(mask("short"), "***");
+        assert_eq!(mask("user@example.com"), "use***com");
+        assert_eq!(mask("secret-token-123"), "sec***123");
+
+        let old = Binding {
+            account: "user@example.com".into(),
+            secret: "secret-token-123".into(),
+            ..Default::default()
+        };
+        let mut unchanged = Binding {
+            account: mask(&old.account),
+            secret: mask(&old.secret),
+            info: "unchanged".into(),
+            ..Default::default()
+        };
+        keep_masked(&old, &mut unchanged);
+        assert_eq!(unchanged.account, old.account);
+        assert_eq!(unchanged.secret, old.secret);
+        assert_eq!(unchanged.info, "unchanged");
+
+        let mut replaced = Binding {
+            account: "new-user".into(),
+            secret: "new-secret".into(),
+            ..Default::default()
+        };
+        keep_masked(&old, &mut replaced);
+        assert_eq!(replaced.account, "new-user");
+        assert_eq!(replaced.secret, "new-secret");
+    }
+
     #[test]
     fn exact_match() {
         let v = json!({"status":1,"data":[{"Bug":{"id":1145336192001011673u64,"workspace_id":"45336192","title":"test"}}]});

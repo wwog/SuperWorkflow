@@ -76,12 +76,13 @@ runtime   taskId、startedAt、generatedAt、date、time、datetime、weekday
 issue     当前问题（稳定 15 字段）
 issues    当前问题数组
 check     ok、summary、headline、detail、icon、errors、groups
-prompt    提示词节点输出
+injectPrompt 提示词节点注入执行链路的提示词列表：node、id、prompt
+prompt    最近一次注入的提示词，或 Agent 最终使用的提示词
 repair    status、output
 bash      command、cwd、status、exitCode、stdout、stderr、durationMs、timedOut、truncated
 ```
 
-数据产生节点在修改上下文字段后都会调用同一归一化逻辑。每次执行按节点记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId` 与执行状态，完整写入 `run_records.payload`；`history` 接口按任务聚合执行历史、步骤进度和关联缺陷，`task` 接口按需读取完整节点输入输出。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
+数据产生节点在修改上下文字段后都会调用同一归一化逻辑。每次执行按节点记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId` 与执行状态，完整写入 `run_records.payload`；`history` 接口按任务聚合执行历史、步骤进度和关联缺陷，并支持 `filter` 按历史任务 ID 子串过滤；从事项详情关联进入时自动带上对应历史 ID，清空筛选后恢复该工作流全部历史。`task` 接口按需读取完整节点输入输出。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
 
 ### 节点类型与连线
 
@@ -110,7 +111,7 @@ bash      command、cwd、status、exitCode、stdout、stderr、durationMs、tim
 - 触发器、变更判断、人工审批和 Bash 命令已连接必需的出口。
 - 事项来源已连接、已选绑定项目、Jira 已选事项类型、状态规则完整。
 - 涉及项目读写的节点具备有效目录。
-- 修复和提示词节点需要已绑定且配置模型的工具。统一使用 Codex CLI。
+- Agent 开发（`repair`）节点优先使用节点内独立选择的 Agent、模型与思考程度；未选择时回退到应用页保存的默认配置。修复提示词（`prompt`）节点只把提示词追加到 `injectPrompt`，不调用模型，也不依赖工具绑定。
 - Bash 节点必须填写命令，超时范围为 1–600 秒。可选字段 `cwd` 指定 `SW_ROOT` 下的工作目录，保存新路径和执行时均校验，失效时阻止执行。未指定时默认使用绑定项目的目录，未绑定时使用服务端工作目录。stdout 和 stderr 各截断到 32 KiB。
 - 发送节点已连接 TMM、会话属于当前账号、模板可编译，交互 UID 格式有效。
 

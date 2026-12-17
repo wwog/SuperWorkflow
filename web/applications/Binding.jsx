@@ -18,7 +18,6 @@ export function Binding({ view }) {
     tn: "",
     dev: false,
     ...a,
-    secret: "",
   });
   const [project] = useState(
       f?.source === "tapd" && f?.project ? f.project : "45336192",
@@ -38,19 +37,26 @@ export function Binding({ view }) {
   const act = async (v, to) => {
     if (await send(v)) open(to);
   };
-  const input = (k, label, placeholder, required = true) => (
-    <label>
-      {label}
-      <input
-        type={k === "secret" ? "password" : "text"}
-        required={required}
-        autoComplete="off"
-        placeholder={placeholder}
-        value={b[k]}
-        onChange={(e) => bind({ ...b, [k]: e.target.value })}
-      />
-    </label>
-  );
+  const input = (k, label, placeholder, required = true) => {
+    const masked = k === "secret" && !!a?.secret && b[k] === a.secret;
+    return (
+      <label>
+        {label}
+        <input
+          type={k === "secret" && !masked ? "password" : "text"}
+          required={required}
+          autoComplete="off"
+          placeholder={placeholder}
+          value={b[k] || ""}
+          onFocus={(e) => {
+            if ((k === "secret" && masked) || b[k]?.includes("***"))
+              e.currentTarget.select();
+          }}
+          onChange={(e) => bind({ ...b, [k]: e.target.value })}
+        />
+      </label>
+    );
+  };
   if (names[view])
     return (
       <>
@@ -100,7 +106,7 @@ export function Binding({ view }) {
                   b.account ? "API 密码或 Token" : "个人访问令牌",
                 )}
                 <p>
-                  凭据以明文保存在本机服务端的私有文件中，绑定后不回传页面。
+                  凭据仅保存在本机服务端；已填写内容会脱敏回显，修改后请重新验证并绑定。
                 </p>
               </>
             </>,

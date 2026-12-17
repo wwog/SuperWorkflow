@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
 import { effortLabel } from "../shared/effort";
-import { has } from "../workflow/model";
+import { usesAgentDefaults } from "../workflow/model";
 function versionNumber(text) {
   return text?.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || "";
 }
@@ -145,7 +145,7 @@ export function Tool({ app, installing, install, bind }) {
       {runnable && (
         <>
           <div className="versionRow">
-            工作流模型
+            默认模型
             <button onClick={() => refresh((n) => n + 1)}>
               <RefreshCw size={15} />
               刷新模型
@@ -182,7 +182,7 @@ export function Tool({ app, installing, install, bind }) {
               </p>
             )}
           <div className="versionRow">
-            思考程度
+            默认思考程度
             {selectedModel && (
               <small>支持列表来自当前模型目录</small>
             )}
@@ -226,12 +226,11 @@ export function Tool({ app, installing, install, bind }) {
             验证时仅发送一条测试指令，会消耗少量模型额度。验证成功后保存模型与思考程度到服务端。模型和思考程度均来自当前
             Codex CLI 的真实模型目录。
           </p>
-          {s.works.some(
-            (w) => w.enabled && (has(w, "repair") || has(w, "prompt")),
-          ) &&
+          {s.works.some((w) => w.enabled && usesAgentDefaults(w)) &&
             (model !== savedModel || effort !== savedEffort) && (
               <p className="warn">
-                切换模型或思考程度会暂停使用 Codex 的工作流。
+                切换默认模型或思考程度会暂停依赖默认设置的工作流；已在 Agent
+                节点独立选择配置的工作流不受影响。
               </p>
             )}
           <button

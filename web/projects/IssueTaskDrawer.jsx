@@ -145,7 +145,11 @@ export function IssueTaskDrawer({
                     type="button"
                     className="issueInlineButton"
                     onClick={() =>
-                      onOpenHistory(workflow.uid, relatedTask?.taskId || "")
+                      onOpenHistory(
+                        workflow.uid,
+                        relatedTask?.taskId || "",
+                        relatedTask?.taskId || "",
+                      )
                     }
                   >
                     查看执行历史
@@ -323,7 +327,11 @@ export function IssueTaskDrawer({
                             : "关联工作流已归档或删除"
                         }
                         onClick={() =>
-                          onOpenHistory(item.workflowUid, item.taskId)
+                          onOpenHistory(
+                            item.workflowUid,
+                            item.taskId,
+                            item.taskId,
+                          )
                         }
                       >
                         查看执行历史

@@ -39,20 +39,34 @@ export const routes = [
 export const parents = {
   agent: "agents",
 };
+function decode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 export function readPage() {
   const hash = location.hash.slice(1);
-  if (hash.startsWith("agent/"))
-    return { view: "agent", selected: hash.slice(6) };
-  if (hash.startsWith("history/"))
-    return { view: "history", selected: hash.slice(8) };
-  if (hash.startsWith("task/"))
-    return { view: "history", selected: hash.slice(5) };
-  if (hash.startsWith("settings/"))
-    return { view: "settings", selected: hash.slice(9) };
-  if (hash === "history" || hash === "runs") return { view: "history" };
-  if (hash === "project") return { view: "projects" };
+  const [path, query = ""] = hash.split("?");
+  const params = new URLSearchParams(query);
+  if (path.startsWith("agent/"))
+    return { view: "agent", selected: decode(path.slice(6)) };
+  if (path.startsWith("history/"))
+    return {
+      view: "history",
+      selected: decode(path.slice(8)),
+      filter: params.get("filter") || "",
+    };
+  if (path.startsWith("task/"))
+    return { view: "history", selected: decode(path.slice(5)) };
+  if (path.startsWith("settings/"))
+    return { view: "settings", selected: decode(path.slice(9)) };
+  if (path === "history" || path === "runs")
+    return { view: "history", filter: params.get("filter") || "" };
+  if (path === "project") return { view: "projects" };
   return {
     view:
-      routes.includes(hash) && !["agent"].includes(hash) ? hash : null,
+      routes.includes(path) && path !== "agent" ? path : null,
   };
 }

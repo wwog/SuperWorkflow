@@ -4133,6 +4133,51 @@ main {
   overflow: auto;
 }
 
+.historyFilter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid #343541;
+  border-radius: 9px;
+  background: #17181d;
+}
+
+.historyFilter > svg {
+  flex: none;
+  color: #858394;
+}
+
+.historyFilter input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.historyFilter input:focus,
+.historyFilter input:hover {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.historyFilter button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #aaa8b7;
+}
+
 .historyPending {
   display: grid;
   gap: 4px;

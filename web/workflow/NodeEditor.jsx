@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronRight,
   Trash2,
   ArrowRight,
   HelpCircle,
@@ -16,7 +15,7 @@ import { specs } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
 import { Directory } from "../projects/Directory";
-import { names } from "../applications/catalog";
+import { names, tools } from "../applications/catalog";
 import { SendEditor } from "../cards/SendEditor";
 import { DataPreview } from "./DataPreview";
 import { NodeHelp } from "./NodeHelp";
@@ -27,6 +26,14 @@ export function NodeEditor({ selected }) {
   const [draft, set] = useState(f);
   const [text, write] = useState(selected.text || "");
   const [owner, writeOwner] = useState(selected.owner || "");
+  const [agent, setAgent] = useState(selected.agent || "");
+  const [model, setModel] = useState(selected.model || "");
+  const [effort, setEffort] = useState(selected.effort || "");
+  const [models, setModels] = useState([]);
+  const [modelsStatus, setModelsStatus] = useState({
+    loading: false,
+    error: "",
+  });
   const [timeout, writeTimeout] = useState(selected.timeout ?? 60);
   const [cwd, setCwd] = useState(selected.cwd || "");
   const [testing, setTesting] = useState(false);
@@ -46,6 +53,20 @@ export function NodeEditor({ selected }) {
   const [chatList, setChatList] = useState(null);
   const n = selected,
     k = n.kind;
+  const defaultAgent = tools[0] || "codex";
+  const agentKey = agent || defaultAgent;
+  const appDefault = s.apps[agentKey];
+  const effectiveModel = model || appDefault?.model || "";
+  const selectedModel = models.find((item) => item.id === effectiveModel);
+  const efforts = selectedModel?.efforts || [];
+  const effectiveEffort =
+    effort ||
+    (model
+      ? selectedModel?.defaultEffort || ""
+      : appDefault?.effort || selectedModel?.defaultEffort || "");
+  const defaultEffortLabel = model
+    ? effortLabel(selectedModel?.defaultEffort)
+    : effortLabel(appDefault?.effort || selectedModel?.defaultEffort);
   const projects = s.projects.filter((p) => p.valid);
   const projectBinding = s.projects.find(
     (p) => p.key === f.source + "/" + f.project,
@@ -73,6 +94,30 @@ export function NodeEditor({ selected }) {
       live = false;
     };
   }, [k, policy.tmm_approval, s.online, w.uid]);
+  useEffect(() => {
+    if (k !== "repair") return;
+    let live = true;
+    setModels([]);
+    setModelsStatus({ loading: true, error: "" });
+    request({ op: "models", app: agentKey })
+      .then(({ models: list }) => {
+        if (!live) return;
+        setModels(
+          (list || []).map((item) =>
+            typeof item === "string"
+              ? { id: item, defaultEffort: "", efforts: [] }
+              : item,
+          ),
+        );
+        setModelsStatus({ loading: false, error: "" });
+      })
+      .catch((error) => {
+        if (live) setModelsStatus({ loading: false, error: error.message });
+      });
+    return () => {
+      live = false;
+    };
+  }, [k, agentKey, w.uid]);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(async () => {
@@ -134,6 +179,31 @@ export function NodeEditor({ selected }) {
       setTesting(false);
     }
   }
+  function changeAgent(value) {
+    if ((value || defaultAgent) === agentKey) {
+      setAgent(value);
+      return;
+    }
+    setAgent(value);
+    setModel("");
+    setEffort("");
+  }
+  function changeModel(value) {
+    setModel(value);
+    if (!value) {
+      setEffort("");
+      return;
+    }
+    const option = models.find((item) => item.id === value);
+    const levels = option?.efforts || [];
+    setEffort((current) => {
+      if (!levels.length) return "";
+      if (levels.some((item) => item.id === current)) return current;
+      if (levels.some((item) => item.id === option.defaultEffort))
+        return option.defaultEffort;
+      return levels[0]?.id || "";
+    });
+  }
   const saveNode = async () => {
     if (testing) return;
     if (
@@ -145,6 +215,22 @@ export function NodeEditor({ selected }) {
     if (k === "bash") {
       const error = bashError();
       if (error) return toast(error);
+    }
+    if (k === "repair") {
+      if (!model && !appDefault?.model) return toast("请选择模型");
+      if (models.length) {
+        if (model && !models.some((item) => item.id === model))
+          return toast("请选择当前可用的模型");
+        const option = models.find(
+          (item) => item.id === (model || appDefault?.model),
+        );
+        if (
+          effort &&
+          option?.efforts?.length &&
+          !option.efforts.some((item) => item.id === effort)
+        )
+          return toast("请选择当前模型支持的思考程度");
+      }
     }
     const nextPolicy = {
       tmm_approval: Boolean(policy.tmm_approval),
@@ -171,6 +257,9 @@ export function NodeEditor({ selected }) {
                 ...n,
                 text,
                 owner: k === "transition" ? owner.trim() : n.owner || "",
+                agent: k === "repair" ? agent.trim() : "",
+                model: k === "repair" ? model.trim() : "",
+                effort: k === "repair" ? effort.trim() : "",
                 policy: nextPolicy,
                 timeout: k === "bash" ? Number(timeout) : n.timeout,
                 cwd: k === "bash" ? cwd : undefined,
@@ -342,26 +431,112 @@ export function NodeEditor({ selected }) {
             <p>执行至此时结束当前分支。</p>
           ) : (
             <>
-              {["prompt", "repair"].includes(k) && (
-                <button
-                  className="row"
-                  type="button"
-                  onClick={() => open("codex")}
-                >
-                  <div>
-                    Codex CLI
-                    <small>{s.apps.codex?.model || "配置并验证模型"}</small>
-                  </div>
-                  <ChevronRight />
-                </button>
-              )}
               {k === "repair" && (
                 <>
+                  <div className="formSection agentConfig">
+                    <h4>Agent 配置</h4>
+                    <small className="fieldHint">
+                      应用中的设置仅作为默认值，这里的选择只影响当前节点。
+                    </small>
+                    <label>
+                      Agent
+                      <select
+                        value={agent}
+                        onChange={(e) => changeAgent(e.target.value)}
+                      >
+                        <option value="">
+                          应用默认（{names[defaultAgent] || defaultAgent}）
+                        </option>
+                        {tools.map((tool) => (
+                          <option key={tool} value={tool}>
+                            {names[tool] || tool}
+                          </option>
+                        ))}
+                        {agent && !tools.includes(agent) && (
+                          <option value={agent}>{agent}</option>
+                        )}
+                      </select>
+                    </label>
+                    <label>
+                      模型
+                      <select
+                        value={model}
+                        disabled={modelsStatus.loading && !models.length}
+                        onChange={(e) => changeModel(e.target.value)}
+                      >
+                        <option value="">
+                          {modelsStatus.loading && !appDefault?.model
+                            ? "应用默认（读取中…）"
+                            : `应用默认（${appDefault?.model || "未设置"}）`}
+                        </option>
+                        {models.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.id}
+                          </option>
+                        ))}
+                        {model &&
+                          !models.some((item) => item.id === model) && (
+                            <option value={model}>{model}</option>
+                          )}
+                      </select>
+                    </label>
+                    <label>
+                      思考程度
+                      <select
+                        value={effort}
+                        disabled={!efforts.length && !effort}
+                        onChange={(e) => setEffort(e.target.value)}
+                      >
+                        {efforts.length ? (
+                          <>
+                            <option value="">默认（{defaultEffortLabel}）</option>
+                            {efforts.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {effortLabel(item.id)}
+                              </option>
+                            ))}
+                            {effort &&
+                              !efforts.some((item) => item.id === effort) && (
+                                <option value={effort}>
+                                  {effortLabel(effort)}
+                                </option>
+                              )}
+                          </>
+                        ) : effort ? (
+                          <option value={effort}>{effortLabel(effort)}</option>
+                        ) : (
+                          <option value="">
+                            {modelsStatus.loading
+                              ? "正在读取…"
+                              : "当前模型未提供思考程度选项"}
+                          </option>
+                        )}
+                      </select>
+                    </label>
+                    {modelsStatus.error && (
+                      <p className="danger">{modelsStatus.error}</p>
+                    )}
+                    {model &&
+                      models.length > 0 &&
+                      !models.some((item) => item.id === model) && (
+                        <p className="warn">
+                          已保存的模型 {model} 不在当前列表中，请重新选择。
+                        </p>
+                      )}
+                    {effort &&
+                      efforts.length > 0 &&
+                      !efforts.some((item) => item.id === effort) && (
+                        <p className="warn">
+                          已保存的思考程度 {effortLabel(effort)}
+                          不被当前模型支持，请重新选择。
+                        </p>
+                      )}
+                  </div>
                   <p>
-                    使用 {names.codex} · {s.apps.codex?.model || "当前路由模型"}
-                    （
-                    {s.apps.codex?.effort
-                      ? effortLabel(s.apps.codex.effort)
+                    使用 {names[agentKey] || agentKey} ·{" "}
+                    {effectiveModel || "当前路由模型"}（
+                    {effectiveEffort
+                      ? effortLabel(effectiveEffort)
                       : "默认思考程度"}
                     ）在独立工作区开发并测试。Git 自动合并，遇到冲突由
                     Agent 解决。完成后走「完成」分支，执行失败走「错误」分支。
@@ -493,13 +668,19 @@ export function NodeEditor({ selected }) {
                   </div>
                 </>
               )}
+              {k === "prompt" && (
+                <p>
+                  提示词节点只把提示词注入执行链路，不调用模型；后续 Agent
+                  开发节点会按顺序消费这些提示词。
+                </p>
+              )}
               <label>
                 {{
                   condition: "缺陷状态（留空仅判断有无变化）",
                   approval: "审批说明",
                   repair: "补充修复要求",
                   record: "记录模板（支持 Markdown 与数据变量）",
-                  prompt: "附加要求",
+                  prompt: "提示词内容",
                 }[k] || "说明"}
                 <textarea
                   value={text}

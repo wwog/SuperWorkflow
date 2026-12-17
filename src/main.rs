@@ -294,13 +294,27 @@ impl Data {
         write_private(path, &serde_json::to_vec(self)?)
     }
     fn public(&self, root: &Path, online: bool, store: &store::Store) -> Value {
-        let apps = self.apps.iter().map(|(k, b)| {
-            let mut app = json!({"info":b.info,"model":b.model,"effort":b.effort,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev});
-            if k == "im" {
-                app["hasApiToken"] = json!(!b.api_token.trim().is_empty());
-            }
-            (k, app)
-        }).collect::<BTreeMap<_, _>>();
+        let apps = self
+            .apps
+            .iter()
+            .map(|(k, b)| {
+                let mut app = json!({
+                    "info": b.info,
+                    "model": b.model,
+                    "effort": b.effort,
+                    "account": providers::mask(&b.account),
+                    "secret": providers::mask(&b.secret),
+                    "url": b.url,
+                    "ak": b.ak,
+                    "tn": b.tn,
+                    "dev": b.dev
+                });
+                if k == "im" {
+                    app["hasApiToken"] = json!(!b.api_token.trim().is_empty());
+                }
+                (k, app)
+            })
+            .collect::<BTreeMap<_, _>>();
         let projects = self
             .projects
             .iter()
@@ -503,6 +517,11 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             } else {
                 serde_json::from_value(v["binding"].clone())?
             };
+            if v["op"] == "bind"
+                && let Some(old) = d.apps.get(k)
+            {
+                providers::keep_masked(old, &mut b);
+            }
             let p = v["project"].as_str().unwrap_or("45336192");
             if k == "tapd" {
                 key(k, p)?;
@@ -1015,7 +1034,8 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let uid = field(&v, "uid")?;
             let before = v["before"].as_i64();
             let limit = v["limit"].as_i64().unwrap_or(20);
-            return s.store.workflow_history(uid, before, limit);
+            let filter = v["filter"].as_str().unwrap_or_default();
+            return s.store.workflow_history(uid, before, limit, filter);
         }
         "task" => {
             let task_id = field(&v, "taskId")?.to_owned();
@@ -2192,12 +2212,9 @@ utun4: flags=8051
         assert!(!data.works[1].due(60));
         let first_uid = data.works[0].uid.clone();
         let second_uid = data.works[1].uid.clone();
-        assert!(
-            !data
-                .public(Path::new("."), false, &store)
-                .to_string()
-                .contains("test-only")
-        );
+        let public = data.public(Path::new("."), false, &store);
+        assert!(!public.to_string().contains("test-only"));
+        assert_eq!(public["apps"]["tapd"]["secret"], "tes***nly");
         data.works[0].running = true;
         let d = Data::load(json!(data), Some(&store)).unwrap();
         assert!(!d.works[0].enabled && !d.works[0].running);
@@ -2466,6 +2483,15 @@ utun4: flags=8051
         assert_eq!(history["items"][0]["state"], "hit");
         assert_eq!(history["items"][0]["steps"][0]["nodeId"], "issue");
         assert_eq!(history["items"][0]["steps"][0]["status"], "success");
+
+        let filtered = route(
+            state.clone(),
+            json!({"op":"history","uid":"workflow-1","filter":"missing"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered["total"], 0);
+        assert!(filtered["items"].as_array().unwrap().is_empty());
 
         let task = route(state, json!({"op":"task","taskId":"task-1"}))
             .await

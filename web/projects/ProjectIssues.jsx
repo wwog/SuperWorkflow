@@ -341,10 +341,10 @@ export function ProjectIssues({ info, source, project }) {
     }
   }
 
-  function openHistory(workflowUid, taskId = "") {
+  function openHistory(workflowUid, taskId = "", filter = taskId) {
     if (!workflowUid) return;
     setTaskDrawer(null);
-    choose(workflowUid, "history", taskId);
+    choose(workflowUid, "history", taskId, filter);
   }
 
   return (

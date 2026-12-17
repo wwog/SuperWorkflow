@@ -5,6 +5,7 @@ import { useApp } from "../app/context";
 import { date } from "../shared/date";
 import { request } from "../shared/request";
 import { Pagination } from "../shared/Pagination";
+import { effortLabel } from "../shared/effort";
 import { has } from "../workflow/model";
 import { names } from "../applications/catalog";
 function EventHead() {
@@ -184,6 +185,7 @@ export function Runs() {
           {r.model && (
             <small>
               {names[r.cli] || r.cli} · {r.model}
+              {r.effort ? " · " + effortLabel(r.effort) : ""}
             </small>
           )}
         </article>

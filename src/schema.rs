@@ -1442,6 +1442,34 @@ mod tests {
     }
 
     #[test]
+    fn normalize_exposes_injected_prompts_with_node_metadata() {
+        let flow = Flow::default();
+        let inject = vec![json!({
+            "node": "prompt",
+            "id": "prompt-1",
+            "prompt": "先补充回归测试"
+        })];
+        let data = normalize(
+            &flow,
+            "task-1",
+            0,
+            "",
+            &Value::Null,
+            &[],
+            &Value::Null,
+            "",
+            &inject,
+            "idle",
+            "",
+            &Value::Null,
+        );
+        assert_eq!(data["injectPrompt"][0]["node"], "prompt");
+        assert_eq!(data["injectPrompt"][0]["id"], "prompt-1");
+        assert_eq!(data["injectPrompt"][0]["prompt"], "先补充回归测试");
+        assert_eq!(data["prompt"], "先补充回归测试");
+    }
+
+    #[test]
     fn check_template_uses_normalized_report() {
         let flow = Flow::default();
         let mut data = base(&flow, "t", 0, &chrono::Local::now());

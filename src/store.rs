@@ -687,28 +687,35 @@ impl Store {
         workflow_uid: &str,
         before: Option<i64>,
         limit: i64,
+        filter: &str,
     ) -> Result<Value> {
         let conn = self.lock()?;
         let limit = limit.clamp(1, 100);
+        let filter = filter.trim();
         let total: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT task_id) FROM run_records WHERE workflow_uid=?1",
-            [workflow_uid],
+            "SELECT COUNT(DISTINCT task_id) FROM run_records
+             WHERE workflow_uid=?1
+               AND (?2='' OR instr(lower(task_id),lower(?2))>0)",
+            params![workflow_uid, filter],
             |row| row.get(0),
         )?;
         let mut stmt = conn.prepare(
             "WITH latest AS (
                 SELECT task_id, MAX(id) AS id
-                FROM run_records WHERE workflow_uid=?1 GROUP BY task_id
+                FROM run_records
+                WHERE workflow_uid=?1
+                  AND (?2='' OR instr(lower(task_id),lower(?2))>0)
+                GROUP BY task_id
              )
              SELECT r.task_id, latest.id, r.payload,
                 (SELECT MIN(at) FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id),
                 (SELECT COUNT(*) FROM run_records c WHERE c.workflow_uid=?1 AND c.task_id=r.task_id),
                 (SELECT kind FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id ORDER BY id ASC LIMIT 1)
              FROM latest JOIN run_records r ON r.id=latest.id
-             WHERE (?2 IS NULL OR latest.id < ?2)
-             ORDER BY latest.id DESC LIMIT ?3",
+             WHERE (?3 IS NULL OR latest.id < ?3)
+             ORDER BY latest.id DESC LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![workflow_uid, before, limit + 1], |row| {
+        let rows = stmt.query_map(params![workflow_uid, filter, before, limit + 1], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
@@ -1081,7 +1088,10 @@ fn run_summary(run: &Value) -> Value {
         "model": run["model"],
         "effort": run["effort"],
         "stepCount": run["steps"].as_array().map_or(0, Vec::len),
-        "hasPrompt": run["prompt"].as_str().is_some_and(|value| !value.is_empty()),
+        "hasPrompt": run["prompt"].as_str().is_some_and(|value| !value.is_empty())
+            || run["injectPrompt"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
         "hasOutput": run["output"].as_str().is_some_and(|value| !value.is_empty()),
     })
 }
@@ -1666,7 +1676,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        let history = store.workflow_history("workflow-1", None, 100).unwrap();
+        let history = store
+            .workflow_history("workflow-1", None, 100, "")
+            .unwrap();
         assert_eq!(history["total"], 1);
         assert_eq!(history["hasMore"], false);
         let item = &history["items"][0];
@@ -1701,7 +1713,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let first = store.workflow_history("workflow-1", None, 2).unwrap();
+        let first = store.workflow_history("workflow-1", None, 2, "").unwrap();
         assert_eq!(first["total"], 5);
         assert_eq!(first["hasMore"], true);
         let first_ids: Vec<_> = first["items"]
@@ -1713,7 +1725,7 @@ mod tests {
         assert_eq!(first_ids, vec!["task-4", "task-3"]);
         let cursor = first["nextCursor"].as_i64().unwrap();
         let second = store
-            .workflow_history("workflow-1", Some(cursor), 2)
+            .workflow_history("workflow-1", Some(cursor), 2, "")
             .unwrap();
         assert_eq!(second["hasMore"], true);
         let second_ids: Vec<_> = second["items"]
@@ -1724,11 +1736,43 @@ mod tests {
             .collect();
         assert_eq!(second_ids, vec!["task-2", "task-1"]);
         let last = store
-            .workflow_history("workflow-1", second["nextCursor"].as_i64(), 2)
+            .workflow_history("workflow-1", second["nextCursor"].as_i64(), 2, "")
             .unwrap();
         assert_eq!(last["hasMore"], false);
         assert_eq!(last["items"].as_array().unwrap().len(), 1);
         assert_eq!(last["items"][0]["taskId"], "task-0");
+    }
+
+    #[test]
+    fn workflow_history_filters_by_task_id_case_insensitively() {
+        let store = Store::memory().unwrap();
+        for (index, task_id) in ["Task-Alpha", "task-beta", "other-gamma"].into_iter().enumerate() {
+            store
+                .add_run(
+                    "workflow-1",
+                    &json!({
+                        "taskId": task_id,
+                        "at": 100 + index,
+                        "state": "hit",
+                        "steps": []
+                    }),
+                )
+                .unwrap();
+        }
+        let filtered = store
+            .workflow_history("workflow-1", None, 20, "alpha")
+            .unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["items"][0]["taskId"], "Task-Alpha");
+        let shared = store
+            .workflow_history("workflow-1", None, 20, "TASK-")
+            .unwrap();
+        assert_eq!(shared["total"], 2);
+        let none = store
+            .workflow_history("workflow-1", None, 20, "missing")
+            .unwrap();
+        assert_eq!(none["total"], 0);
+        assert!(none["items"].as_array().unwrap().is_empty());
     }
 
     #[test]

@@ -343,6 +343,44 @@ mod tests {
         assert_eq!(select(&models, "yes", "unknown").unwrap(), ("yes".into(), "high".into()));
         assert!(catalog("{}").is_err());
     }
+
+    #[test]
+    fn node_model_and_effort_override_app_defaults() {
+        let models = catalog(
+            r#"{"models":[
+                {"slug":"a","visibility":"list","default_reasoning_level":"high",
+                 "supported_reasoning_levels":[
+                   {"effort":"low","description":"lighter"},
+                   {"effort":"high","description":"deeper"}
+                 ]},
+                {"slug":"b","visibility":"list","default_reasoning_level":"medium",
+                 "supported_reasoning_levels":[
+                   {"effort":"medium","description":"balanced"},
+                   {"effort":"max","description":"deepest"}
+                 ]}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_node(&models, "b", "max", "a", "high").unwrap(),
+            ("b".into(), "max".into())
+        );
+        assert_eq!(
+            resolve_node(&models, "", "", "a", "low").unwrap(),
+            ("a".into(), "low".into())
+        );
+        assert_eq!(
+            resolve_node(&models, "b", "", "a", "high").unwrap(),
+            ("b".into(), "medium".into())
+        );
+        assert_eq!(
+            resolve_node(&models, "", "low", "a", "high").unwrap(),
+            ("a".into(), "low".into())
+        );
+        assert!(resolve_node(&models, "missing", "low", "a", "high").is_err());
+        assert!(resolve_node(&models, "b", "low", "a", "high").is_err());
+    }
+
     #[tokio::test]
     async fn codex_receives_model_and_input() {
         use std::os::unix::fs::PermissionsExt;
