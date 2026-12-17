@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../app/context";
+import { contracts } from "../workflow/connections";
 import { request } from "../shared/request";
 import { CardPreview } from "./CardPreview";
 import { MemberPicker } from "./MemberPicker";
-import { defaultCard, presetContent, readCard } from "./model";
+import { presetContent, readCard } from "./model";
 import presets from "./presets.json";
 
 const HTML_TAGS = [
@@ -16,47 +17,26 @@ const HTML_TAGS = [
   "hr",
   "br",
 ];
-const VARIABLES = [
-  "workflow.name",
-  "workflow.project",
-  "runtime.date",
-  "runtime.time",
-  "runtime.datetime",
-  "runtime.weekday",
-  "issue.id",
-  "issue.title",
-  "issue.status",
-  "issue.owner",
-  "issue.priority",
-  "issue.severity",
-  "issue.url",
-  "issue.description",
-  "issue.assets",
-  "count",
-  "check.icon",
-  "check.headline",
-  "check.detail",
-  "check.summary",
-  "prompt",
-  "repair.status",
-  "repair.output",
-];
-
-export function SendEditor({ text, write }) {
-  const { s, w, runtime, open } = useApp();
+export function SendEditor({ text, write, info, scenario, setScenario }) {
+  const { s, runtime, open } = useApp();
   const [list, setList] = useState({});
   const [query, setQuery] = useState("");
-  const [preview, setPreview] = useState({});
   const [revision, setRevision] = useState(0);
-  const [example, setExample] = useState("success");
   const textarea = useRef();
   const model = readCard(text);
-  const isCheck =
-    model.preset === "check" ||
-    model.html.includes("{check.") ||
-    model.title.includes("{check.") ||
-    (!model.preset && w.graph.nodes.some((node) => node.kind === "check"));
-  const scenario = isCheck ? example : "issues";
+  const fields = info?.inputs?.fields || [];
+  const available = new Set(fields.map((field) => field.availability));
+  const body = model.title + " " + model.html;
+  const missing = [
+    [
+      "issue",
+      /\{(?:issue[.}]|issues\[|bug[s]?\[|bug[.}]|count\}|\{#each (?:issues|bugs)\})/,
+    ],
+    ["check", /\{check\./],
+    ["bash", /\{bash\./],
+    ["repair", /\{repair\./],
+    ["prompt", /\{prompt\}/],
+  ].filter(([key, pattern]) => !available.has(key) && pattern.test(body));
   const update = (patch) => write(JSON.stringify({ ...model, ...patch }));
   const updateAction = (index, patch) =>
     update({
@@ -79,27 +59,6 @@ export function SendEditor({ text, write }) {
       live = false;
     };
   }, [revision, s.online]);
-
-  useEffect(() => {
-    let live = true;
-    const timer = setTimeout(() => {
-      request({
-        op: "preview",
-        scenario,
-        text: text || JSON.stringify(defaultCard),
-      })
-        .then((value) => {
-          if (live) setPreview(value);
-        })
-        .catch((error) => {
-          if (live) setPreview({ error: error.message });
-        });
-    }, 220);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [text, scenario]);
 
   function insert(value) {
     const element = textarea.current;
@@ -132,22 +91,25 @@ export function SendEditor({ text, write }) {
       </div>
       <div className="previewHeading">
         <span>消息预览</span>
-        {isCheck && (
+        {(available.has("check") || available.has("bash")) && (
           <select
-            aria-label="自检示例"
-            value={example}
-            onChange={(event) => setExample(event.target.value)}
+            aria-label="上游结果示例"
+            value={scenario}
+            onChange={(event) => setScenario(event.target.value)}
           >
-            <option value="success">自检通过</option>
-            <option value="failure">自检异常</option>
+            <option value="success">成功示例</option>
+            <option value="failure">失败示例</option>
           </select>
         )}
       </div>
-      <CardPreview preview={preview} />
-      {model.preset === "check" &&
-        !w.graph.nodes.some((node) => node.kind === "check") && (
-          <p className="warn">请在发送前连接应用自检节点。</p>
-        )}
+      <CardPreview preview={info?.card || (info?.error ? info : {})} />
+      {fields.length > 0 && missing.length > 0 && (
+        <p className="warn">
+          部分路径没有经过
+          {missing.map(([kind]) => contracts[kind].name).join("、")}
+          ，相关变量可能为空。可改用通用通知。
+        </p>
+      )}
 
       <section className="formSection">
         <h4>卡片样式</h4>
@@ -356,7 +318,7 @@ export function SendEditor({ text, write }) {
             </div>
             <strong>数据变量</strong>
             <div className="tags">
-              {VARIABLES.map((key) => (
+              {fields.map(({ path: key }) => (
                 <button
                   type="button"
                   key={key}

@@ -1,4 +1,12 @@
 {
+  "notice": {
+    "name": "通用通知",
+    "title": "{workflow.name}",
+    "theme": "brand",
+    "center": false,
+    "interactive": false,
+    "html": "<p>工作流已执行到通知步骤。</p><hr><small>{runtime.datetime} · 任务 {runtime.taskId}</small>"
+  },
   "daily": {
     "name": "缺陷日报",
     "title": "缺陷日报 · {runtime.date}",

@@ -102,6 +102,7 @@ export function DataPreview({ info, scenario, onScenario }) {
   const hasScenario =
     inputs.data?.check != null ||
     outputs.data?.check != null ||
+    inputs.fields?.some((field) => field.availability === "bash") ||
     info.node?.kind === "bash";
   const tabs = [
     { value: "fields", label: "字段", count: inputs.fields?.length },
@@ -222,7 +223,7 @@ export function ConnectionPreview({ info, onOpen, onClose }) {
         </>
       ) : (
         <p className="dataNote">
-          上游提供工作流与运行信息，连接缺陷或自检节点后会显示业务字段。
+          当前可使用工作流名称、任务编号和运行时间等基础信息。
         </p>
       )}
       <div className="dialogActions">

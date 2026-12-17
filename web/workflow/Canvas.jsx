@@ -19,6 +19,7 @@ import { useApp } from "../app/context";
 import { Button } from "../shared/ui";
 import { request } from "../shared/request";
 import { template, templates } from "./model";
+import { connectionProblem, withConnection } from "./connections";
 import { Card } from "./NodeCard";
 import { ConnectionPreview } from "./DataPreview";
 import { CanvasContext } from "./canvasContext";
@@ -35,6 +36,7 @@ export function Canvas() {
   const [hand, h] = useState(false),
     [mini, m] = useState(true);
   const [connection, setConnection] = useState(null);
+  const [drag, setDrag] = useState(null);
   const [narrow, setNarrow] = useState(innerWidth < 1300);
   const [history, setHistory] = useState({
     items: [],
@@ -335,7 +337,7 @@ export function Canvas() {
     top: 88,
     bottom: 76,
     left: historyMode ? 352 : 18,
-    right: 18,
+    right: historyMode ? 18 : 52,
   };
   const fit = () => api.fitView({ padding, maxZoom: 1, duration: 220 });
   const signature = [
@@ -385,11 +387,39 @@ export function Canvas() {
           !ns.includes(e.target),
       ),
     });
-  async function connect({ source, target, sourceHandle: port }) {
-    if (source === target) return toast("不能连接节点自身");
-    const edges = g.edges.filter((e) => e.source !== source || e.port !== port);
-    if (!(await apply({ ...g, edges: [...edges, { source, target, port }] })))
-      return;
+  function nextStep(source, port, position) {
+    const node = api.getNode(source);
+    if (!node) return;
+    setConnection(null);
+    open("nodes", {
+      source,
+      port,
+      x: position?.x ?? node.position.x + (node.measured?.width || 250) + 96,
+      y: position?.y ?? node.position.y + (port === "no" ? 255 : 0),
+    });
+  }
+  function endDrag(event, { fromHandle, toHandle, isValid, to }) {
+    setDrag(null);
+    if (!fromHandle || isValid) return;
+    const forward = fromHandle.type === "source";
+    if (toHandle && fromHandle.type !== toHandle.type) {
+      const source = forward ? fromHandle : toHandle;
+      const target = forward ? toHandle : fromHandle;
+      const reason = connectionProblem(w, {
+        source: source.nodeId,
+        sourceHandle: source.id,
+        target: target.nodeId,
+      });
+      if (reason) toast(reason);
+    } else if (forward && !toHandle && event.target.closest?.(".react-flow__pane")) {
+      nextStep(fromHandle.nodeId, fromHandle.id, to);
+    }
+  }
+  async function connect(edge) {
+    const reason = connectionProblem(w, edge);
+    if (reason) return toast(reason);
+    const { source, target, sourceHandle: port } = edge;
+    if (!(await apply(withConnection(g, source, port, target)))) return;
     try {
       const info = await request({
         op: "node_data",
@@ -434,6 +464,8 @@ export function Canvas() {
     <CanvasContext.Provider
       value={{
         historyMode,
+        nextStep,
+        drag,
         openIssue: setHistoryIssue,
         openAgentStream: setAgentStreamId,
         focusNode,
@@ -447,6 +479,12 @@ export function Canvas() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={historyMode ? undefined : connect}
+          isValidConnection={(edge) => !connectionProblem(w, edge)}
+          onConnectStart={(_, handle) => {
+            setConnection(null);
+            setDrag(handle);
+          }}
+          onConnectEnd={endDrag}
           onDelete={
             historyMode
               ? undefined

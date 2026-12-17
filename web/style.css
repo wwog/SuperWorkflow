@@ -1050,8 +1050,14 @@ main {
 .errors button svg:last-child:not(:first-child) {
   margin-left: auto;
 }
-.react-flow .conditionNode.invalid .rule {
-  margin-bottom: 60px;
+.react-flow .node:has(.branches) .rule {
+  width: calc(100% - 35px);
+  display: block;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+.react-flow .node.invalid:has(.branches) .errors {
+  margin-top: 55px;
 }
 .react-flow .short.invalid {
   width: 222px;
@@ -5591,4 +5597,79 @@ main {
   .issueRepairItem small {
     grid-column: 2 / -1;
   }
+}
+
+/* Workflow connections */
+.node .nextStep {
+  position: absolute;
+  left: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #716099;
+  color: #d6c9ff;
+  background: #312945;
+}
+.node .nextStep.below {
+  left: 50%;
+  top: calc(100% + 14px);
+  transform: translateX(-50%);
+}
+.node .nextStep.connected {
+  opacity: 0.45;
+}
+.node:hover .nextStep.connected,
+.node .nextStep:focus-visible {
+  opacity: 1;
+}
+.node .nextStep:hover {
+  background: #7351c6;
+  color: white;
+}
+.react-flow .node.validTarget {
+  border-color: #56c9ad;
+  box-shadow: 0 0 0 3px #56c9ad28;
+}
+.react-flow .validTarget .react-flow__handle.target {
+  border-color: #56c9ad;
+}
+.node .targetHint {
+  position: absolute;
+  pointer-events: none;
+  top: calc(100% + 6px);
+  left: 0;
+  font-size: 12px;
+  color: #83e6c9;
+  background: #17372f;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.blockedTarget .targetHint {
+  color: #ffc6b2;
+  background: #442d28;
+}
+.nextSummary {
+  padding: 12px 14px;
+  background: var(--accent-soft);
+  border-radius: 10px;
+}
+.nextSummary small {
+  color: #d2c6ee;
+}
+.nextSummary .warn {
+  color: #ffc6a0;
+}
+.nodePick .row:disabled {
+  opacity: 0.75;
+  background: #212126;
+}
+.nodePick .row:disabled small {
+  color: #ffccac;
+}
+.nodePick .inputLabel {
+  margin-left: 8px;
+  color: #bca7fa;
+  font-size: 11px;
 }

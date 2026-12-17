@@ -332,14 +332,21 @@ impl Data {
                 };
                 let runs = store.run_overview(&w.uid).unwrap_or_default();
                 let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"latestRun":runs.latest_run,"latestEvent":runs.latest_event,"runCount":runs.run_count,"sync":{"issues":sync.total_issues,"syncedAt":sync.synced_at,"lastError":sync.last_error}});
-                value["errors"] = json!(self.problems(w, root));
-                value["problem"] = json!(self.check(w, root).err().map(|e| e.to_string()));
-                if !online && w.graph.has("send"){
-                    for n in w.graph.nodes.iter().filter(|n|n.kind=="send"){
-                        value["errors"][&n.id]=json!([{"message":"请重新连接 TMM","to":"im"}]);
+                let mut report = self.report(w, root);
+                if !online {
+                    for n in w.graph.nodes.iter().filter(|n| n.kind == "send") {
+                        let errors = report.errors.entry(n.id.clone()).or_default();
+                        if !errors.iter().any(|item| item["to"] == "im") {
+                            errors.push(json!({"message":"请重新连接 TMM","to":"im"}));
+                        }
+                        if report.ready.is_ok() {
+                            report.ready = Err(anyhow::anyhow!("请重新连接 TMM"));
+                        }
                     }
-                    value["problem"]=json!("请重新连接 TMM");
                 }
+                value["contexts"] = json!(report.contexts);
+                value["errors"] = json!(report.errors);
+                value["problem"] = json!(report.ready.err().map(|e| e.to_string()));
                 value["last"] = Value::Null;
                 value["repaired"] = Value::Null;
                 value["pending"] = w
@@ -457,14 +464,7 @@ impl Data {
         Ok(PathBuf::from(real))
     }
     fn check(&self, w: &Work, root: &Path) -> Result<()> {
-        w.graph.validate(true)?;
-        if let Some(issue) = self.problems(w, root).values().next() {
-            bail!(
-                "{}",
-                issue[0]["message"].as_str().unwrap_or("请检查工作流配置")
-            )
-        }
-        Ok(())
+        self.report(w, root).ready
     }
 }
 impl Work {

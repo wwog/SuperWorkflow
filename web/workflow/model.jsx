@@ -14,40 +14,32 @@ import {
   UserCheck,
   StickyNote,
 } from "lucide-react";
+import { contracts } from "./connections";
 import { scheduled } from "./schedule";
 import { defaultCard, presetContent } from "../cards/model";
 import { uid } from "./uid";
 export { uid };
-export const specs = {
-  timer: ["触发器", CalendarClock, "orange", "按周期或手动运行"],
-  issue: [
-    "缺陷扫描",
-    Box,
-    "tapd",
-    "读取当前账户或未分配处理人的 TAPD / Jira 事项",
-  ],
-  condition: ["变更判断", Split, "purple", "按状态和变更分支"],
-  check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
-  approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
-  bash: ["Bash 命令", Terminal, "orange", "在指定工作目录中执行自定义命令"],
-  repair: [
-    "Agent 开发",
-    SquareTerminal,
-    "purple",
-    "排队开发、测试并按分支继续",
-  ],
-  prompt: ["修复提示词", FileCheck2, "purple", "生成可复制的提示词"],
-  note: ["备注", StickyNote, "orange", "将说明写入运行记录"],
-  transition: [
-    "状态流转",
-    ArrowRightLeft,
-    "mint",
-    "更新看板状态，可同时更改处理人",
-  ],
-  send: ["发送卡片", MessageSquare, "mint", "将缺陷汇总到 TMM 会话"],
-  record: ["记录结果", FileCheck2, "mint", "保存本次处理结果"],
-  skip: ["跳过本次", SkipForward, "", "结束当前分支"],
+const appearance = {
+  timer: [CalendarClock, "orange", "按周期或手动运行"],
+  issue: [Box, "tapd", "读取当前账户或未分配处理人的 TAPD / Jira 事项"],
+  condition: [Split, "purple", "按状态和变更分支"],
+  check: [Activity, "orange", "检查应用套件绑定与连通性"],
+  approval: [UserCheck, "orange", "等待通过或拒绝"],
+  bash: [Terminal, "orange", "在指定工作目录中执行自定义命令"],
+  repair: [SquareTerminal, "purple", "排队开发、测试并按分支继续"],
+  prompt: [FileCheck2, "purple", "生成可复制的提示词"],
+  note: [StickyNote, "orange", "将说明写入运行记录"],
+  transition: [ArrowRightLeft, "mint", "更新看板状态，可同时更改处理人"],
+  send: [MessageSquare, "mint", "将工作流消息或上游结果发送到 TMM 会话"],
+  record: [FileCheck2, "mint", "保存本次处理结果"],
+  skip: [SkipForward, "", "结束当前分支"],
 };
+export const specs = Object.fromEntries(
+  Object.entries(contracts).map(([kind, rule]) => [
+    kind,
+    [rule.name, ...appearance[kind]],
+  ]),
+);
 export const templates = {
   blank: ["空白工作流", Plus, []],
   digest: [
@@ -107,9 +99,13 @@ export function template(type) {
     [0, 1, "out"],
     [1, 2, "out"],
     [2, 3, "yes"],
-    [2, 5, "no"],
-    [3, 4, "yes"],
-    [3, 5, "no"],
+    [2, nodes.length - 1, "no"],
+    ...(type === "process"
+      ? [
+          [3, 4, "yes"],
+          [3, 5, "no"],
+        ]
+      : []),
   ]
     .filter(([, b]) => nodes[b])
     .map(([a, b, port]) => ({

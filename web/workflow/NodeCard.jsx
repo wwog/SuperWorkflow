@@ -7,10 +7,12 @@ import {
   CircleAlert,
   Ellipsis,
 } from "lucide-react";
+import { Fragment } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { modes } from "../app/navigation";
 import { useApp } from "../app/context";
 import { Mark } from "../shared/ui";
+import { connectionProblem, contracts } from "./connections";
 import { specs } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
@@ -29,11 +31,22 @@ function brief(text) {
 
 export function Card({ data, selected }) {
   const { w, s, open, faults = [] } = useApp(),
-    { historyMode } = useCanvas(),
+    { historyMode, drag, nextStep } = useCanvas(),
     f = w.flow,
     n = data.node,
     k = n.kind;
   const [title, I, color, desc] = specs[k];
+  const rule = contracts[k];
+  const ports = Object.entries(rule.ports);
+  const split = ports.length > 1;
+  const choosing = drag?.handleType === "source" && drag.nodeId !== n.id;
+  const reason =
+    choosing &&
+    connectionProblem(w, {
+      source: drag.nodeId,
+      sourceHandle: drag.handleId,
+      target: n.id,
+    });
   const errors = w.errors?.[n.id] || [];
   const project = s.projects.find(
     (x) => x.key === f.source + "/" + f.project && x.valid,
@@ -85,6 +98,7 @@ export function Card({ data, selected }) {
         (errors.length ? "invalid " : "") +
         (faults.includes(n.id) ? "faulted " : "") +
         (selected ? "chosen " : "") +
+        (choosing ? (reason ? "blockedTarget " : "validTarget ") : "") +
         (compact ? "short " : "") +
         (historyMode ? "historyNode " + historyState + " " : "") +
         k +
@@ -107,11 +121,7 @@ export function Card({ data, selected }) {
         )}
         <strong>{label}</strong>
         {!historyMode && (
-          <button
-            title={"设置" + label}
-            className="icon nodrag"
-            onClick={edit}
-          >
+          <button title={"设置" + label} className="icon nodrag" onClick={edit}>
             <Ellipsis size={18} />
           </button>
         )}
@@ -161,50 +171,28 @@ export function Card({ data, selected }) {
           </button>
         </>
       ) : k === "check" ? (
-        <>
-          <button className="rule nodrag" onClick={edit}>
-            {n.text || "应用套件是否就绪？"}
-          </button>
-          <div className="branches">
-            <b>通过</b>
-            <b>异常</b>
-          </div>
-        </>
+        <button className="rule nodrag" onClick={edit}>
+          {n.text || "应用套件是否就绪？"}
+        </button>
       ) : k === "repair" ? (
         <>
           <button className="rule nodrag" onClick={edit}>
             {n.text || "独立工作区开发、测试并自动合并"}
           </button>
-          <div className="branches">
-            <b>完成</b>
-            <b>错误</b>
-          </div>
           {n.policy?.tmm_approval && (
             <small className="nodePolicyHint">审批接入 TMM</small>
           )}
         </>
       ) : k === "bash" ? (
-        <>
-          <button className="rule nodrag" onClick={edit}>
-            {n.text.trim() ? "$ " + brief(n.text) : "填写 Bash 命令"}
-          </button>
-          <div className="branches">
-            <b>成功</b>
-            <b>失败</b>
-          </div>
-        </>
+        <button className="rule nodrag" onClick={edit}>
+          {n.text.trim() ? "$ " + brief(n.text) : "填写 Bash 命令"}
+        </button>
       ) : k === "condition" ? (
-        <>
-          <button className="rule nodrag" onClick={edit}>
-            {n.text || f.filter
-              ? "状态为 " + (n.text || f.filter)
-              : "符合处理条件？"}
-          </button>
-          <div className="branches">
-            <b>是</b>
-            <b>否</b>
-          </div>
-        </>
+        <button className="rule nodrag" onClick={edit}>
+          {n.text || f.filter
+            ? "状态为 " + (n.text || f.filter)
+            : "符合处理条件？"}
+        </button>
       ) : k === "transition" ? (
         <>
           <button className="rule nodrag" onClick={edit}>
@@ -245,6 +233,14 @@ export function Card({ data, selected }) {
           </>
         )
       )}
+      {!historyMode && split && (
+        <div className="branches">
+          {ports.map(([port, label]) => (
+            <b key={port}>{label}</b>
+          ))}
+        </div>
+      )}
+      {choosing && <span className="targetHint">{reason || "可连接"}</span>}
       {!historyMode && errors.length > 0 && (
         <div className="errors nodrag" role="alert">
           {errors.map(({ to, message }) => (
@@ -269,7 +265,7 @@ export function Card({ data, selected }) {
           ))}
         </div>
       )}
-      {k !== "timer" && (
+      {!rule.entry && (
         <Handle
           type="target"
           position={
@@ -277,41 +273,55 @@ export function Card({ data, selected }) {
           }
         />
       )}
-      {k === "condition" ||
-      k === "check" ||
-      k === "repair" ||
-      k === "bash" ? (
-        <>
-          <Handle
-            type="source"
-            position={Position.Right}
-            id="yes"
-            style={{ top: 70, borderColor: "#57c8aa" }}
-          />
-          <Handle
-            type="source"
-            position={Position.Right}
-            id="no"
-            style={{
-              top: 126,
-              borderColor:
-                k === "check" || k === "repair" || k === "bash"
-                  ? "#e06c75"
-                  : "#9898a3",
-            }}
-          />
-        </>
-      ) : (
-        k !== "skip" && (
-          <Handle
-            type="source"
-            position={
-              data.fold && k === "issue" ? Position.Bottom : Position.Right
-            }
-            id={k === "approval" ? "yes" : "out"}
-          />
-        )
-      )}
+      {ports.map(([port, label]) => {
+        const bottom = data.fold && k === "issue";
+        const top = split ? (port === "yes" ? 70 : 126) : undefined;
+        const connected = w.graph.edges.some(
+          (e) => e.source === n.id && e.port === port,
+        );
+        const action = (connected ? "替换" : "添加") + "下一步";
+        const hint = title + " · " + label + " · " + action;
+        return (
+          <Fragment key={port}>
+            <Handle
+              type="source"
+              position={bottom ? Position.Bottom : Position.Right}
+              id={port}
+              title={label + " · 拖动连线或点击旁边的 ＋ 查看下一步"}
+              style={
+                split
+                  ? {
+                      top,
+                      borderColor:
+                        port === "yes"
+                          ? "#57c8aa"
+                          : k === "condition"
+                            ? "#9898a3"
+                            : "#e06c75",
+                    }
+                  : undefined
+              }
+            />
+            {!historyMode && !drag && (
+              <button
+                className={
+                  "nextStep nodrag nopan" +
+                  (bottom ? " below" : "") +
+                  (connected ? " connected" : "")
+                }
+                type="button"
+                style={{ top }}
+                title={hint}
+                aria-label={hint}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={() => nextStep(n.id, port)}
+              >
+                <Plus size={15} />
+              </button>
+            )}
+          </Fragment>
+        );
+      })}
     </section>
   );
 }

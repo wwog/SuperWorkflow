@@ -276,7 +276,9 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
             Some(resolved),
             next_cursor.as_deref(),
         );
-        j.trace.push("审批通过".into());
+        if port == "yes" {
+            j.trace.push("审批通过".into());
+        }
         j
     } else if op == "issue" {
         Job {
@@ -734,11 +736,7 @@ async fn execute_node(
                 *msg = "读取手动选择的事项".into();
                 j.trace.push(format!("{} · {}", j.event, msg.as_str()));
             } else {
-                let batch = w.graph.has("send")
-                    && !["transition", "repair", "approval", "prompt", "bash"]
-                        .iter()
-                        .any(|k| w.graph.has(k));
-                let limit = if batch { 10 } else { 1 };
+                let limit = if w.graph.batches_issues()? { 10 } else { 1 };
                 let scan = db.select_events(f, w.event_cursor, limit)?;
                 let scan = if scan.selected.is_empty() {
                     let rows = boards::list(f, b).await?;
@@ -806,16 +804,6 @@ async fn execute_node(
         }
         "send" => {
             let model = cards::model(&n.text, &cfg.apps["im"].account)?;
-            let from_check = j.bugs.is_empty() && !j.check.is_null();
-            if j.bugs.is_empty() && j.check.is_null() {
-                *msg = "无匹配缺陷".into();
-                return Ok(NodeOutcome {
-                    port: "",
-                    status: "skip",
-                    label: "",
-                    stop: true,
-                });
-            }
             let (im, shared) = mailbox.context("请重新连接 TMM")?;
             if !j.issue.is_empty() && f.source == "tapd" && n.text.contains(".assets}") {
                 for bug in &mut j.bugs {
@@ -840,10 +828,12 @@ async fn execute_node(
             }
             j.sent = true;
             j.card = cards::send(im, model, &j.data, &j.task_id).await?;
-            *msg = if from_check {
-                format!("已发送自检结果到 TMM（{} 条）", j.bugs.len())
-            } else {
+            *msg = if !j.bugs.is_empty() {
                 format!("已发送 {} 条缺陷到 TMM", j.bugs.len())
+            } else if !j.check.is_null() {
+                "已发送自检结果到 TMM".into()
+            } else {
+                "已发送卡片到 TMM".into()
             };
             j.trace.push(msg.clone());
             if j.card.is_some() {
@@ -1285,6 +1275,51 @@ fn prompt(f: &Flow, bug: &Value, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn notification_without_business_data_reaches_the_mailbox() {
+        let mut cfg = Data::default();
+        cfg.apps.insert(
+            "im".into(),
+            Binding {
+                account: "me".into(),
+                ..Default::default()
+            },
+        );
+        let mut card = serde_json::from_str::<Value>(include_str!("../web/cards/presets.json"))
+            .unwrap()["notice"]
+            .clone();
+        card["chat"] = json!("g_example");
+        card["account"] = json!("me");
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes":[{"id":"t","kind":"timer","x":0,"y":0},
+                     {"id":"s","kind":"send","x":100,"y":0,"text":card.to_string()}],
+            "edges":[{"source":"t","port":"out","target":"s"}]
+        }))
+        .unwrap();
+        let mut work = Work {
+            graph,
+            ..Default::default()
+        };
+        let root = Path::new(".");
+        cfg.check(&work, root).unwrap();
+        let mut job = Job {
+            cursor: Some("t".into()),
+            task_id: "test-notify".into(),
+            ..Default::default()
+        };
+        let db = store::Store::memory().unwrap();
+        // Deliberately omit the live mailbox. An early "skip" would mask this error.
+        let err = execute(&mut work, &cfg, root, &mut job, None, None, &db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("TMM"));
+        assert_eq!(job.steps[1]["kind"], "send");
+        assert_eq!(job.steps[1]["status"], "error");
+        let view = cards::preview_with_data(&card.to_string(), &job.data).unwrap();
+        assert_eq!(view["title"], work.flow.name);
+        assert!(view["html"].as_str().unwrap().contains("test-notify"));
+    }
+
     #[tokio::test]
     async fn condition_skip_then_approval_round_trip() {
         let mut w = Work {

@@ -1,5 +1,38 @@
 use super::*;
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Contract {
+    pub name: String,
+    pub entry: bool,
+    unique: bool,
+    pub requires: BTreeSet<String>,
+    pub provides: BTreeSet<String>,
+    ports: BTreeMap<String, String>,
+    required: Option<String>,
+    legacy: Vec<String>,
+}
+
+pub static CONTRACTS: LazyLock<BTreeMap<String, Contract>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../web/workflow/contracts.json"))
+        .expect("invalid node contracts")
+});
+
+pub type Contexts<'a> = BTreeMap<&'a str, NodeContext>;
+
+#[derive(Default, Debug, Serialize)]
+pub struct NodeContext {
+    pub input: BTreeSet<String>,
+    pub output: BTreeSet<String>,
+    // Missing inputs are reported against the consuming node, even when the
+    // user connects a new branch several steps before it.
+    needs: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub order: usize,
+    reachable: bool,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -120,6 +153,22 @@ impl Graph {
     pub fn has(&self, k: &str) -> bool {
         self.nodes.iter().any(|n| n.kind == k)
     }
+    pub fn batches_issues(&self) -> Result<bool> {
+        // A notification before the scan (or on another branch) must not
+        // consume ten events for a workflow that processes one at a time.
+        if !self.has("send")
+            || ["transition", "repair", "approval", "prompt", "bash"]
+                .iter()
+                .any(|k| self.has(k))
+        {
+            return Ok(false);
+        }
+        let contexts = self.contexts()?;
+        Ok(self
+            .nodes
+            .iter()
+            .any(|n| n.kind == "send" && contexts[n.id.as_str()].input.contains("issue")))
+    }
     pub fn node(&self, id: &str) -> Result<&Node> {
         self.nodes.iter().find(|n| n.id == id).context("节点不存在")
     }
@@ -138,7 +187,7 @@ impl Graph {
             .id
             .clone())
     }
-    pub fn validate(&self, run: bool) -> Result<()> {
+    pub fn validate(&self, run: bool) -> Result<Contexts<'_>> {
         ensure!(
             self.nodes.len() <= 80 && self.edges.len() <= 100,
             "节点或连线过多"
@@ -162,22 +211,8 @@ impl Graph {
                 );
             }
             ensure!(
-                matches!(
-                    n.kind.as_str(),
-                    "timer"
-                        | "send"
-                        | "issue"
-                        | "condition"
-                        | "check"
-                        | "approval"
-                        | "transition"
-                        | "repair"
-                        | "record"
-                        | "skip"
-                        | "note"
-                        | "prompt"
-                        | "bash"
-                ) && !n.id.is_empty()
+                CONTRACTS.contains_key(&n.kind)
+                    && !n.id.is_empty()
                     && ids.insert(&n.id)
                     && n.text.len() < 8000
                     && n.owner.len() <= 128
@@ -186,155 +221,169 @@ impl Graph {
                 "节点类型、标识或内容无效"
             );
         }
-        for k in ["timer", "issue", "repair"] {
+        for (kind, contract) in CONTRACTS.iter().filter(|(_, c)| c.unique) {
             ensure!(
-                self.nodes.iter().filter(|n| n.kind == k).count() <= 1,
-                "每条工作流最多有一个触发器、一个缺陷来源和一个修复节点"
+                self.nodes.iter().filter(|n| n.kind == *kind).count() <= 1,
+                "每条工作流最多有一个「{}」节点",
+                contract.name
             );
         }
         let mut ports = HashSet::new();
         for e in &self.edges {
-            let n = self.node(&e.source)?;
+            let contract = &CONTRACTS[&self.node(&e.source)?.kind];
             ensure!(
-                self.node(&e.target)?.kind != "timer" && ports.insert((&e.source, &e.port)),
+                !CONTRACTS[&self.node(&e.target)?.kind].entry && ports.insert((&e.source, &e.port)),
                 "触发器不接受输入，每个输出端口只能连接一次"
             );
             ensure!(
-                match n.kind.as_str() {
-                    "condition" | "check" => matches!(e.port.as_str(), "yes" | "no"),
-                    "repair" => matches!(e.port.as_str(), "yes" | "no" | "out"),
-                    "bash" => matches!(e.port.as_str(), "yes" | "no"),
-                    "approval" => e.port == "yes",
-                    "skip" => false,
-                    _ => e.port == "out",
-                },
+                contract.ports.contains_key(&e.port) || contract.legacy.contains(&e.port),
                 "无效的输出端口"
             );
         }
-        let mut indegree: BTreeMap<_, usize> = self.nodes.iter().map(|n| (&n.id, 0)).collect();
-        for e in &self.edges {
-            *indegree.get_mut(&e.target).unwrap() += 1;
-        }
-        let mut pending: Vec<_> = indegree
-            .iter()
-            .filter(|(_, v)| **v == 0)
-            .map(|(&id, _)| id)
-            .collect();
+        let contexts = self.contexts()?;
         if run {
-            ensure!(
-                pending.len() == 1 && *pending[0] == self.start()? && self.nodes.len() > 1,
-                "请连接所有节点，并保留一个触发器"
-            );
+            self.ensure_ready(&contexts)?;
         }
-        let mut seen = 0;
-        let mut sourced = BTreeMap::new();
-        let mut contextual = BTreeMap::new();
-        while let Some(id) = pending.pop() {
-            seen += 1;
-            let n = self.node(id)?;
-            let input = sourced.get(id).copied().unwrap_or(false);
-            let context = contextual.get(id).copied().unwrap_or(false);
-            if run
-                && matches!(
-                    n.kind.as_str(),
-                    "condition" | "transition" | "repair" | "prompt"
-                )
-            {
-                ensure!(
-                    input,
-                    "判断、流转、提示词与修复节点的每条输入路径都需要先读取缺陷"
-                );
+        Ok(contexts)
+    }
+
+    fn ensure_ready(&self, contexts: &Contexts) -> Result<()> {
+        self.start()?;
+        for n in &self.nodes {
+            if let Some(error) = self.connection_errors(n, &contexts[n.id.as_str()]).first() {
+                bail!("{}：{error}", CONTRACTS[&n.kind].name);
             }
-            if run && n.kind == "send" {
-                ensure!(context, "发送节点的每条输入路径都需要先读取缺陷或执行自检");
+        }
+        Ok(())
+    }
+
+    // Each execution follows a single branch. At a join only the intersection
+    // of all incoming outputs is guaranteed, regardless of node storage order.
+    pub fn contexts(&self) -> Result<Contexts<'_>> {
+        let mut remaining: BTreeMap<_, usize> =
+            self.nodes.iter().map(|n| (n.id.as_str(), 0)).collect();
+        for e in &self.edges {
+            *remaining.get_mut(e.target.as_str()).context("节点不存在")? += 1;
+        }
+        let mut ready: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|n| remaining[n.id.as_str()] == 0)
+            .collect();
+        let mut result: BTreeMap<&str, NodeContext> = BTreeMap::new();
+        let mut ordered = Vec::new();
+        while let Some(n) = ready.pop() {
+            let contract = CONTRACTS.get(&n.kind).context("未知节点类型")?;
+            let mut parents = self
+                .edges
+                .iter()
+                .filter(|e| e.target == n.id)
+                .map(|e| &result[e.source.as_str()]);
+            let mut ctx = NodeContext::default();
+            if let Some(first) = parents.next() {
+                ctx.input = first.output.clone();
+                ctx.reachable = first.reachable;
+                for parent in parents {
+                    ctx.input.retain(|key| parent.output.contains(key));
+                    ctx.reachable &= parent.reachable;
+                }
+            } else {
+                ctx.reachable = contract.entry;
             }
-            if run && matches!(n.kind.as_str(), "condition" | "approval" | "bash") {
-                ensure!(
-                    self.next(id, "yes").is_some(),
-                    if n.kind == "bash" {
-                        "请连接 Bash 节点的成功出口"
-                    } else {
-                        "请连接条件或审批节点的「是」出口"
-                    }
-                );
-            }
-            for e in self.edges.iter().filter(|e| &e.source == id) {
-                let ok = input || n.kind == "issue";
-                sourced
-                    .entry(&e.target)
-                    .and_modify(|x| *x &= ok)
-                    .or_insert(ok);
-                let has_context = context || matches!(n.kind.as_str(), "issue" | "check");
-                contextual
-                    .entry(&e.target)
-                    .and_modify(|x| *x &= has_context)
-                    .or_insert(has_context);
-                let count = indegree.get_mut(&e.target).unwrap();
+            ctx.output = ctx.input.union(&contract.provides).cloned().collect();
+            ctx.order = ordered.len();
+            ordered.push(n);
+            result.insert(n.id.as_str(), ctx);
+            for e in self.edges.iter().filter(|e| e.source == n.id) {
+                let count = remaining.get_mut(e.target.as_str()).unwrap();
                 *count -= 1;
                 if *count == 0 {
-                    pending.push(&e.target)
+                    ready.push(self.node(&e.target)?);
                 }
             }
         }
-        ensure!(seen == self.nodes.len(), "不能形成循环连线");
-        Ok(())
+        ensure!(result.len() == self.nodes.len(), "不能形成循环连线");
+        // Propagate downstream requirements back to each input, stopping at
+        // the step that provides the data. This also covers indirect bypasses.
+        for n in ordered.into_iter().rev() {
+            let contract = &CONTRACTS[&n.kind];
+            let mut needs = BTreeMap::new();
+            for e in self.edges.iter().filter(|e| e.source == n.id) {
+                for (key, consumer) in &result[e.target.as_str()].needs {
+                    if !contract.provides.contains(key) {
+                        needs.insert(key.clone(), consumer.clone());
+                    }
+                }
+            }
+            for key in &contract.requires {
+                needs.insert(key.clone(), n.kind.clone());
+            }
+            result.get_mut(n.id.as_str()).unwrap().needs = needs;
+        }
+        Ok(result)
+    }
+
+    fn connection_errors(&self, n: &Node, ctx: &NodeContext) -> Vec<String> {
+        let mut errors = Vec::new();
+        let contract = &CONTRACTS[&n.kind];
+        if !ctx.reachable {
+            errors.push(if self.edges.iter().any(|e| e.target == n.id) {
+                "上游未连接触发器".into()
+            } else {
+                "请连接前置节点".into()
+            });
+        } else {
+            for kind in contract.requires.difference(&ctx.input) {
+                errors.push(format!(
+                    "每条上游路径都需先经过「{}」",
+                    CONTRACTS[kind].name
+                ));
+            }
+        }
+        if let Some(port) = &contract.required
+            && self.next(&n.id, port).is_none()
+        {
+            errors.push(format!("请连接「{}」出口", contract.ports[port]));
+        }
+        errors
     }
 }
 
+pub struct Report<'a> {
+    pub contexts: Contexts<'a>,
+    pub errors: BTreeMap<String, Vec<Value>>,
+    pub ready: Result<()>,
+}
+
 impl Data {
-    // Draft validation is deliberately non-fatal: report every missing prerequisite at its node.
+    #[cfg(test)]
     pub fn problems(&self, w: &Work, root: &Path) -> BTreeMap<String, Vec<Value>> {
+        self.report(w, root).errors
+    }
+
+    // Draft validation is deliberately non-fatal: report every missing prerequisite at its node.
+    pub fn report<'a>(&self, w: &'a Work, root: &Path) -> Report<'a> {
         let g = &w.graph;
         let f = &w.flow;
         let mut issues = BTreeMap::new();
-        let mut reached = HashSet::new();
-        let mut sourced = HashSet::new();
-        let mut contextual = HashSet::new();
-        for _ in 0..g.nodes.len() {
-            for n in &g.nodes {
-                let inputs: Vec<_> = g.edges.iter().filter(|e| e.target == n.id).collect();
-                if n.kind == "timer"
-                    || (!inputs.is_empty() && inputs.iter().all(|e| reached.contains(&e.source)))
-                {
-                    reached.insert(n.id.clone());
-                    if n.kind == "issue"
-                        || (!inputs.is_empty()
-                            && inputs.iter().all(|e| sourced.contains(&e.source)))
-                    {
-                        sourced.insert(n.id.clone());
-                    }
-                    if matches!(n.kind.as_str(), "issue" | "check")
-                        || (!inputs.is_empty()
-                            && inputs.iter().all(|e| contextual.contains(&e.source)))
-                    {
-                        contextual.insert(n.id.clone());
-                    }
-                }
+        let (contexts, mut ready) = match g.validate(false) {
+            Ok(ctx) => {
+                let ready = g.ensure_ready(&ctx);
+                (ctx, ready)
             }
-        }
+            Err(err) => (Contexts::new(), Err(err)),
+        };
         for n in &g.nodes {
             let mut errors = vec![];
             let mut add = |message: &str, to: &str| errors.push(json!({"message":message,"to":to}));
-            if !reached.contains(&n.id) {
-                add(
-                    if g.edges.iter().any(|e| e.target == n.id) {
-                        "上游未连接触发器"
-                    } else {
-                        "请连接前置节点"
-                    },
-                    "",
-                );
-            } else if matches!(
-                n.kind.as_str(),
-                "condition" | "transition" | "repair" | "prompt"
-            ) && !sourced.contains(&n.id)
-            {
-                add("请先连接缺陷扫描节点", "");
+            if let Some(ctx) = contexts.get(n.id.as_str()) {
+                for message in g.connection_errors(n, ctx) {
+                    add(&message, "");
+                }
+            } else {
+                add("请检查节点类型和连线", "");
             }
             match n.kind.as_str() {
-                "timer" if g.next(&n.id, "out").is_none() => add("请连接下一步", ""),
-                "condition" if g.next(&n.id, "yes").is_none() => add("请连接「是」分支", ""),
-                "approval" if g.next(&n.id, "yes").is_none() => add("请连接审批通过后的步骤", ""),
                 "issue" => {
                     if !self.apps.contains_key(&f.source) {
                         add(
@@ -353,9 +402,6 @@ impl Data {
                     }
                 }
                 "send" => {
-                    if !contextual.contains(&n.id) {
-                        add("请先连接缺陷扫描或自检节点", "");
-                    }
                     if let Some(b) = self.apps.get("im") {
                         if let Err(e) = cards::model(&n.text, &b.account) {
                             add(&e.to_string(), "edit");
@@ -411,11 +457,21 @@ impl Data {
                     add("未绑定有效目录，去选择", "project");
                 }
             }
-            if !errors.is_empty() {
+            if let Some(first) = errors.first() {
+                if ready.is_ok() {
+                    ready = Err(anyhow::anyhow!(
+                        "{}",
+                        first["message"].as_str().unwrap_or("请检查工作流配置")
+                    ));
+                }
                 issues.insert(n.id.clone(), errors);
             }
         }
-        issues
+        Report {
+            contexts,
+            errors: issues,
+            ready,
+        }
     }
 }
 
@@ -423,8 +479,164 @@ impl Data {
 mod tests {
     use super::*;
 
+    fn graph(nodes: &[(&str, &str)], edges: &[(&str, &str, &str)]) -> Graph {
+        Graph {
+            nodes: nodes
+                .iter()
+                .map(|(id, kind)| {
+                    serde_json::from_value(json!({"id":id,"kind":kind,"x":0,"y":0})).unwrap()
+                })
+                .collect(),
+            edges: edges
+                .iter()
+                .map(|&(source, port, target)| Edge {
+                    source: source.into(),
+                    port: port.into(),
+                    target: target.into(),
+                })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn send_requires_issue_input_and_tmm_binding() {
+    fn only_a_downstream_digest_enables_batch_scans() {
+        let nodes = &[("t", "timer"), ("s", "send"), ("i", "issue")];
+        let before = graph(nodes, &[("t", "out", "s"), ("s", "out", "i")]);
+        let after = graph(nodes, &[("t", "out", "i"), ("i", "out", "s")]);
+        assert!(!before.batches_issues().unwrap());
+        assert!(after.batches_issues().unwrap());
+    }
+
+    #[test]
+    fn contracts_cover_all_ports_and_context_providers() {
+        for contract in CONTRACTS.values() {
+            if let Some(port) = &contract.required {
+                assert!(contract.ports.contains_key(port));
+            }
+            for key in contract.requires.union(&contract.provides) {
+                assert!(CONTRACTS[key].provides.contains(key));
+            }
+        }
+    }
+
+    #[test]
+    fn every_output_port_can_feed_send_or_bash() {
+        for (source, contract) in CONTRACTS.iter() {
+            for port in contract.ports.keys() {
+                for target in ["send", "bash"] {
+                    let g = graph(
+                        &[("from", source), ("to", target)],
+                        &[("from", port.as_str(), "to")],
+                    );
+                    g.validate(false).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn issue_context_survives_intermediate_nodes_and_joins() {
+        let mut g = graph(
+            &[
+                ("end", "transition"),
+                ("s", "send"),
+                ("b", "bash"),
+                ("i", "issue"),
+                ("t", "timer"),
+            ],
+            &[
+                ("t", "out", "i"),
+                ("i", "out", "b"),
+                ("b", "yes", "s"),
+                ("b", "no", "s"),
+                ("s", "out", "end"),
+            ],
+        );
+        let contexts = g.validate(true).unwrap();
+        assert!(contexts["end"].input.contains("issue"));
+        assert!(contexts["end"].input.contains("bash"));
+        assert_eq!(contexts["s"].needs["issue"], "transition");
+        assert!(contexts["i"].needs.is_empty());
+
+        // A bypass on just one branch removes the guarantee at the join.
+        g.edges[0].target = "b".into();
+        g.edges[1].target = "s".into();
+        g.edges[2].target = "i".into();
+        let contexts = g.validate(false).unwrap();
+        assert!(!contexts["end"].input.contains("issue"));
+        assert!(contexts["end"].input.contains("bash"));
+        assert!(
+            g.validate(true)
+                .unwrap_err()
+                .to_string()
+                .contains("缺陷扫描")
+        );
+        let work = Work {
+            graph: g,
+            ..Default::default()
+        };
+        let errors = Data::default().problems(&work, Path::new("."));
+        assert!(
+            errors["end"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("缺陷扫描")
+        );
+        let card = json!({"title":"{workflow.name}", "html":"<p>{bash.stdout}</p>"}).to_string();
+        let info = schema::preview(&work, Some("s"), None, Some(&card), None).unwrap();
+        assert!(info["inputs"]["data"]["issue"].is_null());
+        assert!(
+            info["inputs"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["availability"] != "issue")
+        );
+        assert!(info["card"]["html"].as_str().unwrap().contains("检查通过"));
+    }
+
+    #[test]
+    fn only_issue_consumers_require_a_scan() {
+        for kind in ["condition", "transition", "repair", "prompt"] {
+            let mut g = graph(
+                &[("t", "timer"), ("s", "send"), ("n", kind)],
+                &[("t", "out", "s"), ("s", "out", "n")],
+            );
+            assert!(
+                g.validate(true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("缺陷扫描")
+            );
+            g.nodes[2].kind = "send".into();
+            g.validate(true).unwrap();
+        }
+    }
+
+    #[test]
+    fn missing_required_exit_blocks_run_and_is_reported_in_draft() {
+        let g = graph(
+            &[("t", "timer"), ("b", "bash"), ("s", "send")],
+            &[("t", "out", "b"), ("b", "no", "s")],
+        );
+        g.validate(false).unwrap();
+        assert!(g.validate(true).unwrap_err().to_string().contains("成功"));
+        let w = Work {
+            graph: g,
+            ..Default::default()
+        };
+        let report = Data::default().report(&w, Path::new("."));
+        assert!(
+            report.errors["b"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("成功")
+        );
+        assert!(report.ready.is_err());
+    }
+
+    #[test]
+    fn send_accepts_trigger_but_still_requires_tmm_binding() {
         let mut g = Graph {
             nodes: vec![
                 serde_json::from_value(json!({"id":"t","kind":"timer","x":0,"y":0,"text":""}))
@@ -438,7 +650,14 @@ mod tests {
                 port: "out".into(),
             }],
         };
-        assert!(g.validate(true).is_err());
+        g.validate(true).unwrap();
+        let direct = Work {
+            graph: g.clone(),
+            ..Default::default()
+        };
+        let problems = Data::default().problems(&direct, Path::new("."));
+        assert_eq!(problems["s"].len(), 1);
+        assert_eq!(problems["s"][0]["to"], "im");
         g.nodes.insert(
             1,
             serde_json::from_value(json!({"id":"i","kind":"issue","x":0,"y":0,"text":""})).unwrap(),
@@ -525,7 +744,12 @@ mod tests {
         }))
         .unwrap();
         assert!(legacy.owner.is_empty());
-        assert!(serde_json::to_value(&legacy).unwrap().get("owner").is_none());
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("owner")
+                .is_none()
+        );
     }
 
     #[test]

@@ -22,17 +22,6 @@ const BUG_FIELDS: [&str; 15] = [
     "event",
 ];
 
-const PRODUCERS: [&str; 8] = [
-    "timer",
-    "issue",
-    "condition",
-    "check",
-    "prompt",
-    "repair",
-    "transition",
-    "bash",
-];
-
 fn text(value: &Value) -> String {
     match value {
         Value::String(value) => value.clone(),
@@ -434,26 +423,12 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
     }
 }
 
-fn producer_kind(kind: &str) -> &'static str {
-    match kind {
-        "issue" | "condition" | "check" | "prompt" | "repair" | "transition" | "bash" => match kind {
-            "issue" => "issue",
-            "check" => "check",
-            "prompt" => "prompt",
-            "repair" => "repair",
-            "transition" => "issue",
-            "bash" => "bash",
-            _ => "context",
-        },
-        _ => "context",
-    }
-}
-
 fn ordered_nodes<'a>(
     graph: &'a Graph,
+    contexts: &graph::Contexts,
     target: &str,
     source: Option<&str>,
-) -> Result<(Vec<&'a graph::Node>, Vec<&'a graph::Node>)> {
+) -> (Vec<&'a graph::Node>, Vec<&'a graph::Node>) {
     let mut selected = HashSet::new();
     let mut stack = vec![if let Some(source) = source {
         source
@@ -474,43 +449,8 @@ fn ordered_nodes<'a>(
         .iter()
         .filter(|node| selected.contains(node.id.as_str()))
         .collect();
-    let mut indegree: BTreeMap<String, usize> =
-        upstream.iter().map(|node| (node.id.clone(), 0)).collect();
-    for edge in &graph.edges {
-        if indegree.contains_key(edge.source.as_str())
-            && indegree.contains_key(edge.target.as_str())
-        {
-            *indegree.get_mut(edge.target.as_str()).unwrap() += 1;
-        }
-    }
-    let mut ready: Vec<String> = indegree
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(id, _)| id.clone())
-        .collect();
-    let mut ordered = Vec::new();
-    while let Some(id) = ready.pop() {
-        if let Some(node) = upstream.iter().find(|node| node.id == id).copied() {
-            ordered.push(node);
-        }
-        let targets: Vec<String> = graph
-            .edges
-            .iter()
-            .filter(|edge| edge.source == id && indegree.contains_key(edge.target.as_str()))
-            .map(|edge| edge.target.clone())
-            .collect();
-        for target in targets {
-            let count = indegree.get_mut(target.as_str()).unwrap();
-            *count -= 1;
-            if *count == 0 {
-                ready.push(target);
-            }
-        }
-    }
-    ensure!(
-        ordered.len() == upstream.len(),
-        "节点连线存在循环，无法计算数据"
-    );
+    let mut ordered = upstream.clone();
+    ordered.sort_by_key(|node| contexts[node.id.as_str()].order);
     let immediate: Vec<&graph::Node> = upstream
         .iter()
         .copied()
@@ -521,7 +461,7 @@ fn ordered_nodes<'a>(
                 .any(|edge| edge.target == target && edge.source == node.id)
         })
         .collect();
-    Ok((ordered, immediate))
+    (ordered, immediate)
 }
 
 fn field(path: &str, kind: &str, description: &str, example: &str, availability: &str) -> Value {
@@ -816,46 +756,20 @@ fn fields() -> Vec<Value> {
 }
 
 fn fields_for(kinds: &BTreeSet<String>) -> Vec<Value> {
-    let allowed = |availability: &str| match availability {
-        "base" => true,
-        "issue" => kinds.contains("issue"),
-        "check" => kinds.contains("check"),
-        "prompt" => kinds.contains("prompt"),
-        "repair" => kinds.contains("repair"),
-        "bash" => kinds.contains("bash"),
-        _ => false,
-    };
     fields()
         .into_iter()
-        .filter(|item| item["availability"].as_str().is_some_and(allowed))
-        .collect()
-}
-
-fn kinds_for_nodes(nodes: &[&graph::Node]) -> BTreeSet<String> {
-    nodes
-        .iter()
-        .map(|node| producer_kind(&node.kind).to_owned())
-        .filter(|kind| kind != "context")
+        .filter(|item| {
+            item["availability"]
+                .as_str()
+                .is_some_and(|key| key == "base" || kinds.contains(key))
+        })
         .collect()
 }
 
 pub fn node_name(kind: &str) -> &'static str {
-    match kind {
-        "timer" => "触发器",
-        "issue" => "缺陷扫描",
-        "condition" => "条件判断",
-        "check" => "应用自检",
-        "approval" => "人工审批",
-        "repair" => "Agent 开发",
-        "prompt" => "修复提示词",
-        "note" => "备注",
-        "transition" => "状态流转",
-        "send" => "发送卡片",
-        "record" => "记录结果",
-        "skip" => "跳过本次",
-        "bash" => "Bash 命令",
-        _ => "未知节点",
-    }
+    graph::CONTRACTS
+        .get(kind)
+        .map_or("未知节点", |c| c.name.as_str())
 }
 
 fn doc_example(label: &str, language: &str, code: &str) -> Value {
@@ -908,8 +822,10 @@ pub fn node_doc(kind: &str) -> Value {
         "send" => {
             sections.push(json!({
                 "title": "用变量编写 22 型卡片",
-                "body": "模板正文使用 {字段路径} 插入变量。数组用 {{#each issues}}…{{/each}} 遍历，循环内用 {issue.title}。变量会按纯文本转义，不能注入脚本。",
+                "body": "可直接接在触发器、Bash 或任意有出口的节点后。模板正文使用 {字段路径} 插入变量。数组用 {{#each issues}}…{{/each}} 遍历，循环内用 {issue.title}。变量会按纯文本转义，不能注入脚本。",
                 "examples": [
+                    doc_example("通用通知 HTML", "html", "<h3>{workflow.name}</h3><p>{runtime.datetime}</p>"),
+                    doc_example("命令结果 HTML", "html", "<p>{bash.status} · {bash.exitCode}</p><blockquote>{bash.stdout}</blockquote>"),
                     doc_example("缺陷日报 HTML", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.id} · {issue.status} · {issue.owner}</p><hr>{{/each}}"),
                     doc_example("自检卡片 HTML", "html", "<p><span class='sw-icon'>{check.icon}</span></p><h2>{check.headline}</h2><p>{check.detail}</p><small>{runtime.datetime}</small>")
                 ]
@@ -1023,24 +939,10 @@ pub fn node_doc(kind: &str) -> Value {
 }
 
 pub fn catalog() -> Value {
-    let nodes: BTreeMap<_, _> = [
-        "timer",
-        "issue",
-        "condition",
-        "check",
-        "approval",
-        "repair",
-        "prompt",
-        "note",
-        "transition",
-        "send",
-        "record",
-        "skip",
-        "bash",
-    ]
-    .into_iter()
-    .map(|kind| (kind.to_owned(), node_doc(kind)))
-    .collect();
+    let nodes: BTreeMap<_, _> = graph::CONTRACTS
+        .keys()
+        .map(|kind| (kind.to_owned(), node_doc(kind)))
+        .collect();
     let at = Local::now();
     let mut issue_data = example("issues");
     let mut check_data = example("success");
@@ -1091,22 +993,29 @@ pub fn preview(
     } else {
         bail!("请选择要预览的节点");
     };
-    let (ordered, immediate) = ordered_nodes(&work.graph, &target.id, source_id)?;
+    let contexts = work.graph.contexts()?;
+    let ctx = &contexts[target.id.as_str()];
+    let (ordered, immediate) = ordered_nodes(&work.graph, &contexts, &target.id, source_id);
     let at = Local::now();
     let mut input_data = base(&work.flow, "PREVIEW-TASK", 0, &at);
-    input_data["workflow"]["issueKey"] = json!("DEMO-1");
-    input_data["workflow"]["event"] = json!("新增");
     let success = scenario != Some("failure");
     for node in &ordered {
-        apply_sample(&work.flow, &mut input_data, node, success);
+        if graph::CONTRACTS[&node.kind].provides.is_subset(&ctx.input) {
+            apply_sample(&work.flow, &mut input_data, node, success);
+        }
     }
     let mut output_data = input_data.clone();
     apply_sample(&work.flow, &mut output_data, target, success);
-    let input_kinds = kinds_for_nodes(&ordered);
-    let mut output_nodes = ordered.clone();
-    output_nodes.push(target);
-    let output_kinds = kinds_for_nodes(&output_nodes);
-    let produces = PRODUCERS.contains(&target.kind.as_str());
+    let produces = !graph::CONTRACTS[&target.kind].provides.is_empty()
+        || matches!(target.kind.as_str(), "timer" | "condition" | "transition");
+    let mut card = Value::Null;
+    if let Some(text) = template
+        && target.kind == "send"
+    {
+        ensure!(text.len() < 8000, "卡片配置过长");
+        card = cards::preview_with_data(text, &input_data)
+            .unwrap_or_else(|error| json!({"error": error.to_string()}));
+    }
     let mut template_result = Value::Null;
     if let Some(text) = template
         && matches!(target.kind.as_str(), "record" | "note")
@@ -1128,14 +1037,15 @@ pub fn preview(
                 "name": node_name(&node.kind),
             })).collect::<Vec<_>>(),
             "chain": ordered.iter().map(|node| node.kind.clone()).collect::<Vec<_>>(),
-            "fields": fields_for(&input_kinds),
+            "fields": fields_for(&ctx.input),
             "data": input_data,
         },
         "outputs": {
             "produces": produces,
-            "fields": fields_for(&output_kinds),
+            "fields": fields_for(&ctx.output),
             "data": output_data,
         },
+        "card": card,
         "template": template_result,
         "docs": node_doc(&target.kind),
     }))

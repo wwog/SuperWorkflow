@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
-import { Plus, Check, HelpCircle } from "lucide-react";
+import { Plus, Check, HelpCircle, LockKeyhole } from "lucide-react";
 import { useApp } from "../app/context";
 import { submit } from "../shared/ui";
 import { request } from "../shared/request";
-import { specs, templates, uid, template, has } from "./model";
-import { defaultCard } from "../cards/model";
+import { specs, templates, uid, template } from "./model";
+import {
+  addProblem,
+  contracts,
+  inputLabel,
+  withConnection,
+} from "./connections";
+import { defaultCard, presetContent } from "../cards/model";
 import { NodeHelp } from "./NodeHelp";
 export function WorkflowEditor({ view, selected }) {
   const { w, open, save, create } = useApp();
@@ -90,74 +96,135 @@ export function WorkflowEditor({ view, selected }) {
         />
       </label>,
     );
-  if (view === "nodes")
+  if (view === "nodes") {
+    const { source, port } = selected;
+    const from = g.nodes.find((n) => n.id === source);
+    const output = w.contexts?.[source]?.output || [];
+    const previous = g.edges.find(
+      (e) => e.source === source && e.port === port,
+    );
+    const choices = Object.keys(specs)
+      .filter((kind) =>
+        specs[kind][0].toLowerCase().includes(text.trim().toLowerCase()),
+      )
+      .map((kind) => ({ kind, reason: addProblem(w, kind, source) }));
+
+    async function addNode(kind) {
+      const preset = output.includes("check")
+        ? "check"
+        : output.includes("issue")
+          ? "daily"
+          : "notice";
+      const n = {
+        id: uid(),
+        kind,
+        x: selected.x,
+        y: selected.y,
+        text:
+          kind === "send"
+            ? JSON.stringify({ ...defaultCard, ...presetContent(preset) })
+            : "",
+      };
+      let i = 0;
+      while (
+        g.nodes.some(
+          (a) => Math.abs(a.x - n.x) < 300 && Math.abs(a.y - n.y) < 230,
+        )
+      ) {
+        i++;
+        n.y = selected.y + Math.ceil(i / 2) * 278 * (i % 2 ? 1 : -1);
+      }
+      const graph = { ...g, nodes: [...g.nodes, n] };
+      if (
+        await save({
+          graph: source ? withConnection(graph, source, port, n.id) : graph,
+        })
+      )
+        open(null);
+    }
+
     return (
       <>
+        {from ? (
+          <div className="nextSummary">
+            <strong>
+              {specs[from.kind][0]} · {contracts[from.kind].ports[port]}
+            </strong>
+            <small>
+              可用数据 · 工作流与运行信息
+              {output.map((key) => "、" + contracts[key].name)}
+            </small>
+            {previous && (
+              <small className="warn">
+                选择后将替换此出口的连线，原节点会保留。
+              </small>
+            )}
+          </div>
+        ) : (
+          <p>可先放置节点，或点击画布上出口旁的 ＋ 查看并连接下一步。</p>
+        )}
         <label>
           <input
             placeholder="搜索节点"
+            aria-label="搜索节点"
             value={text}
             onChange={(e) => write(e.target.value)}
           />
         </label>
-        {Object.entries(specs)
-          .filter(([k, [name]]) =>
-            name.toLowerCase().includes(text.toLowerCase()),
-          )
-          .map(([k, [name, I, c, desc]]) => {
-            const used = ["timer", "issue", "repair"].includes(k) && has(w, k);
-            return (
-              <div className="nodePick" key={k}>
-                <button
-                  className="row"
-                  disabled={used}
-                  onClick={async () => {
-                    const n = {
-                      id: uid(),
-                      kind: k,
-                      x: selected.x,
-                      y: selected.y,
-                      text: k === "send" ? JSON.stringify(defaultCard) : "",
-                    };
-                    let i = 0;
-                    while (
-                      g.nodes.some(
-                        (a) =>
-                          Math.abs(a.x - n.x) < 290 &&
-                          Math.abs(a.y - n.y) < 210,
-                      )
-                    ) {
-                      i++;
-                      n.y =
-                        selected.y + Math.ceil(i / 2) * 278 * (i % 2 ? 1 : -1);
-                    }
-                    if (await save({ graph: { ...g, nodes: [...g.nodes, n] } }))
-                      open(null);
-                  }}
-                >
-                  <i className={c}>
-                    <I />
-                  </i>
-                  <div>
-                    {name}
-                    <small>{used ? "已添加" : desc}</small>
+        {!choices.length && <p>没有匹配的节点</p>}
+        {[false, true].map((blocked) => {
+          const group = choices.filter(
+            ({ reason }) => Boolean(reason) === blocked,
+          );
+          if (!group.length) return null;
+          return (
+            <section key={String(blocked)} className="pickGroup">
+              <h4>
+                {blocked
+                  ? "暂不可添加"
+                  : from
+                    ? "可连接的下一步"
+                    : "可添加节点"}{" "}
+                · {group.length}
+              </h4>
+              {group.map(({ kind, reason }) => {
+                const [name, Icon, color, desc] = specs[kind];
+                return (
+                  <div className="nodePick" key={kind}>
+                    <button
+                      className="row"
+                      disabled={blocked}
+                      onClick={() => addNode(kind)}
+                    >
+                      <i className={color}>
+                        <Icon />
+                      </i>
+                      <div>
+                        {name}
+                        {!blocked && (
+                          <span className="inputLabel">{inputLabel(kind)}</span>
+                        )}
+                        <small>{reason || desc}</small>
+                      </div>
+                      {blocked ? <LockKeyhole /> : <Plus />}
+                    </button>
+                    <button
+                      type="button"
+                      className="helpPick"
+                      title={"查看" + name + "帮助"}
+                      aria-label={name + "帮助"}
+                      onClick={() => setHelpKind(kind)}
+                    >
+                      <HelpCircle size={15} />
+                    </button>
                   </div>
-                  <Plus />
-                </button>
-                <button
-                  type="button"
-                  className="helpPick"
-                  title={"查看" + name + "帮助"}
-                  aria-label={name + "帮助"}
-                  onClick={() => setHelpKind(k)}
-                >
-                  <HelpCircle size={15} />
-                </button>
-              </div>
-            );
-          })}
+                );
+              })}
+            </section>
+          );
+        })}
         <p>
-          从节点右侧端口拖到另一个节点左侧。双击连线可移除，再次连接同一出口可替换连线。
+          拖动出口到已有节点的入口可直接连线。双击连线可移除，再次连接同一出口会替换连线。
         </p>
         <NodeHelp
           open={!!helpKind}
@@ -168,4 +235,5 @@ export function WorkflowEditor({ view, selected }) {
         />
       </>
     );
+  }
 }

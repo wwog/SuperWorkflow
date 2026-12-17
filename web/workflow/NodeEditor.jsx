@@ -58,7 +58,7 @@ export function NodeEditor({ selected }) {
   useEffect(() => {
     if (testResult) output.current?.scrollIntoView({ block: "nearest" });
   }, [testResult]);
-  const template = k === "record" || k === "note" ? text : undefined;
+  const template = ["record", "note", "send"].includes(k) ? text : undefined;
   useEffect(() => {
     if (k !== "repair" || !policy.tmm_approval || !s.online) return;
     let live = true;
@@ -321,7 +321,13 @@ export function NodeEditor({ selected }) {
               </div>
             </fieldset>
           ) : k === "send" ? (
-            <SendEditor text={text} write={write} />
+            <SendEditor
+              text={text}
+              write={write}
+              info={dataInfo}
+              scenario={scenario}
+              setScenario={setScenario}
+            />
           ) : k === "transition" ? (
             <BoardFields
               draft={draft}

@@ -190,7 +190,7 @@ export function App() {
       !skipConfirm &&
       has(w, "send") &&
       !w.problem &&
-      !confirm("匹配缺陷时将向所选真实 TMM 会话发送卡片，确认执行？")
+      !confirm("执行到发送卡片节点时，将向所选真实 TMM 会话发送消息，确认执行？")
     )
       return;
     if (

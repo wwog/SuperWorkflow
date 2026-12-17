@@ -58,18 +58,22 @@ pub fn model(text: &str, account: &str) -> Result<Model> {
     Ok(m)
 }
 pub fn preview(text: &str, scenario: Option<&str>) -> Result<Value> {
+    let data = schema::example(match scenario {
+        Some("success") => "success",
+        Some("failure") => "failure",
+        _ => "issues",
+    });
+    preview_with_data(text, &data)
+}
+
+pub fn preview_with_data(text: &str, data: &Value) -> Result<Value> {
     let mut m: Model = serde_json::from_str(text)?;
     let (theme, actions, blacklist) = normalize(&m)?;
     m.theme = theme;
     m.actions = actions;
     m.blacklist = blacklist;
     ensure_system_user(&mut m);
-    let data = schema::example(match scenario {
-        Some("success") => "success",
-        Some("failure") => "failure",
-        _ => "issues",
-    });
-    let mut value = render(&m, &data)?;
+    let mut value = render(&m, data)?;
     value["schema"] = json!("sw.html/1");
     Ok(value)
 }
