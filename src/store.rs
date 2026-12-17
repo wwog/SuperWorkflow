@@ -625,27 +625,33 @@ impl Store {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
 
-    pub fn issue_history(
-        &self,
-        source: &str,
-        project: &str,
-        issue_id: &str,
-    ) -> Result<Value> {
+    pub fn issue_history(&self, source: &str, project: &str, issue_id: &str) -> Result<Value> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT workflow_uid,task_id,at,state,kind,event,payload FROM run_records
+            "WITH records AS (
+                SELECT r.id,r.workflow_uid,r.task_id,r.at,r.state,r.kind,r.event,r.issue_id,
+                       COALESCE(p.preview,r.payload) AS preview
+                FROM run_records r
+                LEFT JOIN run_previews p
+                  ON p.workflow_uid=r.workflow_uid AND p.task_id=r.task_id AND p.record_id=r.id
+             )
+             SELECT workflow_uid,task_id,at,state,kind,event,preview FROM records
              WHERE (
                 issue_id=?1
-                OR json_extract(payload,'$.id')=?1
-                OR json_extract(payload,'$.bug.id')=?1
-                OR json_extract(payload,'$.data.issue.id')=?1
+                OR json_extract(preview,'$.id')=?1
+                OR json_extract(preview,'$.bug.id')=?1
+                OR json_extract(preview,'$.data.issue.id')=?1
                 OR EXISTS (
-                    SELECT 1 FROM json_each(payload,'$.data.issues') entry
+                    SELECT 1 FROM json_each(preview,'$.issues') entry
+                    WHERE json_extract(entry.value,'$.id')=?1
+                )
+                OR EXISTS (
+                    SELECT 1 FROM json_each(preview,'$.data.issues') entry
                     WHERE json_extract(entry.value,'$.id')=?1
                 )
              )
-             AND (json_extract(payload,'$.source') IS NULL OR json_extract(payload,'$.source')='' OR json_extract(payload,'$.source')=?2)
-             AND (json_extract(payload,'$.bug.project') IS NULL OR json_extract(payload,'$.bug.project')='' OR json_extract(payload,'$.bug.project')=?3)
+             AND (json_extract(preview,'$.source') IS NULL OR json_extract(preview,'$.source')='' OR json_extract(preview,'$.source')=?2)
+             AND (json_extract(preview,'$.bug.project') IS NULL OR json_extract(preview,'$.bug.project')='' OR json_extract(preview,'$.bug.project')=?3)
              ORDER BY id DESC LIMIT 200",
         )?;
         let mut rows = stmt.query(params![issue_id, source, project])?;
@@ -657,6 +663,12 @@ impl Store {
             let at: i64 = row.get(2)?;
             let raw: String = row.get(6)?;
             let payload: Value = serde_json::from_str(&raw)?;
+            let payload = if payload.get("agentRunId").is_some() {
+                payload
+            } else {
+                // Legacy rows have only the full checkpoint.
+                history_preview(&payload)
+            };
             let key = format!("{workflow_uid}\0{task_id}");
             if let Some(&position) = index.get(&key) {
                 if let Some(object) = items[position].as_object_mut() {
@@ -680,21 +692,17 @@ impl Store {
                 .filter(|step| {
                     matches!(
                         step["status"].as_str(),
-                        Some("success" | "skip" | "error")
+                        Some("success" | "skip" | "error" | "cancelled")
                     )
                 })
                 .count();
             let pending_steps = steps
                 .iter()
-                .filter(|step| {
-                    matches!(
-                        step["status"].as_str(),
-                        Some("pending" | "pending_agent")
-                    )
-                })
+                .filter(|step| matches!(step["status"].as_str(), Some("pending" | "pending_agent")))
                 .count();
-            let matched_title = payload["data"]["issues"]
+            let matched_title = payload["issues"]
                 .as_array()
+                .or_else(|| payload["data"]["issues"].as_array())
                 .and_then(|items| {
                     items
                         .iter()
@@ -709,7 +717,7 @@ impl Store {
             });
             let message = payload["msg"].as_str().unwrap_or("");
             let title = bug_title.unwrap_or(message);
-            let agent_run_id = agent_run_id_in_run(&payload);
+            let agent_run_id = payload["agentRunId"].as_str().unwrap_or_default();
             index.insert(key, items.len());
             items.push(json!({
                 "workflowUid": workflow_uid,
@@ -873,7 +881,7 @@ impl Store {
                 .filter(|step| {
                     matches!(
                         step["status"].as_str(),
-                        Some("success" | "skip" | "error")
+                        Some("success" | "skip" | "error" | "cancelled")
                     )
                 })
                 .count();
@@ -1224,9 +1232,11 @@ fn history_preview(payload: &Value) -> Value {
         .collect();
     json!({
         "at":payload["at"], "state":payload["state"], "event":payload["event"],
-        "msg":payload["msg"], "bug":{"title":payload["bug"]["title"]},
+        "id":payload["id"], "source":payload["source"],
+        "msg":payload["msg"], "bug":{"id":payload["bug"]["id"],"title":payload["bug"]["title"],"project":payload["bug"]["project"]},
         "startedAt":data["runtime"]["startedAt"],
         "issues":issues, "steps":steps,
+        "agentRunId":agent_run_id_in_run(payload),
         "trace":payload["trace"].as_array().map(|lines| &lines[lines.len().saturating_sub(8)..]),
     })
 }

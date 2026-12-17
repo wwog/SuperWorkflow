@@ -548,7 +548,7 @@ function HistoryBranch({
   const total = steps.length || item.stepCount || 0;
   const done = steps.length
     ? steps.filter((step) =>
-        ["success", "resumed", "skip", "error"].includes(step.status),
+        ["success", "resumed", "skip", "error", "cancelled"].includes(step.status),
       ).length
     : item.doneSteps || 0;
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
