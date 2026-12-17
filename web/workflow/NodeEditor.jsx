@@ -855,6 +855,13 @@ export function NodeEditor({ selected }) {
             </>
           )}
           <DataPreview
+            key={JSON.stringify([w.uid, w.revision, n.id])}
+            testRequest={{
+              uid: w.uid,
+              revision: w.revision,
+              nodeId: n.id,
+              text: k === "condition" ? text : template,
+            }}
             info={dataInfo}
             scenario={scenario}
             onScenario={setScenario}

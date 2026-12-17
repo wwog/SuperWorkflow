@@ -381,6 +381,7 @@ mod tests {
         for op in [
             "state",
             "bash_test",
+            "node_test",
             "folders",
             "ssh_status",
             "ssh_open",

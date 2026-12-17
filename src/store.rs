@@ -155,6 +155,18 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("数据库连接锁异常"))
     }
 
+    pub fn test_snapshot(&self) -> Result<Self> {
+        let mut copy = Connection::open_in_memory()?;
+        {
+            let source = self.lock()?;
+            let backup = rusqlite::backup::Backup::new(&source, &mut copy)?;
+            backup.run_to_completion(256, Duration::ZERO, None)?;
+        }
+        Ok(Self {
+            conn: StdArc::new(StdMutex::new(copy)),
+        })
+    }
+
     pub fn sync_project(
         &self,
         source: &str,

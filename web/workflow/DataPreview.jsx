@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Database, Info, Search } from "lucide-react";
+import { Database, Info, Search, Play } from "lucide-react";
+import { request } from "../shared/request";
 import { Segmented } from "../shared/ui";
 
 function FieldTable({ fields = [], query = "" }) {
@@ -54,7 +55,17 @@ function JsonBlock({ data }) {
   return <pre className="dataCode">{JSON.stringify(data, null, 2)}</pre>;
 }
 
-export function DataPreview({ info, scenario, onScenario }) {
+export function DataPreview({ info, scenario, onScenario, testRequest }) {
+  const [test, setTest] = useState(null);
+  async function runUpstream() {
+    setTest({ loading: true });
+    try {
+      const result = await request({ op: "node_test", ...testRequest });
+      setTest({ result, text: testRequest.text });
+    } catch (error) {
+      setTest({ error: error.message });
+    }
+  }
   const [selectedTab, setSelectedTab] = useState(null);
   const template = info?.template;
   const outputs = info?.outputs || {};
@@ -131,63 +142,130 @@ export function DataPreview({ info, scenario, onScenario }) {
         <span className="dataToggle" aria-hidden="true" />
       </summary>
       <div className="dataBody">
-        {hasScenario && onScenario && (
-          <Segmented
-            compact
-            label={
-              info.node?.kind === "check" ? "自检示例状态" : "结果示例"
-            }
-            value={scenario === "failure" ? "failure" : "success"}
-            onChange={onScenario}
-            options={[
-              { value: "success", label: "通过" },
-              { value: "failure", label: "异常" },
-            ]}
-          />
-        )}
-        <Segmented
-          label="上游数据视图"
-          value={activeTab}
-          onChange={setSelectedTab}
-          options={tabs}
-        />
-        <div className="dataContent">
-          {activeTab === "input" && (
-            <>
-              <p className="dataNote">进入本节点时的完整 JSON 上下文。</p>
-              <JsonBlock data={inputs.data} />
-            </>
-          )}
-          {activeTab === "output" && (
-            <>
-              <p className="dataNote">
-                {outputs.produces
-                  ? "本节点产生并写入上下文的数据。"
-                  : "本节点不产生数据，输出为空。"}
-              </p>
-              {outputs.produces && outputs.fields?.length > 0 && (
-                <FieldReference fields={outputs.fields} />
+        {testRequest && (
+          <div>
+            <p className="dataNote">
+              从触发器运行到本节点入口。拉取会读取真实看板，仅写入临时副本。遇到发送、审批、命令等操作会停止。
+            </p>
+            <div className="upstreamActions">
+              <button
+                type="button"
+                onClick={runUpstream}
+                disabled={test?.loading}
+              >
+                <Play size={14} />
+                {test?.loading
+                  ? "正在运行上游…"
+                  : test?.result
+                    ? "重新测试"
+                    : "运行到此节点"}
+              </button>
+              {test?.result && (
+                <button type="button" onClick={() => setTest(null)}>
+                  返回示例
+                </button>
               )}
-              <JsonBlock data={outputs.data || {}} />
-            </>
-          )}
-          {activeTab === "context" && (
-            <>
-              <p className="dataNote">本节点执行后的完整 JSON 上下文。</p>
-              <JsonBlock data={context.data} />
-              <details className="dataDetails">
-                <summary>查看上下文字段说明</summary>
-                <FieldReference fields={context.fields || []} />
-              </details>
-            </>
-          )}
-          {activeTab === "fields" && <FieldReference fields={inputs.fields} />}
-          {activeTab === "preview" && template && (
-            <pre className={"dataCode" + (template.error ? " danger" : "")}>
-              {template.error || template.rendered || "（空模板）"}
-            </pre>
-          )}
-        </div>
+            </div>
+            {test?.error && (
+              <p role="alert" className="danger">
+                {test.error}
+              </p>
+            )}
+          </div>
+        )}
+        {test?.result ? (
+          <div className="dataContent" aria-live="polite">
+            <p className="dataNote">
+              真实输入 · 已运行 {test.result.steps} 步
+              {Array.isArray(test.result.input.issues) && (
+                <> · {test.result.input.issues.length} 条事项</>
+              )}
+            </p>
+            {test.text !== testRequest.text ? (
+              <p className="dataNote">内容已修改，请重新测试以更新预览。</p>
+            ) : test.result.previewError ? (
+              <p role="alert" className="danger">
+                {test.result.previewError}
+              </p>
+            ) : info.node?.kind === "condition" ? (
+              <p>判断结果为「{test.result.preview}」</p>
+            ) : (
+              test.result.preview != null && (
+                <>
+                  <p className="dataNote">模板预览</p>
+                  <pre className="dataCode">
+                    {typeof test.result.preview === "string"
+                      ? test.result.preview
+                      : JSON.stringify(test.result.preview, null, 2)}
+                  </pre>
+                </>
+              )
+            )}
+            <JsonBlock data={test.result.input} />
+          </div>
+        ) : (
+          <>
+            {hasScenario && onScenario && (
+              <Segmented
+                compact
+                label={
+                  info.node?.kind === "check" ? "自检示例状态" : "结果示例"
+                }
+                value={scenario === "failure" ? "failure" : "success"}
+                onChange={onScenario}
+                options={[
+                  { value: "success", label: "通过" },
+                  { value: "failure", label: "异常" },
+                ]}
+              />
+            )}
+            <Segmented
+              label="上游数据视图"
+              value={activeTab}
+              onChange={setSelectedTab}
+              options={tabs}
+            />
+            <div className="dataContent">
+              {activeTab === "input" && (
+                <>
+                  <p className="dataNote">进入本节点时的完整 JSON 上下文。</p>
+                  <JsonBlock data={inputs.data} />
+                </>
+              )}
+              {activeTab === "output" && (
+                <>
+                  <p className="dataNote">
+                    {outputs.produces
+                      ? "本节点产生并写入上下文的数据。"
+                      : "本节点不产生数据，输出为空。"}
+                  </p>
+                  {outputs.produces && outputs.fields?.length > 0 && (
+                    <FieldReference fields={outputs.fields} />
+                  )}
+                  <JsonBlock data={outputs.data || {}} />
+                </>
+              )}
+              {activeTab === "context" && (
+                <>
+                  <p className="dataNote">本节点执行后的完整 JSON 上下文。</p>
+                  <JsonBlock data={context.data} />
+                  <details className="dataDetails">
+                    <summary>查看上下文字段说明</summary>
+                    <FieldReference fields={context.fields || []} />
+                  </details>
+                </>
+              )}
+              {activeTab === "fields" && (
+                <FieldReference fields={inputs.fields} />
+              )}
+              {activeTab === "preview" && template && (
+                <pre className={"dataCode" + (template.error ? " danger" : "")}>
+                  {template.error || template.rendered || "（空模板）"}
+                </pre>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </details>
   );

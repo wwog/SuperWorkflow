@@ -23,6 +23,8 @@ pub struct Job {
     scan_cursor: Option<i64>,
     trace: Vec<String>,
     steps: Vec<Value>,
+    #[serde(skip)]
+    history: HistoryIndex,
     #[serde(default)]
     agent: String,
     #[serde(default)]
@@ -36,7 +38,99 @@ pub struct Job {
     #[serde(default)]
     call_request: Option<Value>,
 }
+// Only field locations are cached. The sole mutable execution context is Job::data.
+#[derive(Clone, Default)]
+struct HistoryIndex {
+    fields: BTreeMap<String, (usize, &'static str)>,
+    bytes: usize,
+    count: usize,
+}
+
+const HISTORY_LIMIT: usize = 8 * 1024 * 1024;
+const CONTEXT_LIMIT: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct ByteCount(usize);
+impl Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn json_size(value: &Value) -> usize {
+    let mut count = ByteCount::default();
+    serde_json::to_writer(&mut count, value).expect("JSON value");
+    count.0
+}
+
+impl HistoryIndex {
+    fn index(&mut self, step: &Value) {
+        if step["contextPatch"] != true {
+            self.fields.clear();
+        }
+        for side in ["input", "output"] {
+            if let Some(fields) = step[side].as_object() {
+                if step["contextPatch"] != true {
+                    self.fields.clear();
+                }
+                for key in fields.keys() {
+                    self.fields.insert(key.clone(), (self.count, side));
+                }
+            }
+            if let Some(removed) = step[format!("{side}Removed")].as_array() {
+                for key in removed.iter().filter_map(Value::as_str) {
+                    self.fields.remove(key);
+                }
+            }
+        }
+        self.bytes += json_size(step);
+        self.count += 1;
+    }
+}
+
 impl Job {
+    fn record_step(&mut self, mut step: Value) {
+        // Rebuild after deserialization or a pause whose output has just been resolved.
+        if self.history.count != self.steps.len() {
+            self.history = HistoryIndex::default();
+            for old in &self.steps {
+                self.history.index(old);
+            }
+        }
+        // Pending checkpoints are editable on resume. All other rows share unchanged
+        // fields with the preceding output, including across iterator boundaries.
+        if !matches!(step["status"].as_str(), Some("pending" | "pending_agent")) {
+            let mut input = step["input"].take();
+            let output = step["output"].as_object_mut().unwrap();
+            let removed: Vec<_> = input.as_object().unwrap().keys()
+                .filter(|key| !output.contains_key(*key)).cloned().collect();
+            output.retain(|key, value| input.get(key) != Some(value));
+            step["outputRemoved"] = json!(removed);
+            let removed: Vec<_> = self.history.fields.keys()
+                .filter(|key| input.get(key).is_none()).collect();
+            step["inputRemoved"] = json!(removed);
+            input.as_object_mut().unwrap().retain(|key, value| {
+                self.history.fields.get(key).is_none_or(|&(i, side)| {
+                    self.steps[i][side][key] != *value
+                })
+            });
+            step["input"] = input;
+            step["contextPatch"] = json!(true);
+        }
+        if self.history.bytes + json_size(&step) > HISTORY_LIMIT {
+            let fields = step.as_object_mut().unwrap();
+            for key in ["input", "output", "inputRemoved", "outputRemoved", "contextPatch", "delta"] {
+                fields.remove(key);
+            }
+            step["contextOmitted"] = json!(true);
+        }
+        self.history.index(&step);
+        self.steps.push(step);
+    }
+
+
     fn ensure_context(&mut self, flow: &Flow) {
         schema::refresh_context(&mut self.data, flow, &self.task_id, self.at, &self.event);
         if self.issue.is_empty() {
@@ -135,6 +229,7 @@ fn resolve_pending_step(
     message: Option<&str>,
     next: Option<&str>,
 ) {
+    job.history = HistoryIndex::default();
     let Some(step) = job.steps.iter_mut().rev().find(|step| {
         step["status"]
             .as_str()
@@ -154,6 +249,14 @@ fn resolve_pending_step(
     step["nextNodeId"] = next_id;
     step["nextNodeName"] = next_name;
     step["finishedAt"] = json!(now());
+    if let Some(last) = job.data.pointer_mut("/pipeline/lastStep")
+        && last.is_object()
+        && last["nodeId"] == step["nodeId"]
+    {
+        for key in ["status", "branch", "message"] {
+            last[key] = step[key].clone();
+        }
+    }
     if let Some(input) = step.get("input").cloned() {
         let output = job.data.clone();
         step["delta"] = schema::diff(&input, &output);
@@ -367,7 +470,7 @@ fn advance_iteration(
             });
             let (next_id, next_name) = next_step_target(work, each.as_deref());
             let output = job.data.clone();
-            job.steps.push(json!({
+            job.record_step(json!({
                 "nodeId": node_id,
                 "kind": "iterator",
                 "name": schema::node_name("iterator"),
@@ -438,7 +541,7 @@ fn advance_iteration(
         });
         let (next_id, next_name) = next_step_target(work, done.as_deref());
         let output = job.data.clone();
-        job.steps.push(json!({
+        job.record_step(json!({
             "nodeId": node_id,
             "kind": "iterator",
             "name": schema::node_name("iterator"),
@@ -670,6 +773,89 @@ fn launch_subflow(
     Ok((child_work, child_job))
 }
 
+const STOPPED: &str = "已手动停止";
+
+fn finish_stopped(s: &mut Service, index: usize, mut job: Job) -> Result<()> {
+    let w = &mut s.data.works[index];
+    if w.active_task.as_deref() == Some(&job.task_id) {
+        if let Some(progress) = w.live_steps.take() {
+            let steps = progress.borrow();
+            if steps.len() > job.steps.len() && steps.last().is_some_and(|row| row["status"] == "running") {
+                job.steps.push(steps.last().unwrap().clone());
+            }
+        }
+        w.running = false;
+        w.active_task = None;
+        w.stop_signal = None;
+        w.subflow_wait = None;
+    }
+    if let Some(step) = job.steps.last_mut()
+        && matches!(step["status"].as_str(), Some("pending" | "pending_agent" | "running"))
+    {
+        if step["status"] == "pending_agent" {
+            job.data["repair"]["status"] = json!("cancelled");
+            job.data["repair"]["output"] = json!(STOPPED);
+        }
+        step["status"] = json!("cancelled");
+        step["message"] = json!(STOPPED);
+        step["finishedAt"] = json!(now());
+        for key in ["branch", "nextNodeId", "nextNodeName"] {
+            step[key] = Value::Null;
+        }
+    }
+    if let Some(pipeline) = job.data.get_mut("pipeline").filter(|v| v.is_object()) {
+        pipeline["status"] = json!("cancelled");
+        pipeline["current"] = Value::Null;
+        if let Some(step) = job.steps.last_mut().filter(|step| step["status"] == "cancelled") {
+            pipeline["lastStep"] = json!({
+                "nodeId": step["nodeId"], "name": step["name"], "kind": step["kind"],
+                "status": "cancelled", "message": STOPPED, "branch": null,
+            });
+            if step.get("output").is_some() {
+                step["output"] = job.data.clone();
+                step["delta"] = schema::diff(&step["input"], &job.data);
+            }
+        }
+    }
+    job.trace.push(STOPPED.into());
+    s.data.persist()?;
+    let w = &s.data.works[index];
+    let record = run_record(w, &s.data, &job, "手动停止", "cancelled", STOPPED);
+    s.store.add_run(&w.uid, &record)?;
+    Ok(())
+}
+
+// A stale browser must never cancel the next execution of the same workflow.
+pub fn stop(s: &mut Service, index: usize, task: &str) -> Result<()> {
+    let w = &mut s.data.works[index];
+    if w.active_task.as_deref() == Some(task) {
+        if let Some(wait) = &w.subflow_wait {
+            let child = wait.workflow_uid.clone();
+            let task_id = wait.child_task_id.clone();
+            if let Some(child_index) = s.data.works.iter().position(|item| {
+                item.uid == child && (item.active_task.as_deref() == Some(&task_id)
+                    || item.pending.as_ref().is_some_and(|j| j.task_id == task_id)
+                    || item.pending_agents.iter().any(|a| a.job.task_id == task_id))
+            }) {
+                stop(s, child_index, &task_id)?;
+            }
+            let wait = s.data.works[index].subflow_wait.take().unwrap();
+            return finish_stopped(s, index, *wait.job);
+        }
+        w.stop_signal.get_or_insert_with(|| watch::channel(false).0).send_replace(true);
+        return Ok(());
+    }
+    let job = if w.pending.as_ref().is_some_and(|job| job.task_id == task) {
+        w.pending.take().unwrap()
+    } else if let Some(pos) = w.pending_agents.iter().position(|wait| wait.job.task_id == task) {
+        s.runtime.cancel_workflow_run(&w.uid, &w.pending_agents[pos].run_id)?;
+        *w.pending_agents.remove(pos).job
+    } else {
+        bail!("该次执行已结束或已切换，请刷新后重试");
+    };
+    finish_stopped(s, index, job)
+}
+
 fn spawn_execution(
     state: Shared,
     mut work: Work,
@@ -682,16 +868,31 @@ fn spawn_execution(
     kind: String,
 ) {
     tokio::spawn(async move {
-        let result = execute(
-            &mut work,
-            &cfg,
-            &root,
-            &mut job,
-            im.as_ref().map(|sdk| (sdk, &state)),
-            Some(&runtime),
-            &db,
-        )
-        .await;
+        let mut stop = {
+            let mut service = state.lock().await;
+            let Some(current) = service.data.works.iter_mut().find(|item| {
+                item.uid == work.uid && item.active_task.as_deref() == Some(&job.task_id)
+            }) else {
+                return;
+            };
+            let (progress, _) = watch::channel(job.steps.clone());
+            current.live_steps = Some(progress.clone());
+            work.live_steps = Some(progress);
+            current.stop_signal.get_or_insert_with(|| watch::channel(false).0).subscribe()
+        };
+        let result = tokio::select! {
+            biased;
+            _ = stop.wait_for(|flag| *flag) => Ok(("cancelled", STOPPED.into())),
+            result = execute(
+                &mut work,
+                &cfg,
+                &root,
+                &mut job,
+                im.as_ref().map(|sdk| (sdk, &state)),
+                Some(&runtime),
+                &db,
+            ) => result,
+        };
         finish_execution(state, work, job, result, cfg, root, db, runtime, im, kind).await;
     });
 }
@@ -730,6 +931,26 @@ async fn finish_execution(
     let Some(index) = s.data.works.iter().position(|item| item.uid == work.uid) else {
         return;
     };
+    let current = &mut s.data.works[index];
+    if current.active_task.as_deref() != Some(&job.task_id) {
+        return;
+    }
+    if current.stop_signal.take().is_some_and(|tx| *tx.borrow()) {
+        // A dispatch can commit just before the executor reacquires the service lock.
+        let cancelled = job.dispatch.as_ref().map_or(Ok(()), |dispatch| {
+            runtime.cancel_workflow_run(&work.uid, &dispatch.run_id)
+        });
+        match cancelled {
+            Ok(()) => {
+                if let Err(error) = finish_stopped(&mut s, index, job) {
+                    eprintln!("记录停止失败: {error}");
+                }
+                return;
+            }
+            Err(error) => eprintln!("无法停止已提交的 Agent: {error}"),
+        }
+    }
+    s.data.works[index].live_steps = None;
     let result = if let Ok(("call", msg)) = result {
         match launch_subflow(&mut s, index, &work, &job, &kind) {
             Ok((child_work, child_job)) => {
@@ -1248,6 +1469,9 @@ pub fn resume_subflow(s: &mut Service, state: Shared, parent_uid: &str) -> Resul
         })
     });
     let child_state = child["state"].as_str().unwrap_or("error").to_owned();
+    if child_state == "cancelled" {
+        return finish_stopped(s, index, *wait.job);
+    }
     let child_msg = child["msg"]
         .as_str()
         .filter(|msg| !msg.is_empty())
@@ -1382,6 +1606,20 @@ async fn execute(
     runtime: Option<&runtime::Runtime>,
     db: &store::Store,
 ) -> Result<(&'static str, String)> {
+    execute_until(w, cfg, root, j, mailbox, runtime, db, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_until(
+    w: &mut Work,
+    cfg: &Data,
+    root: &Path,
+    j: &mut Job,
+    mailbox: Option<(&Mailbox, &Shared)>,
+    runtime: Option<&runtime::Runtime>,
+    db: &store::Store,
+    target: Option<&str>,
+) -> Result<(&'static str, String)> {
     let mut active = w.flow.clone();
     if !j.issue.is_empty() {
         active.id = j.issue.clone();
@@ -1396,10 +1634,42 @@ async fn execute(
             }
             break;
         }
+        if w.live_steps.is_some() {
+            tokio::task::yield_now().await;
+        }
+        ensure!(j.steps.len() < 4096, "单次执行超过 4096 步，请分批处理");
+        ensure!(json_size(&j.data) <= CONTEXT_LIMIT, "上下文超过 8 MiB，请缩小处理范围");
         let id = j.cursor.clone().unwrap_or_default();
         let n = w.graph.node(&id)?.clone();
         if !j.issue.is_empty() {
             f.id = j.issue.clone();
+        }
+        if let Some(target) = target {
+            if id == target {
+                return Ok(("reached", msg));
+            }
+            ensure!(j.steps.len() < 200, "上游测试超过 200 步，请缩小筛选范围");
+            ensure!(
+                matches!(
+                    n.kind.as_str(),
+                    "timer"
+                        | "pull"
+                        | "issue"
+                        | "query"
+                        | "set"
+                        | "iterator"
+                        | "condition"
+                        | "note"
+                        | "record"
+                        | "prompt"
+                        | "skip"
+                ),
+                "上游测试已停在「{}」，测试模式不执行该节点",
+                schema::node_name(&n.kind)
+            );
+            if n.kind == "issue" {
+                ensure!(cfg.apps.contains_key(&f.source), "请先连接事项来源");
+            }
         }
         let input = j.data.clone();
         let started_at = now();
@@ -1410,6 +1680,20 @@ async fn execute(
             "name": schema::node_name(&n.kind),
             "iteration": j.data.get("iteration").cloned().unwrap_or(Value::Null),
         });
+        if let Some(progress) = &w.live_steps {
+            progress.send_modify(|steps| {
+                // Replace the temporary running row with completed steps, including iteration boundaries.
+                if steps.last().is_some_and(|step| step["status"] == "running") {
+                    steps.pop();
+                }
+                steps.extend_from_slice(&j.steps[steps.len()..]);
+                let mut current = j.data["pipeline"]["current"].clone();
+                current["status"] = json!("running");
+                current["startedAt"] = json!(started_at);
+                current["message"] = json!("执行中");
+                steps.push(current);
+            });
+        }
         let result = execute_node(w, f, j, &n, cfg, root, mailbox, runtime, db, &mut msg).await;
         let mut next_id = None;
         match &result {
@@ -1462,6 +1746,10 @@ async fn execute(
             Err(error) => ("error", error.to_string(), None),
         };
         j.refresh_data(f);
+        if json_size(&j.data) > CONTEXT_LIMIT {
+            j.data = input;
+            bail!("节点输出使上下文超过 8 MiB，请缩小处理范围");
+        }
         let output = j.data.clone();
         let delta = schema::diff(&input, &output);
         let iteration = j
@@ -1484,7 +1772,11 @@ async fn execute(
             "delta": delta,
             "iteration": iteration,
         });
-        j.steps.push(step.clone());
+        if target.is_some() {
+            j.steps.push(json!(n.id));
+        } else {
+            j.record_step(step);
+        }
         j.data["pipeline"]["lastStep"] = json!({
             "nodeId": n.id,
             "kind": n.kind,
@@ -1492,9 +1784,6 @@ async fn execute(
             "status": status,
             "branch": branch,
             "message": message,
-            "input": step["input"],
-            "output": step["output"],
-            "delta": step["delta"],
         });
         match result {
             Ok(outcome) if outcome.signal == FlowSignal::Stop => {
@@ -2515,6 +2804,83 @@ fn command_summary(value: &str, max: usize) -> String {
     }
 }
 
+pub async fn test_upstream(state: Shared, v: &Value) -> Result<Value> {
+    let target = field(v, "nodeId")?;
+    let (mut work, cfg, root, store) = {
+        let s = state.lock().await;
+        let work = &s.data.works[s.data.index(v)?];
+        ensure!(
+            v["revision"] == work.revision,
+            "工作流已更新，请重新打开节点"
+        );
+        work.graph.node(target)?;
+        (
+            work.clone(),
+            s.data.clone(),
+            s.root.clone(),
+            s.store.clone(),
+        )
+    };
+    let db = tokio::task::spawn_blocking(move || store.test_snapshot()).await??;
+    let mut job = Job {
+        id: uid(),
+        task_id: uid(),
+        at: now(),
+        cursor: Some(work.graph.start()?),
+        ..Default::default()
+    };
+    let (status, msg) = execute_until(
+        &mut work,
+        &cfg,
+        &root,
+        &mut job,
+        None,
+        None,
+        &db,
+        Some(target),
+    )
+    .await?;
+    ensure!(
+        status == "reached",
+        "未到达所选节点，请检查分支和筛选条件。{msg}"
+    );
+    let mut node = work.graph.node(target)?.clone();
+    if let Some(text) = v["text"].as_str() {
+        ensure!(text.len() <= 10000, "测试内容过长");
+        node.text = text.to_owned();
+    }
+    let mut result = json!({"input": job.data, "steps": job.steps.len()});
+    let preview = match node.kind.as_str() {
+        "condition" => {
+            let mut flow = work.flow.clone();
+            execute_node(
+                &mut work,
+                &mut flow,
+                &mut job,
+                &node,
+                &cfg,
+                &root,
+                None,
+                None,
+                &db,
+                &mut String::new(),
+            )
+            .await
+            .map(|outcome| json!(if outcome.port == "yes" { "是" } else { "否" }))
+        }
+        "note" | "record" => {
+            schema::render_template(&node.text, &job.data, None).map(Value::String)
+        }
+        "send" => cards::preview_with_data(&node.text, &job.data),
+        _ => Ok(Value::Null),
+    };
+    match preview {
+        Ok(value) => result["preview"] = value,
+        Err(error) => result["previewError"] = json!(error.to_string()),
+    }
+    Ok(result)
+}
+
 pub async fn test_bash(state: Shared, v: &Value) -> Result<Value> {
     let command = field(v, "command")?;
     ensure!(!command.trim().is_empty(), "请填写要执行的 Bash 命令");
@@ -2624,6 +2990,129 @@ fn agent_prompt(f: &Flow, bug: &Value, text: &str, inject_prompt: &[Value]) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stop_fixture(works: Vec<Work>, root: PathBuf) -> Shared {
+        Arc::new(Mutex::new(Service {
+            data: Data { works, ..Default::default() },
+            root,
+            store: store::Store::memory().unwrap(),
+            runtime: Arc::new(runtime::Runtime::memory()),
+            im: None,
+            ticket: None,
+            tests: vec![],
+            cache_reset: false,
+            verification: None,
+            verify_cancel: None,
+        }))
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_bash_descendants_and_preserves_schedule() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0},
+                {"id":"sh","kind":"bash","x":200,"y":0,
+                 "cwd":repo, "text":"(sleep 1; touch leaked) & touch started; wait", "timeout":10},
+                {"id":"ok","kind":"record","x":400,"y":0,"text":"should not happen"}
+            ],
+            "edges": [
+                {"source":"t","target":"sh","port":"out"},
+                {"source":"sh","target":"ok","port":"yes"}
+            ]
+        })).unwrap();
+        let work = Work {
+            uid: "flow".into(),
+            graph,
+            enabled: true,
+            next: 999,
+            ..Default::default()
+        };
+        let state = stop_fixture(vec![work], root);
+        let task = {
+            let mut s = state.lock().await;
+            start(&mut s, state.clone(), &json!({"op":"run","uid":"flow"})).unwrap();
+            s.data.works[0].active_task.clone().unwrap()
+        };
+        for _ in 0..100 {
+            if repo.join("started").exists() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(repo.join("started").exists());
+        assert!(route(state.clone(), json!({"op":"stop","uid":"flow","taskId":"stale"})).await.is_err());
+        route(state.clone(), json!({"op":"stop","uid":"flow","taskId":task})).await.unwrap();
+        for _ in 0..50 {
+            if !state.lock().await.data.works[0].running { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let s = state.lock().await;
+        let work = &s.data.works[0];
+        assert!(!work.running && work.active_task.is_none() && work.stop_signal.is_none());
+        assert!(work.enabled);
+        assert_eq!(work.next, 999);
+        let runs = s.store.task_runs(&task).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["state"], "cancelled");
+        assert_eq!(runs[0]["steps"][1]["status"], "cancelled");
+        assert_eq!(runs[0]["steps"].as_array().unwrap().len(), 2);
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(!repo.join("leaked").exists());
+    }
+
+    #[tokio::test]
+    async fn stop_parent_invalidates_child_approval() {
+        let parent = Work {
+            uid: "parent".into(),
+            running: true,
+            active_task: Some("pt".into()),
+            subflow_wait: Some(SubflowWait {
+                workflow_uid: "child".into(),
+                child_task_id: "ct".into(),
+                job: Box::new(Job { task_id: "pt".into(), ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let child = Work {
+            uid: "child".into(),
+            pending: Some(Job {
+                task_id: "ct".into(),
+                id: "ticket".into(),
+                steps: vec![json!({"kind":"approval","status":"pending"})],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let state = stop_fixture(vec![parent, child], PathBuf::from("."));
+        let mut s = state.lock().await;
+        stop(&mut s, 0, "pt").unwrap();
+        assert!(s.data.works[0].subflow_wait.is_none());
+        assert!(s.data.works[1].pending.is_none());
+        assert!(start(&mut s, state.clone(), &json!({"op":"approve","uid":"child","ticket":"ticket"})).is_err());
+        for task in ["ct", "pt"] {
+            assert_eq!(s.store.task_runs(task).unwrap()[0]["state"], "cancelled");
+        }
+    }
+
+    #[test]
+    fn unchanged_context_is_stored_once_and_history_stops_at_budget() {
+        let mut job = Job::default();
+        let context = json!({"shared": "x".repeat(65536)});
+        for _ in 0..256 {
+            job.record_step(json!({"input": context, "output": context, "status": "success"}));
+        }
+        assert!(job.history.bytes < 128 * 1024);
+        assert!(job.steps[255]["input"].get("shared").is_none());
+        job.history.bytes = HISTORY_LIMIT;
+        job.record_step(json!({"input": context, "output": context, "status": "success"}));
+        assert_eq!(job.steps[256]["contextOmitted"], true);
+        assert!(job.steps[256].get("output").is_none());
+        assert_eq!(job.steps[256]["status"], "success");
+    }
 
     #[tokio::test]
     async fn resolved_issue_rejects_manual_start() {
@@ -3338,10 +3827,11 @@ mod tests {
             graph,
             ..Default::default()
         };
-        let bugs = vec![
-            json!({"id":"BUG-1","title":"第一项","status":"new"}),
-            json!({"id":"BUG-2","title":"第二项","status":"new"}),
-        ];
+        let bugs: Vec<_> = (1..=16)
+            .map(|i| json!({"id":format!("BUG-{i}"),"title":"事项","status":"new"}))
+            .collect();
+        let (progress, _) = watch::channel(Vec::new());
+        work.live_steps = Some(progress.clone());
         let mut job = Job {
             task_id: "task-iterator".into(),
             issue: "BUG-1".into(),
@@ -3362,25 +3852,38 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result.0, "hit");
-        let body: Vec<_> = job
-            .steps
+        assert!(job.data["pipeline"]["lastStep"].get("input").is_none());
+        assert!(job.data["pipeline"]["lastStep"].get("output").is_none());
+        assert!(job.steps.iter().all(|step| step["contextPatch"] == true));
+        let mut context = json!({});
+        let mut expanded = job.steps.clone();
+        for step in &mut expanded {
+            for side in ["input", "output"] {
+                for key in step[format!("{side}Removed")].as_array().unwrap() {
+                    context.as_object_mut().unwrap().remove(key.as_str().unwrap());
+                }
+                context.as_object_mut().unwrap().extend(step[side].as_object().unwrap().clone());
+                step[side] = context.clone();
+            }
+        }
+        let body: Vec<_> = expanded
             .iter()
             .filter(|step| step["nodeId"] == "body")
             .collect();
-        assert_eq!(body.len(), 2);
+        assert_eq!(body.len(), 16);
+        assert_eq!(progress.borrow().last().unwrap()["nodeId"], "done");
+        assert_eq!(progress.borrow().last().unwrap()["status"], "running");
+        assert_eq!(progress.borrow().len(), job.steps.len());
         assert_eq!(body[0]["output"]["issue"]["id"], "BUG-1");
         assert_eq!(body[0]["output"]["issues"].as_array().unwrap().len(), 1);
         assert_eq!(body[0]["output"]["iteration"]["number"], 1);
         assert_eq!(body[1]["output"]["issue"]["id"], "BUG-2");
         assert_eq!(body[1]["output"]["iteration"]["number"], 2);
-        let done = job
-            .steps
-            .iter()
-            .find(|step| step["nodeId"] == "done")
+        let done = expanded.iter().find(|step| step["nodeId"] == "done")
             .unwrap();
-        assert_eq!(done["output"]["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(done["output"]["issues"].as_array().unwrap().len(), 16);
         assert!(done["output"].get("iteration").is_none());
-        assert_eq!(done["message"], "done:2");
+        assert_eq!(done["message"], "done:16");
         assert_eq!(job.data["pipeline"]["status"], "completed");
         assert!(job.frames.is_empty());
     }
@@ -3448,6 +3951,7 @@ mod tests {
                 Some("审批通过"),
                 Some(&next),
             );
+            assert_eq!(job.data["pipeline"]["lastStep"]["status"], "success");
             job.cursor = Some(next);
             job.card = None;
         }

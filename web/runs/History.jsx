@@ -1,3 +1,4 @@
+import { StopRun } from "./StopRun";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
+import { Segmented } from "../shared/ui";
 import { BashOutput } from "../shared/BashOutput";
 import { useCanvas } from "../workflow/canvasContext";
 
@@ -40,6 +42,8 @@ function agentRunId(step) {
 
 export const historyStates = {
   hit: "已完成",
+  running: "执行中",
+  cancelled: "已停止",
   pending: "等待响应",
   pending_agent: "Agent 运行中",
   skip: "已跳过",
@@ -48,6 +52,9 @@ export const historyStates = {
 
 export const stepStates = {
   success: "完成",
+  running: "执行中",
+  resumed: "已继续",
+  cancelled: "已停止",
   pending: "等待响应",
   pending_agent: "Agent 运行中",
   skip: "跳过",
@@ -269,6 +276,8 @@ export function stepSummary(step) {
     default:
       text = message || step?.name || "已执行";
   }
+  if (step?.status === "running") text = "执行中";
+  if (step?.status === "cancelled") text = "已手动停止";
   return {
     text: oneLine(text),
     full: text,
@@ -432,7 +441,7 @@ function StepTip({ step }) {
 }
 
 export function RunNodeSummary({ steps = [] }) {
-  const { openIssue } = useCanvas();
+  const { openIssue, openStepContext } = useCanvas();
   if (!steps.length) {
     return <div className="nodeHistoryEmpty">本次未执行</div>;
   }
@@ -445,11 +454,23 @@ export function RunNodeSummary({ steps = [] }) {
             key={`${step.startedAt || index}-${step.nodeId || index}-${index}`}
             content={<StepTip step={step} />}
           >
-            <div className={`nodeHistorySummary ${summary.status}`}>
+            <div className={`nodeHistorySummary ${summary.status}`} data-step-index={step.historyIndex}>
               <div className="nodeHistoryTop">
                 <span className={`stepDot ${summary.status}`} />
                 <span>{summary.text}</span>
               </div>
+              {openStepContext && (
+                <button
+                  className="stepContextLink nodrag"
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openStepContext(step.historyIndex);
+                  }}
+                >
+                  查看上下文
+                </button>
+              )}
               {summary.branch && (
                 <small className="nodeHistoryBranch">{summary.branch}</small>
               )}
@@ -514,6 +535,9 @@ function HistoryBranch({
   onFocusNode,
   onIssue,
 }) {
+  const { openStepContext } = useCanvas();
+  const { w } = useApp();
+  const waiting = w?.pendingAgents?.some((agent) => agent.taskId === item.taskId);
   const latest = detail?.taskId === item.taskId ? detail.records?.at(-1) : null;
   const steps = (active && latest?.steps) || item.steps || [];
   const fullIssues =
@@ -524,7 +548,7 @@ function HistoryBranch({
   const total = steps.length || item.stepCount || 0;
   const done = steps.length
     ? steps.filter((step) =>
-        ["success", "skip", "error"].includes(step.status),
+        ["success", "resumed", "skip", "error"].includes(step.status),
       ).length
     : item.doneSteps || 0;
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
@@ -577,6 +601,7 @@ function HistoryBranch({
       </button>
       {expanded && (
         <div className="historyBranchBody">
+          {waiting && <StopRun taskId={item.taskId} />}
           {steps.length ? (
             <div className="historyTreeSteps">
               {steps.map((step, index) => {
@@ -615,6 +640,15 @@ function HistoryBranch({
                       </span>
                     </button>
                     <div className="historyStepChildren">
+                      {openStepContext && (
+                        <button
+                          type="button"
+                          className="stepContextLink"
+                          onClick={() => openStepContext(index)}
+                        >
+                          查看上下文
+                        </button>
+                      )}
                       <div className="historyTreeChild">
                         <span className="historyTreeChildText">
                           {summary.text}
@@ -783,6 +817,7 @@ export function HistoryDock({
                 {w.pending.card ? "等待卡片响应" : "待审批"}
               </b>
               <strong>{w.pending.message}</strong>
+              <StopRun taskId={w.pending.taskId} />
               {w.pending.bug?.title && <small>{w.pending.bug.title}</small>}
               {w.pending.iteration && (
                 <small>
@@ -890,6 +925,100 @@ function MetaItem({ label, children }) {
       <small>{label}</small>
       <strong>{children || "—"}</strong>
     </div>
+  );
+}
+
+export function StepContextDrawer({ steps, index, onSelect, error }) {
+  const [tab, setTab] = useState("output");
+  const dialog = useRef(null);
+  useEffect(() => {
+    const el = dialog.current;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const step = steps?.[index];
+  const value = step?.[tab];
+  const occurrences = step
+    ? steps
+        .map((item, i) => ({ item, i }))
+        .filter(({ item }) => item.nodeId === step.nodeId)
+    : [];
+  return createPortal(
+    <dialog
+      ref={dialog}
+      className="issueDrawer stepContextDrawer"
+      aria-label="节点执行上下文"
+      onCancel={() => onSelect(null)}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          event.clientX < event.currentTarget.getBoundingClientRect().left
+        )
+          onSelect(null);
+      }}
+    >
+      <header className="issueDrawerHead">
+        <strong>{step?.name || step?.kind || "节点"} · 执行上下文</strong>
+        <button
+          className="icon"
+          type="button"
+          aria-label="关闭上下文"
+          onClick={() => onSelect(null)}
+        >
+          <X size={18} />
+        </button>
+      </header>
+      {!step ? (
+        <p>{error || (steps ? "该步骤未保存上下文" : "正在读取执行详情…")}</p>
+      ) : (
+        <>
+          <div className="dataNote">
+            第 {index + 1} 步 · {stepStates[step.status] || step.status} ·{" "}
+            {finishedAt(step.startedAt)}
+          </div>
+          {occurrences.length > 1 && (
+            <select
+              aria-label="选择节点执行次数"
+              value={index}
+              onChange={(event) => onSelect(Number(event.target.value))}
+            >
+              {occurrences.map(({ item, i }, n) => (
+                <option key={i} value={i}>
+                  第 {n + 1} 次 · 第 {i + 1} 步
+                  {item.iteration?.number
+                    ? " · 迭代 " + item.iteration.number
+                    : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          <Segmented
+            label="上下文视图"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "input", label: "执行前" },
+              { value: "output", label: "执行后" },
+              { value: "delta", label: "字段变化" },
+            ]}
+          />
+          {Array.isArray(value?.issues) && (
+            <span className="dataNote">
+              issues · {value.issues.length} 条事项
+            </span>
+          )}
+          {value == null ? (
+            <p>{step.contextOmitted ? "已达到历史上下文容量上限，仅保留步骤状态。" : "这条历史记录未保存该数据。"}</p>
+          ) : (
+            <pre key={index + tab} className="dataCode">
+              {JSON.stringify(value, null, 2)}
+            </pre>
+          )}
+        </>
+      )}
+    </dialog>,
+    document.body,
   );
 }
 

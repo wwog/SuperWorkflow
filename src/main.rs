@@ -175,6 +175,10 @@ struct Work {
     last: Value,
     running: bool,
     active_task: Option<String>,
+    #[serde(skip)]
+    live_steps: Option<watch::Sender<Vec<Value>>>,
+    #[serde(skip)]
+    stop_signal: Option<watch::Sender<bool>>,
     pending: Option<runner::Job>,
     pending_agents: Vec<runner::AgentWait>,
     subflow_wait: Option<runner::SubflowWait>,
@@ -546,6 +550,7 @@ impl Data {
                 value["problem"] = json!(report.ready.err().map(|e| e.to_string()));
                 value["last"] = Value::Null;
                 value["repaired"] = Value::Null;
+                value["stopping"] = json!(w.stop_signal.as_ref().is_some_and(|tx| *tx.borrow()));
                 value["pending"] = w
                     .pending
                     .as_ref()
@@ -1436,6 +1441,9 @@ async fn run_codex_verification(
 
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
+    if op == "node_test" {
+        return runner::test_upstream(state, &v).await;
+    }
     if op == "bash_test" {
         return runner::test_bash(state, &v).await;
     }
@@ -1532,6 +1540,9 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                     "name": w.flow.name,
                     "problem": problem,
                     "active": w.active_task.as_deref() == Some(task_id.as_str()),
+                    "liveSteps": w.live_steps.as_ref()
+                        .filter(|_| w.active_task.as_deref() == Some(task_id.as_str()))
+                        .map(|steps| steps.borrow().clone()),
                     "running": w.running,
                     "pending": pending,
                     "agent": agent,
@@ -2159,6 +2170,10 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             return Ok(json!({"tests": s.tests.iter().map(test_json).collect::<Vec<_>>()}));
         }
         "qr" | "poll" => return qr::handle(&mut s, &v, state.clone()).await,
+        "stop" => {
+            let index = s.data.index(&v)?;
+            runner::stop(&mut s, index, field(&v, "taskId")?)?;
+        }
         "run" | "issue" | "enable" | "approve" | "reject" => {
             runner::start(&mut s, state.clone(), &v)?
         }
@@ -2881,6 +2896,105 @@ utun4: flags=8051
         g.edges[0].target = "missing".into();
         assert!(g.validate(false).is_err());
     }
+    #[tokio::test]
+    async fn node_test_reads_real_input_and_stops_before_actions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let work = Work {
+            uid: uid(),
+            flow: Flow {
+                source: "tapd".into(),
+                project: "1".into(),
+                ..Default::default()
+            },
+            graph: serde_json::from_value(json!({
+                "nodes": [
+                    {"id":"t","kind":"timer","x":0,"y":0},
+                    {"id":"q","kind":"query","x":100,"y":0},
+                    {"id":"c","kind":"condition","text":"{count} > 0","x":200,"y":0},
+                    {"id":"sh","kind":"bash","text":"exit 1","x":300,"y":0},
+                    {"id":"end","kind":"note","x":400,"y":0}
+                ],
+                "edges": [
+                    {"source":"t","target":"q","port":"out"},
+                    {"source":"q","target":"c","port":"out"},
+                    {"source":"c","target":"sh","port":"yes"},
+                    {"source":"sh","target":"end","port":"yes"}
+                ]
+            }))?,
+            ..Default::default()
+        };
+        let state = Arc::new(Mutex::new(Service {
+            root: root.clone(),
+            data: Data {
+                works: vec![work.clone()],
+                ..Default::default()
+            },
+            store: store::Store::memory()?,
+            ticket: None,
+            im: None,
+            tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
+            cache_reset: false,
+            verification: None,
+            verify_cancel: None,
+        }));
+        let store = state.lock().await.store.clone();
+        let mut req = json!({"op":"node_test","uid":work.uid,"revision":work.revision,"nodeId":"c","text":"{count} > 1"});
+        assert!(
+            route(state.clone(), req.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("未到达")
+        );
+        let mut row = boards::Row {
+            id: "B1".into(),
+            title: "真实标题".into(),
+            issue_type: "bug".into(),
+            status: "new".into(),
+            owner: String::new(),
+            priority: String::new(),
+            severity: String::new(),
+            reporter: String::new(),
+            description: String::new(),
+            url: String::new(),
+            created: 1,
+            modified: 2,
+        };
+        store.sync_project("tapd", "1", &[row.clone()], now())?;
+        row.id = "B2".into();
+        store
+            .test_snapshot()?
+            .sync_project("tapd", "1", &[row], now())?;
+        let result = route(state.clone(), req.clone()).await?;
+        assert_eq!(result["input"]["issues"][0]["title"], "真实标题");
+        assert_eq!(result["input"]["query"]["count"], 1);
+        assert_eq!(result["preview"], "否");
+        assert_eq!(result["steps"], 2);
+        req["text"] = json!("{issues.length} > 0");
+        let invalid = route(state.clone(), req.clone()).await?;
+        assert!(invalid["previewError"].is_string());
+        assert_eq!(invalid["input"]["query"]["count"], 1);
+        req["nodeId"] = json!("sh");
+        assert_eq!(route(state.clone(), req.clone()).await?["steps"], 3);
+        req["nodeId"] = json!("end");
+        assert!(
+            route(state.clone(), req.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("测试模式")
+        );
+        req["revision"] = json!(work.revision + 1);
+        assert!(route(state.clone(), req).await.is_err());
+        assert_eq!(
+            state.lock().await.data.works[0].graph.node("c")?.text,
+            "{count} > 0"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bash_test_runs_the_draft_without_saving_or_advancing_the_workflow() -> Result<()> {
         let temp = tempfile::tempdir()?;

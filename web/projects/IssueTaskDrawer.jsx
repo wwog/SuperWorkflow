@@ -26,6 +26,7 @@ const rollbackLabels = {
 
 const historyStateLabels = {
   hit: "已完成",
+  cancelled: "已停止",
   pending: "等待响应",
   pending_agent: "Agent 运行中",
   skip: "已跳过",

@@ -162,6 +162,7 @@ export function Runs() {
           <b className={"runState " + r.state}>
             {
               {
+                cancelled: "已停止",
                 pending: "发起审批",
                 pending_agent: "Agent 运行中",
                 hit: "成功",

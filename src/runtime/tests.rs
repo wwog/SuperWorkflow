@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn stop_agent_is_scoped_to_its_workflow_and_does_not_resume() {
+    let db = Runtime::memory();
+    let id = add(&db, "p", "flow", "subject", "1", Scenario::Success, "p");
+    assert!(db.cancel_workflow_run("other", &id).is_err());
+    db.cancel_workflow_run("flow", &id).unwrap();
+    assert_eq!(db.finished_run(&id).unwrap().unwrap().2, "cancelled");
+    assert!(db.finished_workflow_waits().unwrap().is_empty());
+}
+
+
+#[test]
 fn finished_run_remains_recoverable_after_wait_ack() {
     let db = Runtime::memory();
     let id = add(&db, "p", "flow", "subject", "1", Scenario::Success, "p");

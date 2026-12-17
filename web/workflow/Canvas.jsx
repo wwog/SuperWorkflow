@@ -1,3 +1,4 @@
+import { withTaskProgress } from "../runs/taskProgress";
 import { useState, useEffect, useRef } from "react";
 import {
   Plus,
@@ -24,7 +25,7 @@ import { connectionProblem, withConnection } from "./connections";
 import { Card } from "./NodeCard";
 import { ConnectionPreview } from "./DataPreview";
 import { CanvasContext } from "./canvasContext";
-import { HistoryDock, IssueDrawer } from "../runs/History";
+import { HistoryDock, IssueDrawer, StepContextDrawer } from "../runs/History";
 import { AgentStream } from "../runtime/AgentStream";
 const types = { card: Card };
 const eid = (e) => e.source + "-" + e.port + "-" + e.target;
@@ -60,6 +61,8 @@ export function Canvas() {
   const [historyId, setHistoryId] = useState(selected || "");
   const [historyFilter, setHistoryFilter] = useState(routeFilter || "");
   const [historyDetail, setHistoryDetail] = useState(null);
+  const [contextIndex, setContextIndex] = useState(null);
+  useEffect(() => setContextIndex(null), [historyId, historyMode, w.uid]);
   const [historyIssue, setHistoryIssue] = useState(null);
   const [agentStreamId, setAgentStreamId] = useState("");
   const [historyRefresh, refreshHistory] = useState(0);
@@ -226,7 +229,7 @@ export function Canvas() {
       try {
         const result = await request({ op: "task", taskId: historyId });
         if (!live) return;
-        setHistoryDetail(result);
+        setHistoryDetail(withTaskProgress(result));
         const latest = result.records?.at(-1);
         if (
           ["pending", "pending_agent"].includes(latest?.state) ||
@@ -250,7 +253,7 @@ export function Canvas() {
       live = false;
       clearTimeout(timer);
     };
-  }, [historyMode, historyId]);
+  }, [historyMode, historyId, historyRefresh, w.runCount, w.activeTask]);
 
   useEffect(() => {
     const update = () => setNarrow(innerWidth < 1300);
@@ -280,10 +283,10 @@ export function Canvas() {
       : null;
   const historySteps = latestRecord?.steps || selectedItem?.steps || [];
   const stepByNode = new Map();
-  for (const step of historySteps) {
+  for (const [index, step] of historySteps.entries()) {
     if (!step?.nodeId) continue;
     if (!stepByNode.has(step.nodeId)) stepByNode.set(step.nodeId, []);
-    stepByNode.get(step.nodeId).push(step);
+    stepByNode.get(step.nodeId).push({ ...step, historyIndex: index });
   }
   const historySig = historyMode
     ? [
@@ -506,6 +509,7 @@ export function Canvas() {
         nextStep,
         drag,
         openIssue: setHistoryIssue,
+        openStepContext: setContextIndex,
         openAgentStream: setAgentStreamId,
         focusNode,
       }}
@@ -550,6 +554,21 @@ export function Canvas() {
           }
           onEdgeDoubleClick={
             historyMode ? undefined : (_, edge) => remove([], [edge.id])
+          }
+          onNodeClick={
+            historyMode
+              ? (event, node) => {
+                  if (event.target.closest("button, a")) return;
+                  const selectedStep =
+                    event.target.closest("[data-step-index]");
+                  const index = selectedStep
+                    ? Number(selectedStep.dataset.stepIndex)
+                    : historySteps.findLastIndex(
+                        (step) => step.nodeId === node.id,
+                      );
+                  if (index >= 0) setContextIndex(index);
+                }
+              : undefined
           }
           onNodeDoubleClick={
             historyMode
@@ -697,6 +716,23 @@ export function Canvas() {
               }}
               onLoadMore={loadMoreHistory}
             />
+            {contextIndex != null && (
+              <StepContextDrawer
+                key={historyId}
+                steps={
+                  historyDetail?.taskId === historyId
+                    ? latestRecord?.steps || []
+                    : null
+                }
+                index={contextIndex}
+                onSelect={setContextIndex}
+                error={
+                  historyDetail?.taskId === historyId
+                    ? historyDetail.error
+                    : null
+                }
+              />
+            )}
             <IssueDrawer
               issue={historyIssue}
               onClose={() => setHistoryIssue(null)}

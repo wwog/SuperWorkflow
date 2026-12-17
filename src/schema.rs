@@ -331,7 +331,10 @@ pub fn refresh_context(data: &mut Value, flow: &Flow, task_id: &str, started: u6
     });
     pipeline.entry("status").or_insert_with(|| json!("running"));
     pipeline.entry("current").or_insert(Value::Null);
-    pipeline.entry("lastStep").or_insert(Value::Null);
+    // Also flatten checkpoints saved by older versions on resume.
+    if let Some(last) = pipeline.entry("lastStep").or_insert(Value::Null).as_object_mut() {
+        last.retain(|key, _| matches!(key.as_str(), "nodeId" | "kind" | "name" | "status" | "branch" | "message"));
+    }
 }
 
 pub fn normalize_bug(raw: &Value) -> Value {
@@ -1043,7 +1046,7 @@ fn fields() -> Vec<Value> {
         field(
             "pipeline.lastStep",
             "object | null",
-            "最近一个 step 的输入、输出、分支与差值",
+            "上一节点的标识、状态、分支和消息，不包含上下文快照",
             "对象",
             "base",
         ),

@@ -17,6 +17,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { titles, routes, parents, readPage } from "./navigation";
+import { StopRun } from "../runs/StopRun";
 import { Context } from "./context";
 import { Logo, Mark, Button } from "../shared/ui";
 import { date } from "../shared/date";
@@ -363,15 +364,17 @@ export function App() {
                       {w.enabled ? "已启用" : "未启用"}
                     </button>
                   </span>
-                  <button
-                    className="primary"
-                    onClick={() =>
-                      w.pending || w.running ? open("history") : run("run")
-                    }
-                  >
-                    <Play size={15} fill="currentColor" />
-                    {w.pending ? "去审批" : w.running ? "执行中" : "立即运行"}
-                  </button>
+                  {w.activeTask ? (
+                    <StopRun taskId={w.activeTask} />
+                  ) : (
+                    <button
+                      className="primary"
+                      onClick={() => w.pending ? open("history", w.pending.taskId) : run("run")}
+                    >
+                      <Play size={15} fill="currentColor" />
+                      {w.pending?.card ? "查看等待" : w.pending ? "去审批" : "立即运行"}
+                    </button>
+                  )}
                 </>
               ) : (
                 <>

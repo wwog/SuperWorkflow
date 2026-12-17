@@ -3,6 +3,9 @@ import { ArrowRight, Database, GitBranch } from "lucide-react";
 
 const states = {
   success: "已执行",
+  running: "执行中",
+  resumed: "已继续",
+  cancelled: "已停止",
   pending: "等待中",
   pending_agent: "Agent 运行中",
   skip: "已跳过",
@@ -99,7 +102,7 @@ function FlowStep({ step, index }) {
     step.nextNodeName ||
     (state === "pending"
       ? "等待响应后继续"
-      : state === "skip" || state === "error"
+      : ["skip", "error", "cancelled"].includes(state)
         ? "未继续执行"
         : "流程结束");
   const branch = step.branch
@@ -112,7 +115,7 @@ function FlowStep({ step, index }) {
           ? "失败分支"
           : "成功分支"
       : branches[step.branch] || step.branch
-    : state === "skip" || state === "error"
+    : ["skip", "error", "cancelled"].includes(state)
       ? "已中止"
       : "结束";
   return (
@@ -125,7 +128,7 @@ function FlowStep({ step, index }) {
         <span className="flowNode">
           <strong>{step.name || step.kind || "节点"}</strong>
           <small>
-            {branch} · {next}
+            {state === "running" ? "正在执行此节点" : `${branch} · ${next}`}
           </small>
         </span>
         <b className={`flowState ${state}`}>{states[state] || state}</b>
@@ -145,11 +148,11 @@ function FlowStep({ step, index }) {
               {next}
             </span>
           </div>
-          <DeltaTags delta={step.delta} />
-          <div className="flowData">
+          {step.contextOmitted ? <p>历史上下文已达容量上限，仅保留步骤状态。</p> : <DeltaTags delta={step.delta} />}
+          {!step.contextOmitted && <div className="flowData">
             <JsonDetails title="本节点输入数据" data={step.input} />
             <JsonDetails title="传给下游的数据" data={step.output} />
-          </div>
+          </div>}
         </div>
       )}
     </details>

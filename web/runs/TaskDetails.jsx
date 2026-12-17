@@ -1,3 +1,4 @@
+import { withTaskProgress } from "./taskProgress";
 import { useEffect, useState } from "react";
 import { Copy, LoaderCircle } from "lucide-react";
 import { useApp } from "../app/context";
@@ -6,6 +7,8 @@ import { request } from "../shared/request";
 import { NodeDataFlow } from "./NodeDataFlow";
 
 const taskStates = {
+  running: "执行中",
+  cancelled: "已停止",
   pending: "等待操作",
   hit: "执行成功",
   skip: "已结束",
@@ -26,9 +29,9 @@ export function TaskDetails({ id }) {
       try {
         const result = await request({ op: "task", taskId: id });
         if (!live) return;
-        setTask(result);
+        setTask(withTaskProgress(result));
         setError("");
-        if (result.workflow?.active || result.workflow?.pending) {
+        if (result.workflow?.active || result.workflow?.pending || result.workflow?.agent) {
           timer = setTimeout(refresh, 2000);
         } else if (!result.workflow) {
           const { tests } = await request({ op: "test_state", id });
@@ -126,7 +129,7 @@ export function TaskDetails({ id }) {
           {workflow.active && (
             <article className="runPending">
               <LoaderCircle size={16} className="spinning" />
-              正在执行，节点步骤会在任务结束后写入记录…
+              正在执行，自动刷新节点进度…
             </article>
           )}
           {!records.length && !workflow.active && (

@@ -72,6 +72,15 @@ fn kill_group(pid: Option<u32>) {
     }
 }
 
+// Dropping the workflow future must also terminate Bash descendants.
+struct ProcessGroup(Option<u32>);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        kill_group(self.0);
+    }
+}
+
 pub async fn run(
     command: &str,
     cwd: &Path,
@@ -92,6 +101,7 @@ pub async fn run(
         .process_group(0);
     let mut child = process.spawn()?;
     let pid = child.id();
+    let mut group = ProcessGroup(pid);
     let stdout_reader = child
         .stdout
         .take()
@@ -135,6 +145,7 @@ pub async fn run(
             (None, None)
         }
     };
+    group.0 = None;
     let (stdout, stdout_truncated) = stdout.unwrap_or_default();
     let (stderr, stderr_truncated) = stderr.unwrap_or_default();
     Ok(Outcome {

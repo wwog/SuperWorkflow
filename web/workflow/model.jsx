@@ -532,7 +532,7 @@ export const usesAgentDefaults = (w) =>
   );
 export const status = (w) =>
   w.running
-    ? "运行中"
+    ? w.stopping ? "停止中" : "运行中"
     : w.pending
       ? "待审批"
       : w.pendingAgents?.length

@@ -71,7 +71,7 @@ SQLite 数据库 `.superworkflow/boards.db` 包含五张表：
 运行时的上下文是版本化但开放的 JSON 文档 `superworkflow.node-data/3`。服务端只维护必需的基础字段和执行元数据，节点可以写入任意字段，刷新运行信息不会丢弃自定义键：
 
 ```text
-pipeline  status、current、lastStep（最近 step 的输入/输出/差值）
+pipeline  status、current、lastStep（仅上一节点标识、状态、分支与消息）
 workflow  name、source、project、issueKey、event
 runtime   taskId、startedAt、generatedAt、date、time、datetime、weekday
 issue     当前问题（稳定 15 字段）；迭代 issues 时收窄为当前项
@@ -88,7 +88,7 @@ repair    status、output
 bash      command、cwd、status、exitCode、stdout、stderr、durationMs、timedOut、truncated
 ```
 
-每个节点都是管线中的 step。执行器在每次进入节点前捕获完整 JSON 输入，执行后记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId`、迭代位置与执行状态，并把最近一步写入 `pipeline.lastStep`；完整步骤数组写入 `run_records.payload`。节点之间不通过固定 Rust 结构传业务数据，下游可以从同一份 JSON 上下文读取、写入和遍历任意字段。`set` 节点提供点分路径赋值，`iterator` 节点提供持久化帧栈；审批或 Agent 异步暂停时栈和上下文一起保存，恢复后从当前迭代项继续。
+每个节点都是管线中的 step。执行器在每次进入节点前捕获完整 JSON 输入，执行后记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId`、迭代位置与执行状态，仅把节点元信息写入 `pipeline.lastStep`。执行时共享一份业务上下文。历史步骤以顶层字段增量写入 `run_records.payload`（`contextPatch`，移除的字段见 `inputRemoved` 和 `outputRemoved`），暂停点和旧版记录可含完整快照。界面按顺序还原并共享未变化的字段。单任务历史快照预算为 8 MiB，超出后只保留步骤摘要。执行上下文限制为 8 MiB，单次运行最多 4096 步。节点之间不通过固定 Rust 结构传业务数据，下游可以从同一份 JSON 上下文读取、写入和遍历任意字段。`set` 节点提供点分路径赋值，`iterator` 节点提供持久化帧栈；审批或 Agent 异步暂停时栈和上下文一起保存，恢复后从当前迭代项继续。
 
 `history` 接口按任务聚合执行历史、步骤进度和关联缺陷，并支持 `filter` 按历史任务 ID 子串过滤；从事项详情关联进入时自动带上对应历史 ID，清空筛选后恢复该工作流全部历史。`task` 接口按需读取完整节点输入输出。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 为每个节点统一返回输入 `inputs.data`、节点实际产出的 `outputs.data` 和执行后的完整 `context.data`；不产生数据的节点，其输出固定为空对象 `{}`，不会把上游上下文伪装成节点输出。
 

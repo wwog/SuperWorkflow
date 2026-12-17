@@ -127,6 +127,24 @@ header {
 .primary:hover {
   background: #a18afa;
 }
+.stopRun {
+  flex: none;
+  white-space: nowrap;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid #90424d;
+  background: #46242c;
+  color: #ffacb2;
+  font-weight: 600;
+}
+.stopRun:hover:not(:disabled) {
+  background: #642e39;
+  color: #fff;
+}
+.historyBranchBody .stopRun {
+  width: 100%;
+  margin-bottom: 10px;
+}
 .toggleWrap {
   display: inline-flex;
   align-items: center;
@@ -403,12 +421,34 @@ a:hover {
   white-space: nowrap;
   overflow: hidden;
 }
-.branches {
-  position: absolute;
-  right: 12px;
-  top: 59px;
+.react-flow .node:has(.branches) {
   display: grid;
-  gap: 32px;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: 10px;
+  align-content: start;
+  align-items: start;
+  height: auto;
+}
+.node:has(.branches) > .heading,
+.node:has(.branches) > .errors {
+  grid-column: 1 / -1;
+}
+.node:has(.branches) > .errors {
+  grid-row: 4;
+}
+.node:has(.branches) > .nodePolicyHint {
+  justify-self: start;
+  overflow-wrap: anywhere;
+}
+/* Match the two source handles at 70px and 126px. */
+.branches {
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  display: grid;
+  justify-items: end;
+  margin-top: 6px;
+  gap: 34px;
+  line-height: 18px;
 }
 b {
   padding: 2px 8px;
@@ -1051,13 +1091,10 @@ main {
   margin-left: auto;
 }
 .react-flow .node:has(.branches) .rule {
-  width: calc(100% - 35px);
+  width: 100%;
   display: block;
   text-align: left;
   text-overflow: ellipsis;
-}
-.react-flow .node.invalid:has(.branches) .errors {
-  margin-top: 55px;
 }
 .react-flow .short.invalid {
   width: 222px;
@@ -3914,6 +3951,14 @@ main {
   gap: 12px;
   padding: 14px;
 }
+.upstreamActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dataBody > * {
+  min-width: 0;
+}
 .dataBody .dataContent {
   margin-top: 0;
 }
@@ -4121,6 +4166,22 @@ main {
 
 .react-flow .node.historyNode.success {
   border-color: #3c6a5c;
+}
+
+.react-flow .node.historyNode.running {
+  border-color: #70aaff;
+  box-shadow: 0 0 0 2px #70aaff20;
+}
+.historyNodeDot.running,
+.stepDot.running {
+  background: #70aaff;
+}
+.historyPill.running,
+.historyStepTag.running,
+.tipState.running,
+.flowState.running {
+  background: #273c56;
+  color: #9bc7ff;
 }
 
 .react-flow .node.historyNode.pending,
@@ -5947,4 +6008,45 @@ main {
   margin-left: 8px;
   color: #bca7fa;
   font-size: 11px;
+}
+
+.historyNode:not(.unvisited) {
+  cursor: pointer;
+}
+button.stepContextLink {
+  display: block;
+  width: fit-content;
+  min-height: 0;
+  height: auto;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: #c1abff;
+  font-size: 11px;
+}
+button.stepContextLink:hover {
+  text-decoration: underline;
+}
+dialog.stepContextDrawer {
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(620px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  border: 0;
+}
+.stepContextDrawer[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.stepContextDrawer::backdrop {
+  background: #0006;
+}
+.stepContextDrawer .dataCode {
+  flex: 1;
+  min-height: 160px;
+  max-height: none;
+  user-select: text;
 }

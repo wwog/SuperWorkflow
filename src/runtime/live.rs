@@ -467,6 +467,22 @@ impl Runtime {
             )
             .optional()?)
     }
+    pub fn cancel_workflow_run(&self, workflow: &str, run: &str) -> Result<()> {
+        self.write(|tx| {
+            let (revision, done): (i64, bool) = tx.query_row(
+                "SELECT revision, outcome IS NOT NULL FROM agent_runs WHERE id=? AND workflow=?",
+                params![run, workflow],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let at = time();
+            if !done {
+                finish(tx, run, revision, Outcome::Cancelled, at)?;
+            }
+            tx.execute("UPDATE workflow_waits SET acked=? WHERE run=?", params![at, run])?;
+            Ok(())
+        })
+    }
+
     pub fn ack_workflow_wait(&self, run: &str) -> Result<()> {
         self.write(|tx| {
             tx.execute(
