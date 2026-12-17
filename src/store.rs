@@ -480,7 +480,16 @@ impl Store {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT workflow_uid,task_id,at,state,kind,event,payload FROM run_records
-             WHERE (issue_id=?1 OR json_extract(payload,'$.id')=?1 OR json_extract(payload,'$.bug.id')=?1)
+             WHERE (
+                issue_id=?1
+                OR json_extract(payload,'$.id')=?1
+                OR json_extract(payload,'$.bug.id')=?1
+                OR json_extract(payload,'$.data.issue.id')=?1
+                OR EXISTS (
+                    SELECT 1 FROM json_each(payload,'$.data.issues') entry
+                    WHERE json_extract(entry.value,'$.id')=?1
+                )
+             )
              AND (json_extract(payload,'$.source') IS NULL OR json_extract(payload,'$.source')='' OR json_extract(payload,'$.source')=?2)
              AND (json_extract(payload,'$.bug.project') IS NULL OR json_extract(payload,'$.bug.project')='' OR json_extract(payload,'$.bug.project')=?3)
              ORDER BY id DESC LIMIT 200",
@@ -530,9 +539,20 @@ impl Store {
                     )
                 })
                 .count();
-            let bug_title = payload["bug"]["title"]
-                .as_str()
+            let matched_title = payload["data"]["issues"]
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item["id"].as_str() == Some(issue_id))
+                })
+                .and_then(|item| item["title"].as_str())
                 .filter(|value| !value.is_empty());
+            let bug_title = matched_title.or_else(|| {
+                payload["bug"]["title"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+            });
             let message = payload["msg"].as_str().unwrap_or("");
             let title = bug_title.unwrap_or(message);
             let agent_run_id = agent_run_id_in_run(&payload);
@@ -975,7 +995,8 @@ fn init(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_run_records_workflow ON run_records(workflow_uid, id DESC);
         CREATE INDEX IF NOT EXISTS idx_run_records_task ON run_records(task_id, id ASC);
-        CREATE INDEX IF NOT EXISTS idx_run_records_event ON run_records(workflow_uid, event, state, id DESC);",
+        CREATE INDEX IF NOT EXISTS idx_run_records_event ON run_records(workflow_uid, event, state, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_run_records_issue ON run_records(issue_id);",
     )?;
     Ok(())
 }
@@ -1416,6 +1437,48 @@ mod tests {
             history["items"][0]["agentRunId"],
             "31b427e1-1fa8-48cd-936c-a12a9c88fb98"
         );
+    }
+
+    #[test]
+    fn issue_history_includes_every_issue_in_batch_run() {
+        let store = Store::memory().unwrap();
+        store
+            .add_run(
+                "workflow-1",
+                &json!({
+                    "workflowUid": "workflow-1",
+                    "taskId": "task-batch",
+                    "at": 100,
+                    "state": "hit",
+                    "kind": "定时",
+                    "event": "新增",
+                    "id": "BUG-1",
+                    "source": "tapd",
+                    "msg": "批量发送 3 条",
+                    "bug": {"id": "BUG-1", "project": "1", "title": "第一条"},
+                    "data": {"issues": [
+                        {"id": "BUG-1", "project": "1", "title": "第一条"},
+                        {"id": "BUG-2", "project": "1", "title": "第二条"},
+                        {"id": "BUG-3", "project": "1", "title": "第三条"}
+                    ]},
+                    "steps": []
+                }),
+            )
+            .unwrap();
+
+        for issue in ["BUG-1", "BUG-2", "BUG-3"] {
+            let history = store.issue_history("tapd", "1", issue).unwrap();
+            assert_eq!(history["total"], 1, "{issue}");
+            assert_eq!(history["items"][0]["taskId"], "task-batch");
+            let expected = match issue {
+                "BUG-1" => "第一条",
+                "BUG-2" => "第二条",
+                _ => "第三条",
+            };
+            assert_eq!(history["items"][0]["title"], expected);
+        }
+        assert_eq!(store.issue_history("jira", "1", "BUG-2").unwrap()["total"], 0);
+        assert_eq!(store.issue_history("tapd", "2", "BUG-2").unwrap()["total"], 0);
     }
 
     #[test]

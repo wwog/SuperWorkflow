@@ -16,8 +16,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     io::Write,
+    net::{Ipv4Addr, Ipv6Addr, UdpSocket},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -25,6 +27,7 @@ use tokio::sync::Mutex;
 
 const DB: &str = ".superworkflow/state.json";
 const ARCHIVES: &str = ".superworkflow/archives";
+const PORT: u16 = 4317;
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1108,15 +1111,24 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 v["offset"].as_i64().unwrap_or(0),
             )?;
             if let Some(items) = result["items"].as_array_mut() {
+                let task_ids = items
+                    .iter()
+                    .filter_map(|item| {
+                        item["repaired_task_id"]
+                            .as_str()
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .collect::<Vec<_>>();
+                let mut rollback_states = s.runtime.rollback_states(&task_ids)?;
                 for item in items {
-                    if let Some(task_id) = item["repaired_task_id"]
+                    let task_id = item["repaired_task_id"]
                         .as_str()
                         .filter(|value| !value.is_empty())
-                    {
-                        item["rollback"] = s.runtime.rollback_state(task_id)?;
-                    } else {
-                        item["rollback"] = json!({"status":"none"});
-                    }
+                        .unwrap_or_default();
+                    item["rollback"] = rollback_states
+                        .remove(task_id)
+                        .unwrap_or_else(|| json!({"status":"none"}));
                 }
             }
             return Ok(result);
@@ -1632,11 +1644,75 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
     }
     Ok(response)
 }
-fn local_host(headers: &HeaderMap) -> bool {
-    headers
-        .get("host")
-        .and_then(|x| x.to_str().ok())
-        .is_some_and(|h| matches!(h, "localhost:4317" | "127.0.0.1:4317"))
+fn allowed_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get("host").and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let Some((name, port)) = host.rsplit_once(':') else {
+        return false;
+    };
+    if port.parse::<u16>().ok() != Some(PORT) {
+        return false;
+    }
+    let name = name.trim_end_matches('.');
+    if name.eq_ignore_ascii_case("localhost") || name.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
+    if let Some(ip) = name.strip_prefix('[').and_then(|value| value.strip_suffix(']')) {
+        return ip.parse::<Ipv6Addr>().is_ok();
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".local")
+        || (!lower.contains('.')
+            && lower
+                .bytes()
+                .all(|value| value.is_ascii_alphanumeric() || value == b'-'))
+}
+
+fn parse_interface_ipv4(output: &str) -> Vec<Ipv4Addr> {
+    let mut addresses = BTreeSet::new();
+    for line in output.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() != Some("inet") {
+            continue;
+        }
+        let Some(address) = words.next().and_then(|value| value.parse::<Ipv4Addr>().ok()) else {
+            continue;
+        };
+        if address.is_loopback() || address.is_unspecified() || address.is_link_local() {
+            continue;
+        }
+        addresses.insert(address);
+    }
+    addresses.into_iter().collect()
+}
+
+fn lan_ipv4_addresses() -> Vec<Ipv4Addr> {
+    for program in ["/sbin/ifconfig", "/usr/sbin/ifconfig", "ifconfig"] {
+        if let Ok(output) = Command::new(program).arg("-a").output()
+            && output.status.success()
+        {
+            let addresses = parse_interface_ipv4(&String::from_utf8_lossy(&output.stdout));
+            if !addresses.is_empty() {
+                return addresses;
+            }
+        }
+    }
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return Vec::new();
+    };
+    for target in ["192.0.2.1:80", "8.8.8.8:80"] {
+        if socket.connect(target).is_ok()
+            && let Ok(local) = socket.local_addr()
+            && let std::net::IpAddr::V4(address) = local.ip()
+            && !address.is_loopback()
+            && !address.is_unspecified()
+            && !address.is_link_local()
+        {
+            return vec![address];
+        }
+    }
+    Vec::new()
 }
 async fn api(
     State(state): State<Shared>,
@@ -1644,10 +1720,10 @@ async fn api(
     headers: HeaderMap,
     Json(v): Json<Value>,
 ) -> impl IntoResponse {
-    if headers.get("x-workflow").is_none_or(|v| v != "1") || !local_host(&headers) {
+    if headers.get("x-workflow").is_none_or(|v| v != "1") || !allowed_host(&headers) {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"请使用本地服务地址"})),
+            Json(json!({"error":"请使用本机或局域网服务地址"})),
         )
             .into_response();
     }
@@ -1727,7 +1803,7 @@ async fn sync_bound_projects(state: Shared) {
 }
 #[tokio::main]
 async fn main() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:4317").await?;
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{PORT}")).await?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1944,7 +2020,15 @@ async fn main() -> Result<()> {
             }
         }
     });
-    println!("SuperWorkflow http://127.0.0.1:4317");
+    println!("SuperWorkflow 本机访问 http://127.0.0.1:{PORT}");
+    let lan = lan_ipv4_addresses();
+    if lan.is_empty() {
+        println!("SuperWorkflow 未检测到可用的局域网 IPv4 地址");
+    } else {
+        for address in lan {
+            println!("SuperWorkflow 局域网访问 http://{address}:{PORT}");
+        }
+    }
     axum::serve(
         listener,
         Router::new()
@@ -1963,6 +2047,47 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_validation_allows_local_and_lan_addresses() {
+        for (host, allowed) in [
+            ("localhost:4317", true),
+            ("127.0.0.1:4317", true),
+            ("192.168.1.20:4317", true),
+            ("10.0.0.8:4317", true),
+            ("[::1]:4317", true),
+            ("workstation.local:4317", true),
+            ("workstation:4317", true),
+            ("evil.example:4317", false),
+            ("192.168.1.20:80", false),
+            ("192.168.1.20", false),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", host.parse().unwrap());
+            assert_eq!(allowed_host(&headers), allowed, "{host}");
+        }
+    }
+
+    #[test]
+    fn interface_addresses_skip_loopback_and_link_local() {
+        let output = "\
+lo0: flags=8049
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863
+\tinet 192.168.1.20 netmask 0xffffff00 broadcast 192.168.1.255
+\tinet 169.254.10.2 netmask 0xffff0000
+utun4: flags=8051
+\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff
+";
+        assert_eq!(
+            parse_interface_ipv4(output),
+            vec![
+                Ipv4Addr::new(10, 8, 0, 2),
+                Ipv4Addr::new(192, 168, 1, 20)
+            ]
+        );
+    }
+
     #[test]
     fn deleted_workflow_archives_runs_privately() {
         use std::os::unix::fs::PermissionsExt;

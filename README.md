@@ -35,7 +35,7 @@ Codex 修复队列
 
 ## 技术结构
 
-后端使用 Rust、Axum、Tokio 和 SQLite，前端使用 Vite、React、React Flow。服务只监听 `127.0.0.1:4317`，同时提供 API、事件推送和构建后的前端静态文件。
+后端使用 Rust、Axum、Tokio 和 SQLite，前端使用 Vite、React、React Flow。服务监听 `0.0.0.0:4317`，允许本机及同一局域网内的设备访问，同时提供 API、事件推送和构建后的前端静态文件。所有 API 与事件推送仍要求登录会话。
 
 关键代码：
 
@@ -185,11 +185,14 @@ npm ci
 npm start
 ```
 
-`npm start` 会先执行 `npm run build`，再执行 `cargo run`。启动后打开：
+`npm start` 会先执行 `npm run build`，再执行 `cargo run`。启动日志会同时打印本机地址和检测到的局域网地址：
 
 ```text
-http://127.0.0.1:4317
+SuperWorkflow 本机访问 http://127.0.0.1:4317
+SuperWorkflow 局域网访问 http://192.168.1.20:4317
 ```
+
+本机可直接打开 `http://127.0.0.1:4317`；同一局域网内的设备可打开日志中打印的局域网地址。API 仍会校验 Host、`X-Workflow` 请求头和登录 Cookie。
 
 也可以分别执行：
 
@@ -198,7 +201,7 @@ npm run build
 cargo run
 ```
 
-首次启动的默认安全密码是 `123456`，登录后应立即修改。密码以 PBKDF2-HMAC-SHA256 保存；登录会话存放在 `.superworkflow/auth.db`。
+首次启动的默认安全密码是 `123456`，开放局域网访问前应立即修改；在不受完全信任的网络上，应使用防火墙限制来源。密码以 PBKDF2-HMAC-SHA256 保存；登录会话存放在 `.superworkflow/auth.db`。
 
 ### 环境变量与启动参数
 

@@ -152,6 +152,18 @@ export function BoardFields({
       {x.id !== x.label ? " · " + x.id : ""}
     </option>
   ));
+  useEffect(() => {
+    if (!transition || meta.types === undefined || !text) return;
+    if (!states.some((state) => state.id === text)) write?.("");
+  }, [
+    transition,
+    meta.types,
+    d.source,
+    d.project,
+    d.issue_type,
+    text,
+    write,
+  ]);
   const update = (patch) => set({ ...d, ...patch });
   const notice = !s.apps[d.source] ? (
     <button type="button" className="wide" onClick={() => open(d.source)}>
@@ -162,6 +174,10 @@ export function BoardFields({
   ) : !meta.types ? (
     <p>正在读取看板状态…</p>
   ) : null;
+  const memberError = meta.usersError || meta.error || "";
+  const manualOwner =
+    Boolean(memberError) ||
+    (Array.isArray(meta.users) && meta.users.length === 0);
   if (transition)
     return (
       <>
@@ -175,31 +191,45 @@ export function BoardFields({
         </label>
         <label>
           更改处理人（可选）
-          <select
-            value={owner || ""}
-            onChange={(e) => writeOwner?.(e.target.value)}
-          >
-            <option value="">不修改处理人</option>
-            {(meta.users || []).map((user) => (
-              <option key={user.id} value={user.id}>
-                {user.label}
-                {user.id !== user.label ? " · " + user.id : ""}
-              </option>
-            ))}
-            {owner &&
-              !(meta.users || []).some((user) => user.id === owner) && (
-                <option value={owner}>{owner}（当前配置）</option>
-              )}
-          </select>
+          {manualOwner ? (
+            <input
+              value={owner}
+              placeholder={
+                d.source === "jira"
+                  ? "Jira 账号 ID（accountId），留空不修改"
+                  : "TAPD 用户名（current_owner），留空不修改"
+              }
+              onChange={(e) => writeOwner?.(e.target.value)}
+            />
+          ) : (
+            <select
+              value={owner || ""}
+              onChange={(e) => writeOwner?.(e.target.value)}
+            >
+              <option value="">不修改处理人</option>
+              {(meta.users || []).map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.label}
+                  {user.id !== user.label ? " · " + user.id : ""}
+                </option>
+              ))}
+              {owner &&
+                !(meta.users || []).some((user) => user.id === owner) && (
+                  <option value={owner}>{owner}（当前配置）</option>
+                )}
+            </select>
+          )}
         </label>
         <small className="fieldHint">
-          {meta.usersError
-            ? "无法读取项目成员：" + meta.usersError
+          {memberError
+            ? "无法完整读取项目成员：" +
+              memberError +
+              "；请手动填写处理人。"
             : meta.users === undefined
               ? "正在读取项目成员…"
               : meta.users.length
                 ? "从当前项目成员中选择；留空则只修改状态。"
-                : "当前项目没有可用成员，留空则只修改状态。"}
+                : "当前项目没有可用成员，可手动填写处理人；留空则只修改状态。"}
         </small>
         {text && meta.links && (
           <p>

@@ -74,6 +74,82 @@ export function ProjectIssues({ info, source, project }) {
     };
   }, [source, project, query, status, page, pageSize, info.syncedAt]);
 
+  const rollbackPending =
+    issues.items.some((item) => item.rollback?.status === "running") ||
+    Boolean(
+      taskDrawer?.data?.rollbacks?.some((item) => item.outcome == null),
+    );
+
+  useEffect(() => {
+    if (!rollbackPending) return;
+    let live = true;
+    let timer;
+    const poll = async () => {
+      try {
+        const result = await request({
+          op: "issues",
+          source,
+          project,
+          q: query,
+          status,
+          limit: pageSize,
+          offset: (page - 1) * pageSize,
+        });
+        if (!live) return;
+        const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
+        setIssues({ ...result, loading: false, error: "" });
+      } catch (error) {
+        if (!live) return;
+        setIssues((current) => ({ ...current, error: error.message }));
+      }
+      if (live) timer = setTimeout(poll, 2500);
+    };
+    timer = setTimeout(poll, 2500);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [rollbackPending, source, project, query, status, page, pageSize]);
+
+  const drawerIssue = taskDrawer?.issue;
+  const drawerRollbackPending = Boolean(
+    taskDrawer?.data?.rollbacks?.some((item) => item.outcome == null),
+  );
+  useEffect(() => {
+    if (!drawerRollbackPending || !drawerIssue) return;
+    let live = true;
+    let timer;
+    const poll = async () => {
+      try {
+        const data = await request({
+          op: "issue_task",
+          source,
+          project,
+          issue: drawerIssue.id,
+        });
+        if (!live) return;
+        setTaskDrawer({
+          issue: data.issue || drawerIssue,
+          loading: false,
+          data,
+          error: "",
+        });
+      } catch {
+        // Keep the last valid snapshot and retry while the rollback is active.
+      }
+      if (live) timer = setTimeout(poll, 2500);
+    };
+    timer = setTimeout(poll, 2500);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [drawerRollbackPending, drawerIssue?.id, source, project]);
+
   useEffect(() => {
     setSelectedWorkflow("");
     setIssueDrawer(null);
@@ -337,7 +413,7 @@ export function ProjectIssues({ info, source, project }) {
                     ? " · 运行中"
                     : item.pending
                       ? " · 待处理"
-                      : " · 可手动运行"}
+                      : ""}
               </option>
             ))}
           </select>

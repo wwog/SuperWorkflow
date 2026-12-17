@@ -177,6 +177,18 @@ impl Runtime {
                 "runtime.db 结构版本不匹配，请删除缓存后重新启动"
             );
         }
+        // Index-only additions are safe to apply to existing runtime databases.
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS rollback_original ON agent_runs(
+                json_extract(plan,'$.input.rollback.originalRunId'),seq DESC
+             );
+             CREATE INDEX IF NOT EXISTS rollback_issue ON agent_runs(
+                json_extract(plan,'$.input.rollback.source'),
+                json_extract(plan,'$.input.rollback.project'),
+                json_extract(plan,'$.input.rollback.issueId'),
+                seq DESC
+             );",
+        )?;
         tx.commit()?;
         Ok(Self {
             conn: DbMutex::new(conn),

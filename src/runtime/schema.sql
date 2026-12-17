@@ -34,6 +34,15 @@ CREATE TABLE agent_runs (
 CREATE INDEX active_project ON agent_runs(project,phase,seq) WHERE outcome IS NULL;
 CREATE INDEX subject_order ON agent_runs(workflow,subject,seq) WHERE outcome IS NULL;
 CREATE INDEX latest_result ON agent_runs(workflow,ended DESC) WHERE outcome IS NOT NULL;
+CREATE INDEX rollback_original ON agent_runs(
+    json_extract(plan,'$.input.rollback.originalRunId'),seq DESC
+);
+CREATE INDEX rollback_issue ON agent_runs(
+    json_extract(plan,'$.input.rollback.source'),
+    json_extract(plan,'$.input.rollback.project'),
+    json_extract(plan,'$.input.rollback.issueId'),
+    seq DESC
+);
 CREATE TABLE dispatch_ledger (
     workflow TEXT NOT NULL, flow_revision INTEGER NOT NULL,
     subject_type TEXT NOT NULL, subject TEXT NOT NULL, version TEXT NOT NULL,

@@ -370,6 +370,51 @@ fn rollback_submission_records_context_and_blocks_duplicate_active_task() {
     assert!(duplicate.is_err());
 }
 
+#[test]
+fn rollback_states_batches_the_latest_result_for_each_original_run() {
+    let db = Runtime::memory();
+    db.write(|tx| {
+        tx.execute("INSERT INTO project_queues(project) VALUES('tapd/1')", [])?;
+        for (id, original, outcome) in [
+            ("rollback-old-a", "run-a", "failed"),
+            ("rollback-new-a", "run-a", "succeeded"),
+            ("rollback-b", "run-b", "cancelled"),
+        ] {
+            tx.execute(
+                "INSERT INTO agent_runs(id,project,workflow,subject,plan,provider,created,
+                    phase,ended,outcome,lease_owner,lease_until)
+                 VALUES(?1,'tapd/1','manual/rollback','BUG-1',?2,'codex:local',100,
+                    'finished',200,?3,NULL,NULL)",
+                params![
+                    id,
+                    json!({
+                        "input": {"rollback": {
+                            "source": "tapd",
+                            "project": "1",
+                            "issueId": "BUG-1",
+                            "originalRunId": original
+                        }}
+                    })
+                    .to_string(),
+                    outcome
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let states = db
+        .rollback_states(&["run-a".into(), "run-b".into(), "missing".into()])
+        .unwrap();
+    assert_eq!(states.len(), 2);
+    assert_eq!(states["run-a"]["runId"], "rollback-new-a");
+    assert_eq!(states["run-a"]["status"], "succeeded");
+    assert_eq!(states["run-b"]["runId"], "rollback-b");
+    assert_eq!(states["run-b"]["status"], "cancelled");
+    assert!(!states.contains_key("missing"));
+}
+
 fn add(
     db: &Runtime,
     project: &str,

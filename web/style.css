@@ -1292,9 +1292,11 @@ main {
   margin: auto;
   padding: clamp(24px, 5vw, 68px) 30px 80px;
 }
-.content.apps,
-.content.projects {
+.content.apps {
   max-width: 1100px;
+}
+.content.projects {
+  max-width: 1240px;
 }
 .content h1 {
   font-size: 26px;
@@ -2927,7 +2929,7 @@ main {
   font-size: 12px;
 }
 .issueTable {
-  max-height: clamp(240px, calc(100vh - 620px), 540px);
+  max-height: clamp(320px, calc(100vh - 520px), 640px);
   overflow: hidden;
   overflow-y: auto;
   border: 1px solid var(--line-soft);
@@ -2941,7 +2943,7 @@ main {
 .issueTableHead,
 .issueRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 108px 142px minmax(286px, auto);
+  grid-template-columns: minmax(0, 1fr) 108px 142px 420px;
   gap: 10px;
   align-items: center;
 }
@@ -2977,6 +2979,10 @@ main {
 }
 .issueTitle {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: start;
+  justify-items: start;
+  gap: 3px;
   min-width: 0;
   text-align: left;
 }
@@ -2997,6 +3003,7 @@ main {
   text-underline-offset: 3px;
 }
 .issueTitle strong {
+  max-width: 100%;
   overflow: hidden;
   color: #e4e1ec;
   font-size: 13px;
@@ -3005,7 +3012,7 @@ main {
   white-space: nowrap;
 }
 .issueTitle small {
-  margin-top: 3px;
+  margin-top: 0;
   color: #8e8d9d;
   font-size: 11px;
 }
@@ -3134,7 +3141,7 @@ main {
   padding: 5px 8px;
   font-size: 12px;
 }
-@media (max-width: 820px) {
+@media (max-width: 980px) {
   .projectPanelHead {
     flex-direction: column;
   }

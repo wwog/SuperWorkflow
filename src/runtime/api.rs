@@ -720,7 +720,7 @@ pub(crate) async fn events(
     axum::Extension(gate): axum::Extension<access::Gate>,
     headers: HeaderMap,
 ) -> axum::response::Response {
-    if !local_host(&headers)
+    if !allowed_host(&headers)
         || headers
             .get("sec-fetch-site")
             .is_some_and(|v| v != "same-origin")

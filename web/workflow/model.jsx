@@ -161,7 +161,7 @@ function reviewTemplate() {
     kind: "transition",
     x: 980,
     y: 70,
-    text: "in_progress",
+    text: "",
   };
   const repair = {
     id: uid(),
@@ -175,7 +175,7 @@ function reviewTemplate() {
     kind: "transition",
     x: 1660,
     y: -60,
-    text: "resolved",
+    text: "",
   };
   const done = {
     id: uid(),

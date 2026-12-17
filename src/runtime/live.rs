@@ -1,10 +1,26 @@
 use super::*;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params_from_iter};
 use scheduler::{Outcome, finish};
 use workspace::{Merge, Workspace};
 
 fn time() -> i64 {
     now() as i64
+}
+
+fn rollback_status(id: String, phase: String, outcome: Option<String>) -> Value {
+    let status = match outcome.as_deref() {
+        Some("succeeded") => "succeeded",
+        Some("failed") => "failed",
+        Some("cancelled") => "cancelled",
+        _ if phase == "finished" => "finished",
+        _ => "running",
+    };
+    json!({
+        "runId": id,
+        "phase": phase,
+        "outcome": outcome,
+        "status": status,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -386,24 +402,38 @@ impl Runtime {
                 },
             )
             .optional()?;
-        Ok(match row {
-            None => json!({"status":"none"}),
-            Some((id, phase, outcome)) => {
-                let status = match outcome.as_deref() {
-                    Some("succeeded") => "succeeded",
-                    Some("failed") => "failed",
-                    Some("cancelled") => "cancelled",
-                    _ if phase == "finished" => "finished",
-                    _ => "running",
-                };
-                json!({
-                    "runId": id,
-                    "phase": phase,
-                    "outcome": outcome,
-                    "status": status,
-                })
-            }
-        })
+        Ok(row
+            .map(|(id, phase, outcome)| rollback_status(id, phase, outcome))
+            .unwrap_or_else(|| json!({"status":"none"})))
+    }
+
+    pub fn rollback_states(&self, original_ids: &[String]) -> Result<BTreeMap<String, Value>> {
+        let mut states = BTreeMap::new();
+        if original_ids.is_empty() {
+            return Ok(states);
+        }
+        let placeholders = vec!["?"; original_ids.len()].join(",");
+        let db = self.db()?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT json_extract(plan,'$.input.rollback.originalRunId'),id,phase,outcome
+             FROM agent_runs
+             WHERE json_extract(plan,'$.input.rollback.originalRunId') IN ({placeholders})
+             ORDER BY seq DESC"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(original_ids.iter()))?;
+        while let Some(row) = rows.next()? {
+            let original: Option<String> = row.get(0)?;
+            let Some(original) = original else {
+                continue;
+            };
+            let id: String = row.get(1)?;
+            let phase: String = row.get(2)?;
+            let outcome: Option<String> = row.get(3)?;
+            states
+                .entry(original)
+                .or_insert_with(|| rollback_status(id, phase, outcome));
+        }
+        Ok(states)
     }
 
     pub fn finished_workflow_waits(&self) -> Result<Vec<FinishedWait>> {

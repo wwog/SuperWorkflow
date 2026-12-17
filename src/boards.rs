@@ -112,17 +112,45 @@ pub async fn meta(source: &str, b: &Binding, p: &str) -> Result<Value> {
             .map(|(id, name)| json!({"id":id,"label":name}))
             .collect();
         let links:Vec<_>=rules.as_array().context("工作流规则不可用")?.iter().filter(|r|r["StepPrevious"]!=r["StepNext"]).map(|r|json!({"from":r["StepPrevious"],"to":r["StepNext"],"required":r["Appendfield"].as_array().into_iter().flatten().filter(|f|f["Notnull"]=="yes").map(|f|&f["FieldName"]).collect::<Vec<_>>()})).collect();
-        let (users, users_error) = match tapd(
-            b,
-            p,
-            "workspaces/users",
-            &[("fields", "user,role_id,email,tof_id")],
-        )
-        .await
-        {
-            Ok(data) => (tapd_members(&data), None),
-            Err(error) => (vec![], Some(error.to_string())),
-        };
+        let mut users = Vec::new();
+        let mut users_error = None;
+        let mut users_complete = false;
+        for page in 1..=25 {
+            let page_text = page.to_string();
+            match tapd(
+                b,
+                p,
+                "workspaces/users",
+                &[
+                    ("fields", "user,role_id,email,tof_id"),
+                    ("limit", "200"),
+                    ("page", &page_text),
+                ],
+            )
+            .await
+            {
+                Ok(data) => {
+                    let rows = data.as_array().map_or(0, Vec::len);
+                    let before = users.len();
+                    merge_members(&mut users, tapd_members(&data));
+                    if rows < 200 {
+                        users_complete = true;
+                        break;
+                    }
+                    if users.len() == before {
+                        users_error = Some("成员分页未继续返回新数据".into());
+                        break;
+                    }
+                }
+                Err(error) => {
+                    users_error = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        if !users_complete && users_error.is_none() {
+            users_error = Some("项目成员超过 5000 人，列表已截断".into());
+        }
         Ok(json!({
             "types":[{"id":"bug","name":"缺陷","states":states}],
             "links":links,
@@ -135,16 +163,49 @@ pub async fn meta(source: &str, b: &Binding, p: &str) -> Result<Value> {
             let states:Vec<_>=t["statuses"].as_array().into_iter().flatten().map(|a|json!({"id":a["name"],"label":a["name"],"category":a["statusCategory"]["key"]})).collect();
             json!({"id":t["id"],"name":t["name"],"states":states})
         }).collect();
-        let (users, users_error) = match fetch(
-            http(GET, jira(b, "user/assignable/search")?, b)?
-                .query(&[("project", p), ("maxResults", "100")]),
-        )
-        .await
-        {
-            Ok(data) => (jira_members(&data), None),
-            Err(error) => (vec![], Some(error.to_string())),
-        };
+        let mut users = Vec::new();
+        let mut users_error = None;
+        let mut users_complete = false;
+        for page in 0..50 {
+            let start = (page * 100).to_string();
+            match fetch(http(GET, jira(b, "user/assignable/search")?, b)?.query(&[
+                ("project", p),
+                ("startAt", &start),
+                ("maxResults", "100"),
+            ]))
+            .await
+            {
+                Ok(data) => {
+                    let rows = data.as_array().map_or(0, Vec::len);
+                    let before = users.len();
+                    merge_members(&mut users, jira_members(&data));
+                    if rows < 100 {
+                        users_complete = true;
+                        break;
+                    }
+                    if users.len() == before {
+                        users_error = Some("成员分页未继续返回新数据".into());
+                        break;
+                    }
+                }
+                Err(error) => {
+                    users_error = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        if !users_complete && users_error.is_none() {
+            users_error = Some("项目成员超过 5000 人，列表已截断".into());
+        }
         Ok(json!({"types":types,"users":users,"usersError":users_error}))
+    }
+}
+
+fn merge_members(users: &mut Vec<Value>, incoming: Vec<Value>) {
+    for user in incoming {
+        if !users.iter().any(|existing| existing["id"] == user["id"]) {
+            users.push(user);
+        }
     }
 }
 

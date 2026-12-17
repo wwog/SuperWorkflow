@@ -96,21 +96,28 @@ export function NodeEditor({ selected }) {
         .filter(Boolean),
       merge_approval: Boolean(policy.merge_approval),
     };
+    const issueContextChanged =
+      k === "issue" &&
+      (draft.source !== f.source ||
+        draft.project !== f.project ||
+        draft.issue_type !== f.issue_type);
     if (
       await save({
         flow: { ...draft, minutes: Number(draft.minutes) },
         graph: {
           ...g,
-          nodes: g.nodes.map((a) =>
-            a.id === n.id
-              ? {
-                  ...n,
-                  text,
-                  owner: k === "transition" ? owner.trim() : n.owner || "",
-                  policy: nextPolicy,
-                }
-              : a,
-          ),
+          nodes: g.nodes.map((a) => {
+            if (a.id === n.id)
+              return {
+                ...n,
+                text,
+                owner: k === "transition" ? owner.trim() : n.owner || "",
+                policy: nextPolicy,
+              };
+            if (issueContextChanged && a.kind === "transition")
+              return { ...a, text: "", owner: "" };
+            return a;
+          }),
         },
       })
     )
