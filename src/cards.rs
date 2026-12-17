@@ -302,20 +302,26 @@ fn issue_href(data: &Value, current: Option<&Value>) -> Option<String> {
     .then(|| url.to_string())
 }
 
-fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Value>> {
+fn tree(
+    mut html: &str,
+    data: &Value,
+    current: Option<&Value>,
+    budget: &mut usize,
+) -> Result<Vec<Value>> {
     let mut stack = vec![("", None::<String>, Vec::<Value>::new())];
     while !html.is_empty() {
         let (text, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
         if !text.is_empty() {
-            stack
-                .last_mut()
-                .unwrap()
-                .2
-                .push(json!(schema::interpolate(text, data, current)?));
+            let value = schema::interpolate(text, data, current)?;
+            *budget = budget
+                .checked_sub(value.len())
+                .context("卡片过长，请减少内容")?;
+            stack.last_mut().unwrap().2.push(Value::String(value));
         }
         if rest.is_empty() {
             break;
         }
+        *budget = budget.checked_sub(1).context("卡片过长，请减少内容")?;
         let (tag, tail) = rest[1..].split_once('>').context("HTML 标签未结束")?;
         html = tail;
         if let Some(end) = tag.strip_prefix('/') {
@@ -427,24 +433,32 @@ fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Val
     Ok(stack.pop().unwrap().2)
 }
 
-fn html_nodes(html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Value>> {
-    if let Some((start, close, name, body)) = schema::find_each(html) {
-        let mut nodes = tree(&html[..start], data, current)?;
-        for item in schema::array_items(data, &name)? {
-            nodes.extend(html_nodes(&body, data, Some(&item))?);
+fn html_nodes(
+    mut html: &str,
+    data: &Value,
+    current: Option<&Value>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Vec<Value>> {
+    ensure!(depth <= 16, "卡片循环嵌套过深");
+    let mut nodes = Vec::new();
+    while let Some((start, close, name, body)) = schema::find_each(html) {
+        nodes.extend(tree(&html[..start], data, current, budget)?);
+        let items = schema::array_items(data, &name)?;
+        *budget = budget
+            .checked_sub(items.len())
+            .context("卡片过长，请减少内容")?;
+        for item in &items {
+            nodes.extend(html_nodes(&body, data, Some(item), budget, depth + 1)?);
         }
-        nodes.extend(html_nodes(
-            &html[close + "{{/each}}".len()..],
-            data,
-            current,
-        )?);
-        return Ok(nodes);
+        html = &html[close + "{{/each}}".len()..];
     }
     ensure!(
         !html.contains("{{#each ") && !html.contains("{{/each}}"),
         "each 循环缺少开始或结束标记"
     );
-    tree(html, data, current)
+    nodes.extend(tree(html, data, current, budget)?);
+    Ok(nodes)
 }
 fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -503,7 +517,7 @@ fn render_with(m: &Model, data: &Value, expires: u64, amid: &str) -> Result<Valu
         !m.title.trim().is_empty() && !m.html.trim().is_empty() && m.html.len() < 8000,
         "请填写标题及富文本内容"
     );
-    let nodes = html_nodes(&m.html, data, None)?;
+    let nodes = html_nodes(&m.html, data, None, &mut 24000, 0)?;
     let (theme, normalized_actions, _) = normalize(m)?;
     let title = schema::interpolate(&m.title, data, None)?;
     let body = nodes_html(&nodes);

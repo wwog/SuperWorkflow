@@ -13,6 +13,7 @@ const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone)]
 pub struct Store {
+    path: Option<PathBuf>,
     conn: StdArc<StdMutex<Connection>>,
 }
 
@@ -133,6 +134,7 @@ impl Store {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok((
             Self {
+                path: Some(path.to_owned()),
                 conn: StdArc::new(StdMutex::new(conn)),
             },
             reset,
@@ -142,9 +144,11 @@ impl Store {
     #[cfg(test)]
     pub fn memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("无法创建内存 SQLite 数据库")?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         init(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
+            path: None,
             conn: StdArc::new(StdMutex::new(conn)),
         })
     }
@@ -155,14 +159,52 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("数据库连接锁异常"))
     }
 
-    pub fn test_snapshot(&self) -> Result<Self> {
-        let mut copy = Connection::open_in_memory()?;
+    // History reads run on a blocking thread with their own connection. A long
+    // JSON decode must not hold the service lock or the writer connection.
+    pub fn reader(&self) -> Result<Self> {
+        let Some(path) = &self.path else {
+            return Ok(self.clone());
+        };
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self {
+            path: None,
+            conn: StdArc::new(StdMutex::new(conn)),
+        })
+    }
+
+    pub fn test_snapshot(&self, source: &str, project: &str) -> Result<Self> {
+        // A private temporary SQLite database bounds the page cache and disappears
+        // on close. Never copy run_records or unrelated projects into a preview.
+        let mut copy = Connection::open("")?;
+        copy.pragma_update(None, "cache_size", -2048)?;
+        init(&copy)?;
         {
-            let source = self.lock()?;
-            let backup = rusqlite::backup::Backup::new(&source, &mut copy)?;
-            backup.run_to_completion(256, Duration::ZERO, None)?;
+            let reader = self.reader()?;
+            let mut db = reader.lock()?;
+            let db = db.transaction()?;
+            let tx = copy.transaction()?;
+            for table in ["projects", "issues", "issue_events", "workflow_repairs"] {
+                let mut select = db.prepare(&format!(
+                    "SELECT * FROM {table} WHERE source=?1 AND project=?2"
+                ))?;
+                let columns = select.column_count();
+                let placeholders = vec!["?"; columns].join(",");
+                let mut insert =
+                    tx.prepare(&format!("INSERT INTO {table} VALUES ({placeholders})"))?;
+                let mut rows = select.query(params![source, project])?;
+                while let Some(row) = rows.next()? {
+                    for i in 0..columns {
+                        insert
+                            .raw_bind_parameter(i + 1, row.get::<_, rusqlite::types::Value>(i)?)?;
+                    }
+                    insert.raw_execute()?;
+                }
+            }
+            tx.commit()?;
         }
         Ok(Self {
+            path: None,
             conn: StdArc::new(StdMutex::new(copy)),
         })
     }
@@ -698,9 +740,26 @@ impl Store {
         let kind = run["kind"].as_str().unwrap_or_default();
         let event = run["event"].as_str().unwrap_or_default();
         let issue_id = run["id"].as_str().unwrap_or_default();
-        let summary = run_summary(run);
-        let conn = self.lock()?;
-        conn.execute(
+        let summary = serde_json::to_string(&run_summary(run))?;
+        let payload = serde_json::to_string(run)?;
+        let preview = serde_json::to_string(&history_preview(run))?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The next checkpoint contains the cumulative steps. Archive only the
+        // superseded wait event, never a legacy record or a recovery-only row.
+        if run["cumulative"] == true && run["steps"].as_array().is_some_and(|v| !v.is_empty()) {
+            tx.execute(
+                "UPDATE run_records SET payload=json_set(summary,
+                    '$.workflowUid',workflow_uid,'$.checkpoint',json('true'),
+                    '$.steps',json_array(json_remove(json_extract(payload,'$.steps[#-1]'),'$.input','$.output','$.delta')),
+                    '$.data.issues',(SELECT json_group_array(json_object('id',json_extract(value,'$.id')))
+                        FROM json_each(run_records.payload,'$.data.issues')))
+                 WHERE id=(SELECT MAX(id) FROM run_records WHERE task_id=?1 AND workflow_uid=?2)
+                   AND state IN ('pending','pending_agent') AND json_extract(payload,'$.cumulative')=1",
+                params![task_id,workflow_uid],
+            )?;
+        }
+        tx.execute(
             "INSERT INTO run_records(workflow_uid,task_id,at,state,kind,event,issue_id,summary,payload) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 workflow_uid,
@@ -710,10 +769,16 @@ impl Store {
                 kind,
                 event,
                 issue_id,
-                serde_json::to_string(&summary)?,
-                serde_json::to_string(run)?,
+                summary,
+                payload,
             ],
         )?;
+        tx.execute(
+            "INSERT INTO run_previews(workflow_uid,task_id,record_id,preview) VALUES(?,?,?,?)
+             ON CONFLICT(workflow_uid,task_id) DO UPDATE SET record_id=excluded.record_id,preview=excluded.preview",
+            params![workflow_uid, task_id, tx.last_insert_rowid(), preview],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -772,11 +837,12 @@ impl Store {
                   AND (?2='' OR instr(lower(task_id),lower(?2))>0)
                 GROUP BY task_id
              )
-             SELECT r.task_id, latest.id, r.payload,
+             SELECT r.task_id, latest.id, COALESCE(p.preview,r.payload),
                 (SELECT MIN(at) FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id),
                 (SELECT COUNT(*) FROM run_records c WHERE c.workflow_uid=?1 AND c.task_id=r.task_id),
                 (SELECT kind FROM run_records f WHERE f.workflow_uid=?1 AND f.task_id=r.task_id ORDER BY id ASC LIMIT 1)
              FROM latest JOIN run_records r ON r.id=latest.id
+             LEFT JOIN run_previews p ON p.workflow_uid=r.workflow_uid AND p.task_id=r.task_id AND p.record_id=r.id
              WHERE (?3 IS NULL OR latest.id < ?3)
              ORDER BY latest.id DESC LIMIT ?4",
         )?;
@@ -794,37 +860,14 @@ impl Store {
         for row in rows {
             let (task_id, cursor, raw, trigger_at, record_count, trigger_kind) = row?;
             let payload: Value = serde_json::from_str(&raw)?;
-            let data = &payload["data"];
-            let issues: Vec<Value> = data["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(compact_history_bug)
-                .collect();
-            let issues = if issues.is_empty() && payload["bug"].is_object() {
-                vec![compact_history_bug(&payload["bug"])]
+            let preview = if payload.get("issues").is_some() && payload.get("startedAt").is_some() {
+                payload
             } else {
-                issues
+                history_preview(&payload)
             };
-            let steps: Vec<Value> = payload["steps"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|step| {
-                    json!({
-                        "nodeId": step["nodeId"],
-                        "kind": step["kind"],
-                        "name": step["name"],
-                        "status": step["status"],
-                        "branch": step["branch"],
-                        "message": step["message"],
-                        "startedAt": step["startedAt"],
-                        "finishedAt": step["finishedAt"],
-                        "nextNodeId": step["nextNodeId"],
-                        "nextNodeName": step["nextNodeName"],
-                    })
-                })
-                .collect();
+            let payload = &preview;
+            let issues = payload["issues"].as_array().context("历史事项格式异常")?;
+            let steps = payload["steps"].as_array().context("历史步骤格式异常")?;
             let done_steps = steps
                 .iter()
                 .filter(|step| {
@@ -836,11 +879,9 @@ impl Store {
                 .count();
             let pending_steps = steps
                 .iter()
-                .filter(|step| {
-                    matches!(step["status"].as_str(), Some("pending" | "pending_agent"))
-                })
+                .filter(|step| matches!(step["status"].as_str(), Some("pending" | "pending_agent")))
                 .count();
-            let started_at = data["runtime"]["startedAt"]
+            let started_at = payload["startedAt"]
                 .as_u64()
                 .unwrap_or(trigger_at.max(0) as u64);
             let bug = payload["bug"].clone();
@@ -886,6 +927,20 @@ impl Store {
             "hasMore": has_more,
             "nextCursor": next_cursor,
         }))
+    }
+
+    pub fn latest_task_run(&self, task_id: &str) -> Result<Option<Value>> {
+        let raw = self
+            .lock()?
+            .query_row(
+                "SELECT payload FROM run_records WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+                [task_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        raw.map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(Into::into)
     }
 
     pub fn task_runs(&self, task_id: &str) -> Result<Vec<Value>> {
@@ -1118,12 +1173,62 @@ fn init(conn: &Connection) -> Result<()> {
             summary TEXT NOT NULL,
             payload TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS run_previews (
+            workflow_uid TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            record_id INTEGER NOT NULL REFERENCES run_records(id) ON DELETE CASCADE,
+            preview TEXT NOT NULL,
+            PRIMARY KEY(workflow_uid,task_id)
+        );
         CREATE INDEX IF NOT EXISTS idx_run_records_workflow ON run_records(workflow_uid, id DESC);
         CREATE INDEX IF NOT EXISTS idx_run_records_task ON run_records(task_id, id ASC);
         CREATE INDEX IF NOT EXISTS idx_run_records_event ON run_records(workflow_uid, event, state, id DESC);
         CREATE INDEX IF NOT EXISTS idx_run_records_issue ON run_records(issue_id);",
     )?;
     Ok(())
+}
+
+// Persist a small projection for the history list. Full contexts are read only
+// for the selected task. Legacy rows without a projection use the same fallback.
+fn history_preview(payload: &Value) -> Value {
+    let data = &payload["data"];
+    let issues: Vec<Value> = data["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(compact_history_bug)
+        .collect();
+    let issues = if issues.is_empty() && payload["bug"].is_object() {
+        vec![compact_history_bug(&payload["bug"])]
+    } else {
+        issues
+    };
+    let steps: Vec<Value> = payload["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            json!({
+                "nodeId": step["nodeId"],
+                "kind": step["kind"],
+                "name": step["name"],
+                "status": step["status"],
+                "branch": step["branch"],
+                "message": step["message"].as_str().map(|m| m.chars().take(180).collect::<String>()),
+                "startedAt": step["startedAt"],
+                "finishedAt": step["finishedAt"],
+                "nextNodeId": step["nextNodeId"],
+                "nextNodeName": step["nextNodeName"],
+            })
+        })
+        .collect();
+    json!({
+        "at":payload["at"], "state":payload["state"], "event":payload["event"],
+        "msg":payload["msg"], "bug":{"title":payload["bug"]["title"]},
+        "startedAt":data["runtime"]["startedAt"],
+        "issues":issues, "steps":steps,
+        "trace":payload["trace"].as_array().map(|lines| &lines[lines.len().saturating_sub(8)..]),
+    })
 }
 
 fn run_summary(run: &Value) -> Value {
@@ -1154,7 +1259,7 @@ fn run_summary(run: &Value) -> Value {
         "msg": run["msg"],
         "title": title,
         "bug": bug,
-        "trace": run["trace"],
+        "trace": run["trace"].as_array().map(|lines| &lines[lines.len().saturating_sub(8)..]),
         "cli": run["cli"],
         "model": run["model"],
         "effort": run["effort"],
@@ -1186,7 +1291,7 @@ fn compact_history_bug(bug: &Value) -> Value {
         "source": bug["source"],
         "project": bug["project"],
         "url": bug["url"],
-        "assets": bug["assets"],
+        "assets": bug["assets"].as_array().map(|a| &a[..a.len().min(8)]),
         "created": bug["created"],
         "modified": bug["modified"],
         "event": bug["event"],
@@ -1747,6 +1852,45 @@ mod tests {
         assert_eq!(overview.latest_event.unwrap()["event"], "新增");
         store.delete_runs("workflow-1").unwrap();
         assert_eq!(store.run_overview("workflow-1").unwrap().run_count, 0);
+    }
+
+    #[test]
+    fn disk_reader_and_project_preview_do_not_copy_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (db, _) = Store::open(&dir.path().join("boards.db"))?;
+        db.add_run("flow",&json!({"taskId":"t","state":"hit","steps":[{"nodeId":"n","input":{"big":"x".repeat(65536)}}]}))?;
+        let reader = db.reader()?;
+        let before = reader.workflow_history("flow", None, 20, "")?;
+        assert_eq!(before["total"], 1);
+        assert!(before.to_string().len() < 4096);
+        db.lock()?.execute("DELETE FROM run_previews", [])?;
+        assert_eq!(reader.workflow_history("flow", None, 20, "")?, before);
+        assert!(db.test_snapshot("tapd", "1")?.task_runs("t")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cumulative_waits_keep_single_full_history() {
+        let store = Store::memory().unwrap();
+        for state in ["pending", "pending_agent", "hit"] {
+            store
+                .add_run(
+                    "flow",
+                    &json!({"taskId":"t","state":state,"cumulative":true,
+                "steps":[{"nodeId":"1","output":{"text":"x".repeat(10000)}}],
+                "data":{"issues":[{"id":"A"}]}}),
+                )
+                .unwrap();
+        }
+        let rows = store.task_runs("t").unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in &rows[..2] {
+            assert_eq!(row["checkpoint"], true);
+            assert_eq!(row["data"]["issues"][0]["id"], "A");
+            assert!(row.to_string().len() < 1000);
+        }
+        assert_eq!(store.latest_task_run("t").unwrap().unwrap(), rows[2]);
+        assert!(rows[2]["steps"][0]["output"]["text"].is_string());
     }
 
     #[test]

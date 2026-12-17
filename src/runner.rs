@@ -22,6 +22,8 @@ pub struct Job {
     #[serde(default)]
     scan_cursor: Option<i64>,
     trace: Vec<String>,
+    #[serde(skip)]
+    trace_bytes: Option<usize>,
     steps: Vec<Value>,
     #[serde(skip)]
     history: HistoryIndex,
@@ -46,6 +48,9 @@ struct HistoryIndex {
     count: usize,
 }
 
+const MAX_STEPS: usize = 4096;
+const MESSAGE_LIMIT: usize = 16 * 1024;
+const TRACE_LIMIT: usize = 512 * 1024;
 const HISTORY_LIMIT: usize = 8 * 1024 * 1024;
 const CONTEXT_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -63,6 +68,47 @@ fn json_size(value: &Value) -> usize {
     let mut count = ByteCount::default();
     serde_json::to_writer(&mut count, value).expect("JSON value");
     count.0
+}
+
+fn clip_message(text: &mut String) {
+    if text.len() > MESSAGE_LIMIT {
+        text.truncate(text.floor_char_boundary(MESSAGE_LIMIT - "…".len()));
+        text.push('…');
+        text.shrink_to_fit();
+    }
+}
+
+// Reserve space for the remaining step summaries. Never evict a patch that
+// another row already references.
+fn budget_step(step: &mut Value, used: usize, index: usize) {
+    if let Some(Value::String(message)) = step.get_mut("message") {
+        clip_message(message);
+    }
+    let available = HISTORY_LIMIT
+        .saturating_sub(used + MAX_STEPS + 2 + 512 * MAX_STEPS.saturating_sub(index + 1));
+    if json_size(step) <= available {
+        return;
+    }
+    if let Some(fields) = step.as_object_mut() {
+        for key in [
+            "input",
+            "output",
+            "inputRemoved",
+            "outputRemoved",
+            "contextPatch",
+            "delta",
+        ] {
+            fields.remove(key);
+        }
+        step["contextOmitted"] = json!(true);
+        if json_size(step) > available {
+            *step = json!({"nodeId":step["nodeId"], "kind":step["kind"], "status":step["status"],
+                "contextOmitted":true, "message":"历史容量已达上限"});
+            if json_size(step) > 500 {
+                step.as_object_mut().unwrap().remove("nodeId");
+            }
+        }
+    }
 }
 
 impl HistoryIndex {
@@ -90,8 +136,43 @@ impl HistoryIndex {
     }
 }
 
+// Configuration snapshots deliberately exclude all other in-flight jobs.
+fn execution_config(data: &Data) -> Data {
+    Data {
+        apps: data.apps.clone(),
+        projects: data.projects.clone(),
+        chat_names: data.chat_names.clone(),
+        device: data.device.clone(),
+        works: data
+            .works
+            .iter()
+            .map(|w| Work {
+                uid: w.uid.clone(),
+                flow: w.flow.clone(),
+                ..Default::default()
+            })
+            .collect(),
+    }
+}
+
+fn persist_work(data: &mut Data, index: usize, work: Work) -> Result<()> {
+    let old = std::mem::replace(&mut data.works[index], work);
+    if let Err(error) = data.persist() {
+        data.works[index] = old;
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Job {
+    #[cfg(test)]
     fn record_step(&mut self, mut step: Value) {
+        let input = step["input"].take();
+        self.data = step["output"].take();
+        self.record_change(step, input);
+    }
+
+    fn record_change(&mut self, mut step: Value, mut input: Value) {
         // Rebuild after deserialization or a pause whose output has just been resolved.
         if self.history.count != self.steps.len() {
             self.history = HistoryIndex::default();
@@ -102,14 +183,28 @@ impl Job {
         // Pending checkpoints are editable on resume. All other rows share unchanged
         // fields with the preceding output, including across iterator boundaries.
         if !matches!(step["status"].as_str(), Some("pending" | "pending_agent")) {
-            let mut input = step["input"].take();
-            let output = step["output"].as_object_mut().unwrap();
-            let removed: Vec<_> = input.as_object().unwrap().keys()
-                .filter(|key| !output.contains_key(*key)).cloned().collect();
-            output.retain(|key, value| input.get(key) != Some(value));
+            let output = self.data.as_object().expect("workflow context");
+            let removed: Vec<_> = input
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|key| !output.contains_key(*key))
+                .cloned()
+                .collect();
+            step["output"] = Value::Object(
+                output
+                    .iter()
+                    .filter(|(key, value)| input.get(*key) != Some(*value))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
             step["outputRemoved"] = json!(removed);
-            let removed: Vec<_> = self.history.fields.keys()
-                .filter(|key| input.get(key).is_none()).collect();
+            let removed: Vec<_> = self
+                .history
+                .fields
+                .keys()
+                .filter(|key| input.get(key).is_none())
+                .collect();
             step["inputRemoved"] = json!(removed);
             input.as_object_mut().unwrap().retain(|key, value| {
                 self.history.fields.get(key).is_none_or(|&(i, side)| {
@@ -118,18 +213,41 @@ impl Job {
             });
             step["input"] = input;
             step["contextPatch"] = json!(true);
+        } else {
+            step["input"] = input;
+            step["output"] = self.data.clone();
         }
-        if self.history.bytes + json_size(&step) > HISTORY_LIMIT {
-            let fields = step.as_object_mut().unwrap();
-            for key in ["input", "output", "inputRemoved", "outputRemoved", "contextPatch", "delta"] {
-                fields.remove(key);
-            }
-            step["contextOmitted"] = json!(true);
-        }
+        budget_step(&mut step, self.history.bytes, self.steps.len());
         self.history.index(&step);
         self.steps.push(step);
     }
 
+    fn log(&mut self, mut line: String) {
+        clip_message(&mut line);
+        let mut used = self
+            .trace_bytes
+            .unwrap_or_else(|| self.trace.iter().map(String::len).sum())
+            + line.len();
+        if used > TRACE_LIMIT {
+            // Keep the approval marker used by the pre-dispatch freshness check.
+            self.trace.retain(|entry| {
+                if used <= TRACE_LIMIT || entry == "审批通过" {
+                    return true;
+                }
+                used -= entry.len();
+                false
+            });
+        }
+        self.trace_bytes = Some(used);
+        self.trace.push(line);
+    }
+
+    fn rebudget_tail(&mut self) {
+        if let Some((last, before)) = self.steps.split_last_mut() {
+            budget_step(last, before.iter().map(json_size).sum(), before.len());
+        }
+        self.history = HistoryIndex::default();
+    }
 
     fn ensure_context(&mut self, flow: &Flow) {
         schema::refresh_context(&mut self.data, flow, &self.task_id, self.at, &self.event);
@@ -257,11 +375,11 @@ fn resolve_pending_step(
             last[key] = step[key].clone();
         }
     }
-    if let Some(input) = step.get("input").cloned() {
-        let output = job.data.clone();
-        step["delta"] = schema::diff(&input, &output);
-        step["output"] = output;
+    if let Some(input) = step.get("input") {
+        step["delta"] = schema::diff(input, &job.data);
+        step["output"] = job.data.clone();
     }
+    job.rebudget_tail();
 }
 
 fn resolve_prior_pending_cards(work: &Work, job: &mut Job) {
@@ -293,11 +411,8 @@ fn resolve_prior_pending_cards(work: &Work, job: &mut Job) {
         let (next_id, next_name) = next_step_target(work, next.as_deref());
         job.steps[index]["nextNodeId"] = next_id;
         job.steps[index]["nextNodeName"] = next_name;
-        if let Some(input) = job.steps[index].get("input").cloned() {
-            let output = job.data.clone();
-            job.steps[index]["delta"] = schema::diff(&input, &output);
-            job.steps[index]["output"] = output;
-        }
+        // A past card must not acquire the current Agent output on resume.
+        // Preserve its original snapshot and correct only the wait metadata.
     }
 }
 
@@ -395,17 +510,23 @@ fn start_iteration(
     source: &str,
 ) -> Result<()> {
     let saved = save_iteration_scope(job);
-    let frame = json!({
+    let count = items.len();
+    let first = items[0].clone();
+    let mut frame = json!({
         "nodeId": node.id,
         "source": source,
-        "items": items.clone(),
         "index": 0,
         "each": work.graph.next(&node.id, "each"),
         "done": work.graph.next(&node.id, "done"),
-        "saved": saved,
     });
+    frame["saved"] = saved;
+    frame["items"] = Value::Array(items);
+    ensure!(
+        job.frames.iter().map(json_size).sum::<usize>() + json_size(&frame) <= CONTEXT_LIMIT * 2,
+        "迭代缓存超过 16 MiB，请分批处理"
+    );
     job.frames.push(frame);
-    apply_iteration_item(job, items[0].clone(), 0, items.len(), source);
+    apply_iteration_item(job, first, 0, count, source);
     Ok(())
 }
 
@@ -440,27 +561,32 @@ fn advance_iteration(
 ) -> Result<bool> {
     loop {
         capture_iteration_item(job);
-        let Some(frame) = job.frames.last().cloned() else {
+        let Some(frame) = job.frames.last() else {
             return Ok(false);
         };
-        let items = frame["items"].as_array().cloned().unwrap_or_default();
+        let items = frame["items"].as_array().context("迭代数据异常")?;
+        ensure!(
+            job.steps.len() < MAX_STEPS,
+            "单次执行超过 4096 步，请分批处理"
+        );
         let count = items.len();
         let current = frame["index"].as_u64().unwrap_or(0) as usize;
         let node_id = frame["nodeId"].as_str().unwrap_or_default().to_owned();
         let source = frame["source"].as_str().unwrap_or("issues").to_owned();
         if current + 1 < count {
             let next = current + 1;
+            let item = items[next].clone();
+            let each = frame["each"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
             let input = job.data.clone();
             if let Some(last) = job.frames.last_mut() {
                 last["index"] = json!(next);
             }
-            apply_iteration_item(job, items[next].clone(), next, count, &source);
+            apply_iteration_item(job, item, next, count, &source);
             job.refresh_data(flow);
             *message = format!("迭代 {}/{}", next + 1, count);
-            let each = frame["each"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
             job.cursor = each.clone();
             job.data["pipeline"]["current"] = json!({
                 "nodeId": node_id,
@@ -469,24 +595,25 @@ fn advance_iteration(
                 "iteration": job.data["iteration"],
             });
             let (next_id, next_name) = next_step_target(work, each.as_deref());
-            let output = job.data.clone();
-            job.record_step(json!({
-                "nodeId": node_id,
-                "kind": "iterator",
-                "name": schema::node_name("iterator"),
-                "status": "success",
-                "branch": "each",
-                "message": message.clone(),
-                "iteration": job.data["iteration"],
-                "startedAt": now(),
-                "finishedAt": now(),
-                "nextNodeId": next_id,
-                "nextNodeName": next_name,
-                "input": input,
-                "output": output,
-                "delta": schema::diff(&input, &output),
-            }));
-            job.trace.push(message.clone());
+            let delta = schema::diff(&input, &job.data);
+            job.record_change(
+                json!({
+                    "nodeId": node_id,
+                    "kind": "iterator",
+                    "name": schema::node_name("iterator"),
+                    "status": "success",
+                    "branch": "each",
+                    "message": message.clone(),
+                    "iteration": job.data["iteration"],
+                    "startedAt": now(),
+                    "finishedAt": now(),
+                    "nextNodeId": next_id,
+                    "nextNodeName": next_name,
+                    "delta": delta,
+                }),
+                input,
+            );
+            job.log(message.clone());
             return Ok(true);
         }
         let frame = job.frames.pop().unwrap_or(Value::Null);
@@ -495,24 +622,24 @@ fn advance_iteration(
         if source == "issues"
             && let Some(saved_items) = frame["saved"]["issues"].as_array()
         {
-            let current_items = frame["items"].as_array().cloned().unwrap_or_default();
+            let by_id: BTreeMap<_, _> = frame["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["id"].as_str().map(|id| (id, item)))
+                .collect();
             let merged: Vec<Value> = saved_items
                 .iter()
                 .map(|saved| {
-                    saved
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| {
-                            current_items
-                                .iter()
-                                .find(|item| item["id"].as_str() == Some(id))
-                        })
-                        .cloned()
-                        .unwrap_or_else(|| saved.clone())
+                    saved["id"]
+                        .as_str()
+                        .and_then(|id| by_id.get(id).copied())
+                        .unwrap_or(saved)
+                        .clone()
                 })
                 .collect();
             if !merged.is_empty() {
-                job.data["issues"] = json!(merged);
+                job.data["issues"] = Value::Array(merged);
                 let first = job.data["issues"]
                     .as_array()
                     .and_then(|items| items.first())
@@ -540,23 +667,24 @@ fn advance_iteration(
             "iteration": Value::Null,
         });
         let (next_id, next_name) = next_step_target(work, done.as_deref());
-        let output = job.data.clone();
-        job.record_step(json!({
-            "nodeId": node_id,
-            "kind": "iterator",
-            "name": schema::node_name("iterator"),
-            "status": "success",
-            "branch": "done",
-            "message": message.clone(),
-            "startedAt": now(),
-            "finishedAt": now(),
-            "nextNodeId": next_id,
-            "nextNodeName": next_name,
-            "input": input,
-            "output": output,
-            "delta": schema::diff(&input, &output),
-        }));
-        job.trace.push(message.clone());
+        let delta = schema::diff(&input, &job.data);
+        job.record_change(
+            json!({
+                "nodeId": node_id,
+                "kind": "iterator",
+                "name": schema::node_name("iterator"),
+                "status": "success",
+                "branch": "done",
+                "message": message.clone(),
+                "startedAt": now(),
+                "finishedAt": now(),
+                "nextNodeId": next_id,
+                "nextNodeName": next_name,
+                "delta": delta,
+            }),
+            input,
+        );
+        job.log(message.clone());
         if job.cursor.is_some() {
             return Ok(true);
         }
@@ -661,6 +789,7 @@ fn run_record(w: &Work, cfg: &Data, job: &Job, kind: &str, state: &str, message:
         "data": job.data,
         "trace": job.trace,
         "steps": job.steps,
+        "cumulative": true,
         "output": job.repair_output(),
         "prompt": job.data["prompt"],
         "injectPrompt": job.data["injectPrompt"],
@@ -775,6 +904,52 @@ fn launch_subflow(
 
 const STOPPED: &str = "已手动停止";
 
+fn preserve_agent_wait(
+    job: &mut Job,
+    running: Option<Value>,
+    dispatch: &AgentDispatch,
+    message: &str,
+) {
+    let is_waiting = job.steps.last().is_some_and(|step| {
+        step["status"] == "pending_agent" && step["nodeId"] == dispatch.node_id
+    });
+    if is_waiting {
+        return;
+    }
+    let mut step = running.unwrap_or_else(|| {
+        json!({
+            "nodeId": dispatch.node_id,
+            "kind": "repair",
+            "name": schema::node_name("repair"),
+            "startedAt": now(),
+        })
+    });
+    step["status"] = json!("pending_agent");
+    step["message"] = json!(message);
+    job.steps.push(step);
+}
+
+#[derive(Clone)]
+pub enum StopStatus {
+    Active,
+    Requested,
+    Finished(Result<(), String>),
+}
+
+pub async fn await_stop(mut rx: watch::Receiver<StopStatus>) -> Result<()> {
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        rx.wait_for(|status| matches!(status, StopStatus::Finished(_))),
+    )
+    .await
+    .context("已提交停止请求，尚未收到执行器确认，请查看执行历史")?
+    .context("执行器已断开，无法确认停止结果")?;
+    if let StopStatus::Finished(Err(error)) = &*result {
+        bail!("{error}");
+    }
+    Ok(())
+}
+
 fn finish_stopped(s: &mut Service, index: usize, mut job: Job) -> Result<()> {
     let w = &mut s.data.works[index];
     if w.active_task.as_deref() == Some(&job.task_id) {
@@ -817,7 +992,8 @@ fn finish_stopped(s: &mut Service, index: usize, mut job: Job) -> Result<()> {
             }
         }
     }
-    job.trace.push(STOPPED.into());
+    job.rebudget_tail();
+    job.log(STOPPED.into());
     s.data.persist()?;
     let w = &s.data.works[index];
     let record = run_record(w, &s.data, &job, "手动停止", "cancelled", STOPPED);
@@ -826,24 +1002,36 @@ fn finish_stopped(s: &mut Service, index: usize, mut job: Job) -> Result<()> {
 }
 
 // A stale browser must never cancel the next execution of the same workflow.
-pub fn stop(s: &mut Service, index: usize, task: &str) -> Result<()> {
+pub fn stop(
+    s: &mut Service,
+    index: usize,
+    task: &str,
+) -> Result<Option<watch::Receiver<StopStatus>>> {
     let w = &mut s.data.works[index];
     if w.active_task.as_deref() == Some(task) {
         if let Some(wait) = &w.subflow_wait {
             let child = wait.workflow_uid.clone();
             let task_id = wait.child_task_id.clone();
             if let Some(child_index) = s.data.works.iter().position(|item| {
-                item.uid == child && (item.active_task.as_deref() == Some(&task_id)
-                    || item.pending.as_ref().is_some_and(|j| j.task_id == task_id)
-                    || item.pending_agents.iter().any(|a| a.job.task_id == task_id))
+                item.uid == child
+                    && (item.active_task.as_deref() == Some(&task_id)
+                        || item.pending.as_ref().is_some_and(|j| j.task_id == task_id)
+                        || item.pending_agents.iter().any(|a| a.job.task_id == task_id))
             }) {
-                stop(s, child_index, &task_id)?;
+                if let Some(rx) = stop(s, child_index, &task_id)? {
+                    // Only finalize the caller once the child really stopped.
+                    return Ok(Some(rx));
+                }
             }
             let wait = s.data.works[index].subflow_wait.take().unwrap();
-            return finish_stopped(s, index, *wait.job);
+            finish_stopped(s, index, *wait.job)?;
+            return Ok(None);
         }
-        w.stop_signal.get_or_insert_with(|| watch::channel(false).0).send_replace(true);
-        return Ok(());
+        let tx = w
+            .stop_signal
+            .get_or_insert_with(|| watch::channel(StopStatus::Active).0);
+        tx.send_replace(StopStatus::Requested);
+        return Ok(Some(tx.subscribe()));
     }
     let job = if w.pending.as_ref().is_some_and(|job| job.task_id == task) {
         w.pending.take().unwrap()
@@ -853,7 +1041,8 @@ pub fn stop(s: &mut Service, index: usize, task: &str) -> Result<()> {
     } else {
         bail!("该次执行已结束或已切换，请刷新后重试");
     };
-    finish_stopped(s, index, job)
+    finish_stopped(s, index, job)?;
+    Ok(None)
 }
 
 fn spawn_execution(
@@ -878,11 +1067,14 @@ fn spawn_execution(
             let (progress, _) = watch::channel(job.steps.clone());
             current.live_steps = Some(progress.clone());
             work.live_steps = Some(progress);
-            current.stop_signal.get_or_insert_with(|| watch::channel(false).0).subscribe()
+            current
+                .stop_signal
+                .get_or_insert_with(|| watch::channel(StopStatus::Active).0)
+                .subscribe()
         };
         let result = tokio::select! {
             biased;
-            _ = stop.wait_for(|flag| *flag) => Ok(("cancelled", STOPPED.into())),
+            _ = stop.wait_for(|flag| matches!(flag, StopStatus::Requested)) => Ok(("cancelled", STOPPED.into())),
             result = execute(
                 &mut work,
                 &cfg,
@@ -919,7 +1111,7 @@ async fn finish_execution(
     state: Shared,
     work: Work,
     mut job: Job,
-    result: Result<(&'static str, String)>,
+    mut result: Result<(&'static str, String)>,
     cfg: Data,
     root: PathBuf,
     db: store::Store,
@@ -935,19 +1127,35 @@ async fn finish_execution(
     if current.active_task.as_deref() != Some(&job.task_id) {
         return;
     }
-    if current.stop_signal.take().is_some_and(|tx| *tx.borrow()) {
+    if let Some(tx) = current.stop_signal.take()
+        && matches!(*tx.borrow(), StopStatus::Requested)
+    {
         // A dispatch can commit just before the executor reacquires the service lock.
         let cancelled = job.dispatch.as_ref().map_or(Ok(()), |dispatch| {
             runtime.cancel_workflow_run(&work.uid, &dispatch.run_id)
         });
         match cancelled {
             Ok(()) => {
-                if let Err(error) = finish_stopped(&mut s, index, job) {
-                    eprintln!("记录停止失败: {error}");
-                }
+                let stopped = finish_stopped(&mut s, index, job);
+                tx.send_replace(StopStatus::Finished(stopped.map_err(|e| e.to_string())));
                 return;
             }
-            Err(error) => eprintln!("无法停止已提交的 Agent: {error}"),
+            Err(error) => {
+                // The merge is already committed. Tell the user stop did not
+                // take effect and keep tracking this Agent until it reports.
+                let message = format!("Agent 仍在执行，停止未生效：{error}");
+                tx.send_replace(StopStatus::Finished(Err(message.clone())));
+                let dispatch = job
+                    .dispatch
+                    .clone()
+                    .expect("cancel failed only with a committed dispatch");
+                let running = current
+                    .live_steps
+                    .as_ref()
+                    .and_then(|progress| progress.borrow().last().cloned());
+                preserve_agent_wait(&mut job, running, &dispatch, &message);
+                result = Ok(("pending_agent", message));
+            }
         }
     }
     s.data.works[index].live_steps = None;
@@ -962,7 +1170,7 @@ async fn finish_execution(
                 if let Err(error) = s.data.persist() {
                     eprintln!("保存子工作流等待状态失败 {error}");
                 }
-                let child_cfg = s.data.clone();
+                let child_cfg = execution_config(&s.data);
                 drop(s);
                 spawn_execution(
                     state,
@@ -1001,7 +1209,7 @@ async fn finish_execution(
                     parent.running = true;
                     parent.active_task = Some(job.task_id.clone());
                     s.data.works[index] = parent.clone();
-                    let parent_cfg = s.data.clone();
+                    let parent_cfg = execution_config(&s.data);
                     if let Err(error) = s.data.persist() {
                         eprintln!("保存子工作流错误分支失败 {error}");
                     }
@@ -1100,7 +1308,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
         let mut j = rejected.pending.take().unwrap();
         let label = v["label"].as_str().unwrap_or("拒绝");
         if let Some(actor) = v["actor"].as_str() {
-            j.trace.push(format!("TMM {label} · {actor}"));
+            j.log(format!("TMM {label} · {actor}"));
         }
         let msg = "审批已拒绝".to_owned();
         let next = j
@@ -1158,11 +1366,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     );
     let mut work = w.clone();
     if work.arm_calendar(op, now())? {
-        let mut data = s.data.clone();
-        data.works[i] = work;
-        data.persist()?;
-        s.data = data;
-        return Ok(());
+        return persist_work(&mut s.data, i, work);
     }
     let mut job = if let Some(mut j) = work.pending.take() {
         if op == "reject" {
@@ -1186,7 +1390,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 next.as_deref(),
             );
             j.cursor = next;
-            j.trace.push(message);
+            j.log(message);
             j
         } else {
             let mut card_result = None;
@@ -1224,7 +1428,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                     send.insert("actor".into(), json!(actor));
                     send.insert("respondedAt".into(), json!(at));
                 }
-                j.trace.push(format!("TMM {label} · {actor}"));
+                j.log(format!("TMM {label} · {actor}"));
                 card_result = Some((action, label));
                 "out"
             } else {
@@ -1247,7 +1451,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
                 next_cursor.as_deref(),
             );
             if port == "yes" {
-                j.trace.push("审批通过".into());
+                j.log("审批通过".into());
             }
             j
         }
@@ -1281,12 +1485,9 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     job.refresh_data(&w.flow);
     work.active_task = Some(job.task_id.clone());
     work.running = true;
-    let mut data = s.data.clone();
-    data.works[i] = work.clone();
-    data.persist()?;
-    s.data = data;
+    persist_work(&mut s.data, i, work.clone())?;
     let runtime = s.runtime.clone();
-    let cfg = s.data.clone();
+    let cfg = execution_config(&s.data);
     let root = s.root.clone();
     let db = s.store.clone();
     let kind = match op {
@@ -1339,6 +1540,7 @@ pub fn resume_agent(
     job.dispatch = None;
     let success = outcome == "succeeded";
     let cursor = branch_after_agent(&work, &wait, success, &mut job.trace)?;
+    job.trace_bytes = None;
     job.cursor = cursor.clone();
     let summary: String = response.chars().take(2000).collect();
     if success {
@@ -1350,7 +1552,7 @@ pub fn resume_agent(
         };
         job.set_repair("completed", &output);
         job.message = "Agent 修复完成 · 已合并到目标分支".into();
-        job.trace.push("Agent 完成".into());
+        job.log("Agent 完成".into());
     } else {
         let output = if summary.trim().is_empty() {
             format!("Agent 执行失败 · {code}")
@@ -1359,7 +1561,7 @@ pub fn resume_agent(
         };
         job.set_repair("error", &output);
         job.message = format!("Agent 执行失败 · {code}");
-        job.trace.push(job.message.clone());
+        job.log(job.message.clone());
     }
     job.refresh_data(&work.flow);
     resolve_prior_pending_cards(&work, &mut job);
@@ -1385,11 +1587,8 @@ pub fn resume_agent(
     } else {
         "Agent 错误"
     };
-    let mut data = s.data.clone();
-    data.works[index] = work.clone();
-    data.persist()?;
-    s.data = data;
-    let cfg = s.data.clone();
+    persist_work(&mut s.data, index, work.clone())?;
+    let cfg = execution_config(&s.data);
     let root = s.root.clone();
     let db = s.store.clone();
     let runtime = s.runtime.clone();
@@ -1460,14 +1659,16 @@ pub fn resume_subflow(s: &mut Service, state: Shared, parent_uid: &str) -> Resul
         .find(|work| work.uid == wait.workflow_uid)
         .map(|work| work.flow.name.clone())
         .unwrap_or_else(|| wait.workflow_uid.clone());
-    let records = s.store.task_runs(&wait.child_task_id).unwrap_or_default();
-    let child = records.last().cloned().unwrap_or_else(|| {
-        json!({
-            "state": "error",
-            "msg": "子工作流运行记录不存在",
-            "data": {},
-        })
-    });
+    let child = s
+        .store
+        .latest_task_run(&wait.child_task_id)?
+        .unwrap_or_else(|| {
+            json!({
+                "state": "error",
+                "msg": "子工作流运行记录不存在",
+                "data": {},
+            })
+        });
     let child_state = child["state"].as_str().unwrap_or("error").to_owned();
     if child_state == "cancelled" {
         return finish_stopped(s, index, *wait.job);
@@ -1542,7 +1743,7 @@ pub fn resume_subflow(s: &mut Service, state: Shared, parent_uid: &str) -> Resul
     job.cursor = next;
     work.running = true;
     work.active_task = Some(job.task_id.clone());
-    let cfg = s.data.clone();
+    let cfg = execution_config(&s.data);
     let root = s.root.clone();
     let db = s.store.clone();
     let runtime = s.runtime.clone();
@@ -1637,8 +1838,14 @@ async fn execute_until(
         if w.live_steps.is_some() {
             tokio::task::yield_now().await;
         }
-        ensure!(j.steps.len() < 4096, "单次执行超过 4096 步，请分批处理");
-        ensure!(json_size(&j.data) <= CONTEXT_LIMIT, "上下文超过 8 MiB，请缩小处理范围");
+        ensure!(
+            j.steps.len() < MAX_STEPS,
+            "单次执行超过 4096 步，请分批处理"
+        );
+        ensure!(
+            json_size(&j.data) <= CONTEXT_LIMIT,
+            "上下文超过 8 MiB，请缩小处理范围"
+        );
         let id = j.cursor.clone().unwrap_or_default();
         let n = w.graph.node(&id)?.clone();
         if !j.issue.is_empty() {
@@ -1671,7 +1878,11 @@ async fn execute_until(
                 ensure!(cfg.apps.contains_key(&f.source), "请先连接事项来源");
             }
         }
-        let input = j.data.clone();
+        let input = if target.is_none() {
+            j.data.clone()
+        } else {
+            Value::Null
+        };
         let started_at = now();
         let previous_msg = msg.clone();
         j.data["pipeline"]["current"] = json!({
@@ -1680,11 +1891,16 @@ async fn execute_until(
             "name": schema::node_name(&n.kind),
             "iteration": j.data.get("iteration").cloned().unwrap_or(Value::Null),
         });
-        if let Some(progress) = &w.live_steps {
+        if target.is_none()
+            && let Some(progress) = &w.live_steps
+        {
             progress.send_modify(|steps| {
                 // Replace the temporary running row with completed steps, including iteration boundaries.
                 if steps.last().is_some_and(|step| step["status"] == "running") {
                     steps.pop();
+                }
+                if steps.len() > j.steps.len() {
+                    steps.clear();
                 }
                 steps.extend_from_slice(&j.steps[steps.len()..]);
                 let mut current = j.data["pipeline"]["current"].clone();
@@ -1695,23 +1911,24 @@ async fn execute_until(
             });
         }
         let result = execute_node(w, f, j, &n, cfg, root, mailbox, runtime, db, &mut msg).await;
+        clip_message(&mut msg);
         let mut next_id = None;
         match &result {
             Ok(outcome) if outcome.signal == FlowSignal::Continue => {
-                j.trace.push(outcome.label.into());
+                j.log(outcome.label.into());
                 j.cursor = w.graph.next(&id, outcome.port);
                 if n.kind == "repair"
                     && let Some(gate) = j.cursor.as_deref()
                     && w.graph.node(gate)?.kind == "approval"
                 {
                     j.cursor = w.graph.next(gate, "yes");
-                    j.trace.push("合并关卡已由 Agent 队列处理".into());
+                    j.log("合并关卡已由 Agent 队列处理".into());
                 }
                 next_id = j.cursor.clone();
             }
             Ok(outcome) if outcome.signal == FlowSignal::Advance => {
                 if !outcome.label.is_empty() {
-                    j.trace.push(outcome.label.into());
+                    j.log(outcome.label.into());
                 }
                 j.cursor = None;
             }
@@ -1733,7 +1950,7 @@ async fn execute_until(
             .as_deref()
             .and_then(|next| w.graph.node(next).ok())
             .map(|node| schema::node_name(&node.kind));
-        let (status, message, branch) = match &result {
+        let (status, mut message, branch) = match &result {
             Ok(outcome) => (
                 outcome.status,
                 if msg != previous_msg {
@@ -1745,13 +1962,19 @@ async fn execute_until(
             ),
             Err(error) => ("error", error.to_string(), None),
         };
+        clip_message(&mut message);
         j.refresh_data(f);
         if json_size(&j.data) > CONTEXT_LIMIT {
-            j.data = input;
+            if target.is_none() {
+                j.data = input;
+            }
             bail!("节点输出使上下文超过 8 MiB，请缩小处理范围");
         }
-        let output = j.data.clone();
-        let delta = schema::diff(&input, &output);
+        let delta = if target.is_none() {
+            schema::diff(&input, &j.data)
+        } else {
+            Value::Null
+        };
         let iteration = j
             .iterating()
             .then(|| j.data.get("iteration").cloned())
@@ -1767,15 +1990,13 @@ async fn execute_until(
             "finishedAt": now(),
             "nextNodeId": next_id,
             "nextNodeName": next_name,
-            "input": input,
-            "output": output,
             "delta": delta,
             "iteration": iteration,
         });
         if target.is_some() {
             j.steps.push(json!(n.id));
         } else {
-            j.record_step(step);
+            j.record_change(step, input);
         }
         j.data["pipeline"]["lastStep"] = json!({
             "nodeId": n.id,
@@ -1854,7 +2075,7 @@ async fn execute_node(
                 j.data["workflow"]["event"] = json!("手动运行");
                 j.data["workflow"]["issueKey"] = json!(j.issue);
                 *msg = "读取手动选择的事项".into();
-                j.trace.push(format!("{} · {}", j.event, msg.as_str()));
+                j.log(format!("{} · {}", j.event, msg.as_str()));
             } else {
                 const SCAN_LIMIT: usize = 50;
                 let limit = SCAN_LIMIT;
@@ -1930,7 +2151,7 @@ async fn execute_node(
                 j.data["workflow"]["event"] = json!(j.event);
                 j.data["workflow"]["issueKey"] = json!(j.issue);
                 *msg = format!("读取 {} 条缺陷", bugs.len());
-                j.trace.push(format!("{} · {}", j.event, msg.as_str()));
+                j.log(format!("{} · {}", j.event, msg.as_str()));
             }
             "读取缺陷"
         }
@@ -2013,7 +2234,7 @@ async fn execute_node(
                 });
                 *msg = message;
             }
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             "事项拉取"
         }
         "query" => {
@@ -2045,7 +2266,7 @@ async fn execute_node(
                 j.data["workflow"]["event"] = json!("手动运行");
                 j.data["workflow"]["issueKey"] = json!(j.issue);
                 *msg = "读取手动选择的事项".into();
-                j.trace.push(msg.clone());
+                j.log(msg.clone());
                 return Ok(NodeOutcome {
                     port: "out",
                     status: "success",
@@ -2192,7 +2413,7 @@ async fn execute_node(
                 j.data["workflow"]["issueKey"] = json!("");
             }
             *msg = format!("查库命中 {} 条，输出 {} 条", total, bugs.len());
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             if bugs.is_empty() && !config.empty_continue {
                 return Ok(NodeOutcome {
                     port: "",
@@ -2221,7 +2442,7 @@ async fn execute_node(
                 "nodeId": n.id,
             }));
             *msg = format!("调用工作流 · {}", target.flow.name);
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             return Ok(NodeOutcome {
                 port: "out",
                 status: "pending",
@@ -2235,7 +2456,7 @@ async fn execute_node(
             let items = schema::iterable(&j.data, source)?;
             if items.is_empty() {
                 *msg = format!("{source} 没有可迭代的数据");
-                j.trace.push(msg.clone());
+                j.log(msg.clone());
                 return Ok(NodeOutcome {
                     port: "done",
                     status: "success",
@@ -2243,9 +2464,10 @@ async fn execute_node(
                     signal: FlowSignal::Continue,
                 });
             }
-            start_iteration(w, j, n, items.clone(), source)?;
-            *msg = format!("迭代 1/{}", items.len());
-            j.trace.push(msg.clone());
+            let count = items.len();
+            start_iteration(w, j, n, items, source)?;
+            *msg = format!("迭代 1/{count}");
+            j.log(msg.clone());
             return Ok(NodeOutcome {
                 port: "each",
                 status: "success",
@@ -2297,6 +2519,10 @@ async fn execute_node(
             j.refresh_data(f);
             j.sent = true;
             j.data["card"] = Value::Null;
+            ensure!(
+                json_size(&j.data) + 4096 <= CONTEXT_LIMIT,
+                "卡片上下文过大，尚未发送"
+            );
             let wait = cards::send(im, model, &j.data, &j.task_id).await?;
             let interactive = wait.is_some();
             let card_id = wait
@@ -2329,7 +2555,7 @@ async fn execute_node(
             } else {
                 "已发送卡片到 TMM".into()
             };
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             if j.card.is_some() {
                 j.id = uid();
                 j.at = now();
@@ -2369,9 +2595,9 @@ async fn execute_node(
                 )
             };
             if !n.text.trim().is_empty() {
-                j.trace.push(format!("自检备注：{}", n.text.trim()));
+                j.log(format!("自检备注：{}", n.text.trim()));
             }
-            j.trace.push(summary.clone());
+            j.log(summary.clone());
             j.data["check"] = report;
             port = if ok { "yes" } else { "no" };
             *msg = summary;
@@ -2454,7 +2680,7 @@ async fn execute_node(
             };
             j.id = uid();
             j.at = now();
-            j.trace.push("等待审批".into());
+            j.log("等待审批".into());
             j.refresh_data(f);
             *msg = j.message.clone();
             return Ok(NodeOutcome {
@@ -2562,6 +2788,11 @@ async fn execute_node(
             j.agent = agent.to_owned();
             j.model = model.clone();
             j.effort = effort.clone();
+            // Reserve space for the generated run ID and dispatch metadata before committing.
+            ensure!(
+                json_size(&j.data) + 4096 <= CONTEXT_LIMIT,
+                "Agent 输入过大，尚未提交任务"
+            );
             let id = queue.repair_with_policy(
                 w,
                 &path,
@@ -2572,7 +2803,7 @@ async fn execute_node(
                 &model,
                 &effort,
             )?;
-            j.trace.push(format!("Agent {id} · {model} · {effort}"));
+            j.log(format!("Agent {id} · {model} · {effort}"));
             *msg = format!("已提交 Agent 队列 · {id}");
             j.data["repair"] = json!({
                 "status": "running",
@@ -2645,7 +2876,7 @@ async fn execute_node(
             } else {
                 format!("状态已流转至 {target}，处理人已更新为 {owner} · {changed} 项")
             };
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             "状态流转"
         }
         "prompt" => {
@@ -2685,7 +2916,7 @@ async fn execute_node(
                     });
                     j.refresh_data(f);
                     *msg = format!("Bash 命令启动失败：{error}");
-                    j.trace.push(msg.clone());
+                    j.log(msg.clone());
                     let has_failure_branch = w.graph.next(&n.id, "no").is_some();
                     return Ok(NodeOutcome {
                         port: "no",
@@ -2712,7 +2943,7 @@ async fn execute_node(
                 } else {
                     format!("Bash 命令执行成功 · {output}")
                 };
-                j.trace.push(msg.clone());
+                j.log(msg.clone());
                 return Ok(NodeOutcome {
                     port: "yes",
                     status: "success",
@@ -2741,7 +2972,7 @@ async fn execute_node(
                     format!("Bash 命令执行失败（{code}）· {detail}")
                 }
             };
-            j.trace.push(msg.clone());
+            j.log(msg.clone());
             let has_failure_branch = w.graph.next(&n.id, "no").is_some();
             return Ok(NodeOutcome {
                 port: "no",
@@ -2759,8 +2990,7 @@ async fn execute_node(
             });
         }
         "note" => {
-            j.trace
-                .push(schema::render_template(&n.text, &j.data, None)?);
+            j.log(schema::render_template(&n.text, &j.data, None)?);
             "备注"
         }
         "record" => {
@@ -2814,14 +3044,24 @@ pub async fn test_upstream(state: Shared, v: &Value) -> Result<Value> {
             "工作流已更新，请重新打开节点"
         );
         work.graph.node(target)?;
+        let preview = Work {
+            uid: work.uid.clone(),
+            flow: work.flow.clone(),
+            graph: work.graph.clone(),
+            revision: work.revision,
+            event_cursor: work.event_cursor,
+            ..Default::default()
+        };
         (
-            work.clone(),
-            s.data.clone(),
+            preview,
+            execution_config(&s.data),
             s.root.clone(),
             s.store.clone(),
         )
     };
-    let db = tokio::task::spawn_blocking(move || store.test_snapshot()).await??;
+    let source = work.flow.source.clone();
+    let project = work.flow.project.clone();
+    let db = tokio::task::spawn_blocking(move || store.test_snapshot(&source, &project)).await??;
     let mut job = Job {
         id: uid(),
         task_id: uid(),
@@ -3064,6 +3304,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_reports_executor_failure() {
+        let (tx, rx) = watch::channel(StopStatus::Requested);
+        tx.send_replace(StopStatus::Finished(Err("合并已开始，不可取消".into())));
+        assert!(
+            await_stop(rx)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("不可取消")
+        );
+    }
+
+    #[test]
+    fn failed_agent_stop_keeps_tracking_the_merge() {
+        let dispatch = AgentDispatch {
+            run_id: "run-1".into(),
+            node_id: "r".into(),
+            success_port: "yes".into(),
+            error_port: "no".into(),
+        };
+        let mut job = Job {
+            task_id: "task-1".into(),
+            dispatch: Some(dispatch.clone()),
+            ..Default::default()
+        };
+        preserve_agent_wait(
+            &mut job,
+            Some(json!({"nodeId":"r","kind":"repair","status":"running","startedAt":1})),
+            &dispatch,
+            "Agent 仍在执行，停止未生效",
+        );
+        assert_eq!(job.steps.len(), 1);
+        assert_eq!(job.steps[0]["status"], "pending_agent");
+        assert_eq!(job.steps[0]["startedAt"], 1);
+        assert_eq!(job.dispatch.as_ref().unwrap().run_id, "run-1");
+        // A terminal callback already recorded the wait; do not append a duplicate.
+        preserve_agent_wait(&mut job, None, &dispatch, "ignored");
+        assert_eq!(job.steps.len(), 1);
+    }
+
+    #[tokio::test]
     async fn stop_parent_invalidates_child_approval() {
         let parent = Work {
             uid: "parent".into(),
@@ -3096,6 +3377,27 @@ mod tests {
         for task in ["ct", "pt"] {
             assert_eq!(s.store.task_runs(task).unwrap()[0]["state"], "cancelled");
         }
+    }
+
+    #[test]
+    fn large_messages_and_logs_stay_bounded() {
+        let mut job = Job::default();
+        for _ in 0..16 {
+            job.record_step(json!({"input": {}, "output": {}, "status": "success", "message":"中".repeat(350000)}));
+        }
+        for _ in 0..256 {
+            job.log("x".repeat(20000));
+        }
+        assert!(job.history.bytes <= HISTORY_LIMIT);
+        assert!(job.trace.iter().map(String::len).sum::<usize>() <= TRACE_LIMIT);
+        assert!(job.steps[0]["message"].as_str().unwrap().len() <= MESSAGE_LIMIT);
+        assert!(job.trace.iter().map(String::capacity).sum::<usize>() <= TRACE_LIMIT);
+        for _ in job.steps.len()..MAX_STEPS {
+            job.record_step(
+                json!({"input": {}, "output": {}, "status":"success", "message":"y".repeat(4096)}),
+            );
+        }
+        assert!(serde_json::to_vec(&job.steps).unwrap().len() <= HISTORY_LIMIT);
     }
 
     #[test]

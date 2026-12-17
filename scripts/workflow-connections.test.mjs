@@ -55,14 +55,17 @@ test("all output ports can feed a new card or Bash command", () => {
 });
 
 test("picker respects prerequisites and singleton limits", () => {
-  for (const kind of ["transition", "condition", "prompt"]) {
+  for (const kind of ["transition", "repair"]) {
     assert.match(addProblem(work, kind, "bash"), /缺陷扫描/);
     assert.equal(addProblem(work, kind, "note"), "");
     assert.equal(addProblem(work, kind), ""); // unconnected draft
   }
-  assert.match(addProblem(work, "issue", "bash"), /已添加/);
+  // Conditions and templates can read Bash or custom data without an issue source.
+  for (const kind of ["condition", "prompt", "issue"])
+    assert.equal(addProblem(work, kind, "bash"), "");
+  assert.match(addProblem(work, "timer"), /已添加/);
   assert.match(addProblem(work, "timer", "bash"), /起点/);
-  assert.match(addProblem(work, "repair", "issue"), /已添加/);
+  assert.equal(addProblem(work, "repair", "issue"), "");
 });
 
 test("dragging checks downstream requirements, port direction and cycles", () => {

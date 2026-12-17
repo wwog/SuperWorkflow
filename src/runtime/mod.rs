@@ -253,9 +253,13 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
         version
     ];
     if let Some(existing) = tx.query_row(
-        "SELECT run FROM dispatch_ledger WHERE workflow=? AND flow_revision=? AND subject_type=? AND subject=? AND version=?",
-        key, |r|r.get(0)).optional()? {
-        return Ok(Some(existing));
+        "SELECT d.run, r.outcome FROM dispatch_ledger d JOIN agent_runs r ON r.id=d.run
+         WHERE d.workflow=? AND d.flow_revision=? AND d.subject_type=? AND d.subject=? AND d.version=?",
+        key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
+        // Repoint only cancelled issue dispatches. The old run and its audit trail stay intact.
+        if subject_type != "issue" || existing.1.as_deref() != Some("cancelled") {
+            return Ok(Some(existing.0));
+        }
     }
     tx.execute(
         "INSERT OR IGNORE INTO project_queues(project) VALUES(?)",
@@ -293,7 +297,9 @@ fn enqueue(tx: &Transaction, input: Input, at: i64) -> Result<Option<String>> {
         ],
     )?;
     tx.execute(
-        "INSERT INTO dispatch_ledger VALUES(?,?,?,?,?,?)",
+        "INSERT INTO dispatch_ledger VALUES(?,?,?,?,?,?)
+         ON CONFLICT(workflow,flow_revision,subject_type,subject,version)
+         DO UPDATE SET run=excluded.run",
         params![
             work.uid,
             work.revision as i64,

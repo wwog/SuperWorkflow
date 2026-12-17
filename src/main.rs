@@ -178,7 +178,7 @@ struct Work {
     #[serde(skip)]
     live_steps: Option<watch::Sender<Vec<Value>>>,
     #[serde(skip)]
-    stop_signal: Option<watch::Sender<bool>>,
+    stop_signal: Option<watch::Sender<runner::StopStatus>>,
     pending: Option<runner::Job>,
     pending_agents: Vec<runner::AgentWait>,
     subflow_wait: Option<runner::SubflowWait>,
@@ -550,7 +550,7 @@ impl Data {
                 value["problem"] = json!(report.ready.err().map(|e| e.to_string()));
                 value["last"] = Value::Null;
                 value["repaired"] = Value::Null;
-                value["stopping"] = json!(w.stop_signal.as_ref().is_some_and(|tx| *tx.borrow()));
+                value["stopping"] = json!(w.stop_signal.as_ref().is_some_and(|tx| matches!(*tx.borrow(), runner::StopStatus::Requested)));
                 value["pending"] = w
                     .pending
                     .as_ref()
@@ -1473,15 +1473,35 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             return s.store.list_runs(uid, page, limit);
         }
         "history" => {
-            let uid = field(&v, "uid")?;
+            let uid = field(&v, "uid")?.to_owned();
             let before = v["before"].as_i64();
             let limit = v["limit"].as_i64().unwrap_or(20);
-            let filter = v["filter"].as_str().unwrap_or_default();
-            return s.store.workflow_history(uid, before, limit, filter);
+            let filter = v["filter"].as_str().unwrap_or_default().to_owned();
+            let store = s.store.clone();
+            drop(s);
+            return tokio::task::spawn_blocking(move || {
+                store
+                    .reader()?
+                    .workflow_history(&uid, before, limit, &filter)
+            })
+            .await?;
         }
         "task" => {
             let task_id = field(&v, "taskId")?.to_owned();
-            let records = s.store.task_runs(&task_id)?;
+            let latest_only = v["latestOnly"] == true;
+            let store = s.store.clone();
+            drop(s);
+            let id = task_id.clone();
+            let records = tokio::task::spawn_blocking(move || {
+                let reader = store.reader()?;
+                if latest_only {
+                    Ok(reader.latest_task_run(&id)?.into_iter().collect::<Vec<_>>())
+                } else {
+                    reader.task_runs(&id)
+                }
+            })
+            .await??;
+            let s = state.lock().await;
             let index = s
                 .data
                 .works
@@ -1548,11 +1568,11 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                     "agent": agent,
                 })
             });
-            return Ok(json!({
-                "taskId": task_id,
-                "workflow": workflow,
-                "records": records,
-            }));
+            drop(s);
+            let mut response = json!({"taskId": task_id});
+            response["workflow"] = workflow.unwrap_or(Value::Null);
+            response["records"] = Value::Array(records);
+            return Ok(response);
         }
         "archive" => return read_archive_in(Path::new(ARCHIVES), field(&v, "id")?),
         "analytics" => {
@@ -2172,7 +2192,19 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
         "qr" | "poll" => return qr::handle(&mut s, &v, state.clone()).await,
         "stop" => {
             let index = s.data.index(&v)?;
-            runner::stop(&mut s, index, field(&v, "taskId")?)?;
+            let task_id = field(&v, "taskId")?;
+            if let Some(rx) = runner::stop(&mut s, index, task_id)? {
+                drop(s);
+                runner::await_stop(rx).await?;
+                s = state.lock().await;
+                // Finish the caller chain before reporting success. A scheduler
+                // tick may already have done so while the lock was released.
+                let index = s.data.index(&v)?;
+                let caller = &s.data.works[index];
+                if caller.active_task.as_deref() == Some(task_id) && caller.subflow_wait.is_some() {
+                    runner::stop(&mut s, index, task_id)?;
+                }
+            }
         }
         "run" | "issue" | "enable" | "approve" | "reject" => {
             runner::start(&mut s, state.clone(), &v)?
@@ -2901,6 +2933,15 @@ utun4: flags=8051
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let work = Work {
+            running: true,
+            active_task: Some("real".into()),
+            live_steps: Some(
+                watch::channel(vec![
+                    json!({"status":"success"}),
+                    json!({"status":"running"}),
+                ])
+                .0,
+            ),
             uid: uid(),
             flow: Flow {
                 source: "tapd".into(),
@@ -2965,13 +3006,16 @@ utun4: flags=8051
         store.sync_project("tapd", "1", &[row.clone()], now())?;
         row.id = "B2".into();
         store
-            .test_snapshot()?
+            .test_snapshot("tapd", "1")?
             .sync_project("tapd", "1", &[row], now())?;
         let result = route(state.clone(), req.clone()).await?;
         assert_eq!(result["input"]["issues"][0]["title"], "真实标题");
         assert_eq!(result["input"]["query"]["count"], 1);
         assert_eq!(result["preview"], "否");
         assert_eq!(result["steps"], 2);
+        let live = work.live_steps.as_ref().unwrap();
+        assert_eq!(live.borrow().len(), 2);
+        assert_eq!(live.borrow()[1]["status"], "running");
         req["text"] = json!("{issues.length} > 0");
         let invalid = route(state.clone(), req.clone()).await?;
         assert!(invalid["previewError"].is_string());

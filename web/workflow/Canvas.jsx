@@ -227,14 +227,14 @@ export function Canvas() {
     let timer;
     async function load() {
       try {
-        const result = await request({ op: "task", taskId: historyId });
+        const result = await request({ op: "task", taskId: historyId, latestOnly: true });
         if (!live) return;
         setHistoryDetail(withTaskProgress(result));
         const latest = result.records?.at(-1);
         if (
           ["pending", "pending_agent"].includes(latest?.state) ||
           result.workflow?.agent ||
-          result.workflow?.running
+          result.workflow?.active
         ) {
           timer = setTimeout(load, 2000);
         }

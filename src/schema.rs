@@ -267,6 +267,11 @@ pub fn refresh_context(data: &mut Value, flow: &Flow, task_id: &str, started: u6
     let fresh = base(flow, task_id, started, &at);
     let obj = data.as_object_mut().expect("context object");
     obj.insert("schema".into(), json!(VERSION));
+    for key in ["runtime", "workflow", "pipeline", "repair", "send"] {
+        if !obj.get(key).is_some_and(Value::is_object) {
+            obj.insert(key.into(), fresh[key].clone());
+        }
+    }
     for key in [
         "issue",
         "issues",
@@ -2181,19 +2186,25 @@ pub fn parse_assignments(text: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn render_value(value: &Value, data: &Value) -> Result<Value> {
+fn render_value(value: &Value, data: &Value, remaining: &mut usize) -> Result<Value> {
     match value {
-        Value::String(text) => Ok(json!(render_template(text, data, None)?)),
+        Value::String(text) => {
+            let result = render_template(text, data, None)?;
+            *remaining = remaining
+                .checked_sub(result.len())
+                .context("变量展开超过 8 MiB")?;
+            Ok(Value::String(result))
+        }
         Value::Array(items) => Ok(Value::Array(
             items
                 .iter()
-                .map(|item| render_value(item, data))
+                .map(|item| render_value(item, data, remaining))
                 .collect::<Result<Vec<_>>>()?,
         )),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, value) in map {
-                out.insert(key.clone(), render_value(value, data)?);
+                out.insert(key.clone(), render_value(value, data, remaining)?);
             }
             Ok(Value::Object(out))
         }
@@ -2220,27 +2231,50 @@ fn assign_path(data: &mut Value, parts: &[String], value: Value) -> Result<()> {
 }
 
 pub fn apply_assignments(data: &mut Value, assignments: &Value) -> Result<Vec<String>> {
-    let map = assignments.as_object().context("变量配置必须是 JSON 对象")?;
+    let map = assignments
+        .as_object()
+        .context("变量配置必须是 JSON 对象")?;
     let mut changed = Vec::new();
+    let mut remaining = 8 * 1024 * 1024;
     for (path, value) in map {
-        let rendered = render_value(value, data)?;
+        let rendered = render_value(value, data, &mut remaining)?;
         assign_path(data, &path_parts(path)?, rendered)?;
         changed.push(path.clone());
     }
     Ok(changed)
 }
 
-pub fn interpolate(text: &str, data: &Value, current: Option<&Value>) -> Result<String> {
-    let mut out = String::new();
+const TEMPLATE_LIMIT: usize = 256 * 1024;
+
+fn append_text(out: &mut String, text: &str) -> Result<()> {
+    ensure!(
+        out.len() + text.len() <= TEMPLATE_LIMIT,
+        "模板展开超过 256 KiB"
+    );
+    out.push_str(text);
+    Ok(())
+}
+
+fn interpolate_into(
+    out: &mut String,
+    text: &str,
+    data: &Value,
+    current: Option<&Value>,
+) -> Result<()> {
     let mut rest = text;
     while let Some((prefix, body)) = rest.split_once('{') {
-        out.push_str(prefix);
+        append_text(out, prefix)?;
         let (expr, tail) = body.split_once('}').context("变量缺少右括号")?;
         ensure!(!expr.trim().is_empty(), "变量名不能为空");
-        out.push_str(&value_text(&resolve_expr(expr.trim(), data, current)?));
+        append_text(out, &value_text(&resolve_expr(expr.trim(), data, current)?))?;
         rest = tail;
     }
-    out.push_str(rest);
+    append_text(out, rest)
+}
+
+pub fn interpolate(text: &str, data: &Value, current: Option<&Value>) -> Result<String> {
+    let mut out = String::new();
+    interpolate_into(&mut out, text, data, current)?;
     Ok(out)
 }
 
@@ -2382,28 +2416,48 @@ pub fn array_items(data: &Value, name: &str) -> Result<Vec<Value>> {
 }
 
 pub fn render_template(text: &str, data: &Value, current: Option<&Value>) -> Result<String> {
-    if let Some((start, close, name, body)) = find_each(text) {
-        let mut out = interpolate(&text[..start], data, current)?;
-        for item in array_items(data, &name)? {
-            out.push_str(&render_template(&body, data, Some(&item))?);
+    fn render(
+        out: &mut String,
+        mut text: &str,
+        data: &Value,
+        current: Option<&Value>,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        ensure!(depth <= 16, "模板循环嵌套过深");
+        while let Some((start, close, name, body)) = find_each(text) {
+            interpolate_into(out, &text[..start], data, current)?;
+            let items = array_items(data, &name)?;
+            *remaining = remaining
+                .checked_sub(items.len())
+                .context("模板循环超过 4096 次")?;
+            for item in &items {
+                render(out, &body, data, Some(item), depth + 1, remaining)?;
+            }
+            text = &text[close + "{{/each}}".len()..];
         }
-        out.push_str(&render_template(
-            &text[close + "{{/each}}".len()..],
-            data,
-            current,
-        )?);
-        return Ok(out);
+        ensure!(
+            !text.contains("{{#each ") && !text.contains("{{/each}}"),
+            "each 循环缺少开始或结束标记"
+        );
+        interpolate_into(out, text, data, current)
     }
-    ensure!(
-        !text.contains("{{#each ") && !text.contains("{{/each}}"),
-        "each 循环缺少开始或结束标记"
-    );
-    interpolate(text, data, current)
+    let mut out = String::new();
+    render(&mut out, text, data, current, 0, &mut 4096)?;
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_limits_are_shared_across_iterations() {
+        let data = json!({"values":[1,2,3], "long":"x".repeat(TEMPLATE_LIMIT / 2)});
+        assert!(render_template("{{#each values}}{long}{{/each}}", &data, None).is_err());
+        assert!(interpolate("{long}{long}x", &data, None).is_err());
+        assert!(interpolate("{long}{long}", &data, None).is_ok());
+    }
 
     #[test]
     fn issue_shape_is_stable_across_sources() {

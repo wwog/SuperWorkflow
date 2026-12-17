@@ -8,8 +8,15 @@ fn stop_agent_is_scoped_to_its_workflow_and_does_not_resume() {
     db.cancel_workflow_run("flow", &id).unwrap();
     assert_eq!(db.finished_run(&id).unwrap().unwrap().2, "cancelled");
     assert!(db.finished_workflow_waits().unwrap().is_empty());
+    let retry = add(&db, "p", "flow", "subject", "1", Scenario::Success, "p");
+    assert_ne!(retry, id);
+    assert_eq!(
+        add(&db, "p", "flow", "subject", "1", Scenario::Success, "p"),
+        retry
+    );
+    assert!(db.finished_run(&retry).unwrap().is_none());
+    assert_eq!(db.finished_run(&id).unwrap().unwrap().2, "cancelled");
 }
-
 
 #[test]
 fn finished_run_remains_recoverable_after_wait_ack() {
