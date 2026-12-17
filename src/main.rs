@@ -536,7 +536,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             for w in &mut d.works {
                 if (w.flow.source == k && w.graph.has("issue"))
                     || (k == "im" && w.graph.has("send"))
-                    || (k == "codex" && (w.graph.has("repair") || w.graph.has("prompt")))
+                    || (k == "codex" && w.graph.uses_agent_defaults())
                 {
                     w.invalidate()?;
                 }
@@ -645,6 +645,9 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                             &n.kind,
                             &n.text,
                             &n.owner,
+                            &n.agent,
+                            &n.model,
+                            &n.effort,
                             &n.policy,
                             n.timeout,
                             &n.cwd,
@@ -1473,7 +1476,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let mut next = s.data.clone();
             if old.as_ref() != Some(&(model.clone(), effort.clone())) {
                 for w in &mut next.works {
-                    if w.graph.has("repair") || w.graph.has("prompt") {
+                    if w.graph.uses_agent_defaults() {
                         ensure!(
                             !w.running && w.pending.is_none() && w.pending_agents.is_empty(),
                             "请先结束运行或处理待审批任务"
@@ -1583,6 +1586,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 &bugs,
                 &Value::Null,
                 "",
+                &[],
                 "idle",
                 "",
                 &Value::Null,

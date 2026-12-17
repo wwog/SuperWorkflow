@@ -159,6 +159,47 @@ pub fn validate(
     Ok((option.id.clone(), effort))
 }
 
+pub fn resolve_node(
+    options: &[ModelOption],
+    node_model: &str,
+    node_effort: &str,
+    default_model: &str,
+    default_effort: &str,
+) -> Result<(String, String)> {
+    let node_model = node_model.trim();
+    let node_effort = node_effort.trim();
+    let default_model = default_model.trim();
+    let default_effort = default_effort.trim();
+    let model = if node_model.is_empty() {
+        options
+            .iter()
+            .find(|option| option.id == default_model)
+            .or_else(|| options.first())
+            .context("当前工具没有可用模型")?
+    } else {
+        options
+            .iter()
+            .find(|option| option.id == node_model)
+            .context("节点选择的模型不在当前工具模型目录中")?
+    };
+    let effort = if model.efforts.is_empty() {
+        String::new()
+    } else if !node_effort.is_empty() {
+        ensure!(
+            model.efforts.iter().any(|item| item.id == node_effort),
+            "所选思考程度不被当前模型支持"
+        );
+        node_effort.to_owned()
+    } else if node_model.is_empty()
+        && model.efforts.iter().any(|item| item.id == default_effort)
+    {
+        default_effort.to_owned()
+    } else {
+        model.default_effort.clone()
+    };
+    Ok((model.id.clone(), effort))
+}
+
 pub async fn resolve_config(
     preferred_model: &str,
     preferred_effort: &str,

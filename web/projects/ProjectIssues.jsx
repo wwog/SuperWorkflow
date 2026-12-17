@@ -16,6 +16,10 @@ import { Pagination } from "../shared/Pagination";
 import { IssueDrawer } from "../runs/History";
 import { IssueTaskDrawer } from "./IssueTaskDrawer";
 
+function isResolved(issue) {
+  return String(issue.status || "").toLowerCase() === "resolved";
+}
+
 export function ProjectIssues({ info, source, project }) {
   const { s, open, send, choose, toast } = useApp();
   const [issues, setIssues] = useState({
@@ -190,6 +194,7 @@ export function ProjectIssues({ info, source, project }) {
     workflows[0];
 
   function workflowBlockReason(issue) {
+    if (isResolved(issue)) return "resolved 事项不支持手动运行";
     if (!workflow) {
       return workflows.length
         ? "请选择手动运行工作流"
@@ -461,8 +466,7 @@ export function ProjectIssues({ info, source, project }) {
             <span className="issueActionsHead">操作</span>
           </div>
           {issues.items.map((issue) => {
-            const resolved =
-              String(issue.status || "").toLowerCase() === "resolved";
+            const resolved = isResolved(issue);
             const repaired = issue.repaired_at > 0;
             const runBlocked = workflowBlockReason(issue);
             const rollbackStatus = issue.rollback?.status || "none";
@@ -488,23 +492,25 @@ export function ProjectIssues({ info, source, project }) {
                 </span>
                 <small>{date(issue.modified_at)}</small>
                 <div className="issueActions">
-                  <button
-                    type="button"
-                    className="issueActionRun"
-                    disabled={Boolean(runBlocked) || runningIssue === issue.id}
-                    title={
-                      runBlocked ||
-                      "使用上方所选工作流手动运行此事项"
-                    }
-                    onClick={() => runIssue(issue)}
-                  >
-                    {runningIssue === issue.id ? (
-                      <LoaderCircle size={13} className="spinning" />
-                    ) : (
-                      <Play size={13} fill="currentColor" />
-                    )}
-                    {runningIssue === issue.id ? "启动中" : "手动运行"}
-                  </button>
+                  {!resolved && (
+                    <button
+                      type="button"
+                      className="issueActionRun"
+                      disabled={Boolean(runBlocked) || runningIssue === issue.id}
+                      title={
+                        runBlocked ||
+                        "使用上方所选工作流手动运行此事项"
+                      }
+                      onClick={() => runIssue(issue)}
+                    >
+                      {runningIssue === issue.id ? (
+                        <LoaderCircle size={13} className="spinning" />
+                      ) : (
+                        <Play size={13} fill="currentColor" />
+                      )}
+                      {runningIssue === issue.id ? "启动中" : "手动运行"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={loadingDetail === issue.id}

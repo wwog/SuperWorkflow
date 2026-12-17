@@ -77,6 +77,7 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
         "issues": [],
         "check": Value::Null,
         "prompt": "",
+        "injectPrompt": [],
         "repair": {"status": "idle", "output": ""},
         "bash": {
             "command": "",
@@ -210,6 +211,25 @@ pub fn normalize_bash(raw: &Value) -> Value {
     })
 }
 
+fn normalize_inject_prompt(raw: &[Value]) -> Vec<Value> {
+    raw.iter()
+        .filter_map(|item| {
+            if !item.is_object() {
+                return None;
+            }
+            let prompt = text(&item["prompt"]);
+            if prompt.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "node": text(&item["node"]),
+                "id": text(&item["id"]),
+                "prompt": prompt,
+            }))
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn normalize(
     flow: &Flow,
@@ -220,6 +240,7 @@ pub fn normalize(
     issues: &[Value],
     check: &Value,
     prompt: &str,
+    inject_prompt: &[Value],
     repair_status: &str,
     output: &str,
     bash: &Value,
@@ -253,7 +274,18 @@ pub fn normalize(
     if check.is_object() {
         data["check"] = normalize_check(check);
     }
+    let inject_prompt = normalize_inject_prompt(inject_prompt);
+    let prompt = if prompt.is_empty() {
+        inject_prompt
+            .last()
+            .and_then(|item| item["prompt"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        prompt.to_owned()
+    };
     data["prompt"] = json!(prompt);
+    data["injectPrompt"] = json!(inject_prompt);
     data["repair"] = json!({"status": repair_status, "output": output});
     data["bash"] = normalize_bash(bash);
     data
@@ -393,11 +425,19 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
             }
         }
         "prompt" => {
-            data["prompt"] = json!(if node.text.trim().is_empty() {
+            let value = if node.text.trim().is_empty() {
                 "请在当前项目修复 DEMO-1 缺陷，执行相关测试并报告结果。"
             } else {
                 node.text.trim()
-            });
+            };
+            data["prompt"] = json!(value);
+            if let Some(items) = data["injectPrompt"].as_array_mut() {
+                items.push(json!({
+                    "node": "prompt",
+                    "id": node.id,
+                    "prompt": value,
+                }));
+            }
         }
         "repair" => {
             data["repair"] = json!({
@@ -670,8 +710,15 @@ fn fields() -> Vec<Value> {
         field(
             "prompt",
             "string",
-            "提示词节点生成的修复提示词",
+            "最近一次注入的提示词，或 Agent 最终使用的提示词",
             "请修复 DEMO-1…",
+            "prompt",
+        ),
+        field(
+            "injectPrompt",
+            "PromptInjection[]",
+            "修复提示词节点注入执行链路的提示词列表，后续 Agent 节点会按顺序消费",
+            r#"[{"node":"prompt","id":"节点 ID","prompt":"请修复 DEMO-1…"}]"#,
             "prompt",
         ),
         field(
@@ -845,16 +892,16 @@ pub fn node_doc(kind: &str) -> Value {
         }
         "prompt" => {
             sections.push(json!({
-                "title": "生成可复用提示词",
-                "body": "提示词节点接收归一化问题数据，并把附加要求与问题内容合并。生成的文本保存在 prompt 字段中，可供后续记录、发送或扩展节点使用。",
+                "title": "向执行链路注入提示词",
+                "body": "提示词节点不调用模型，也不需要选择 Agent 工具。它会结合当前问题生成修复提示词，并追加到 injectPrompt 数组；每项包含 node（节点类型）、id（节点标识）和 prompt（提示词内容）。后续 Agent 开发节点会按顺序消费这些提示词，也会同步更新 prompt 字段供记录与发送节点使用。",
                 "examples": []
             }));
-            "写入 prompt 字符串。"
+            "向 injectPrompt 追加一条提示词记录，并更新 prompt 字符串。"
         }
         "repair" => {
             sections.push(json!({
                 "title": "异步开发并在完成后自动续跑",
-                "body": "Agent 在独立 Git worktree 中开发、测试并自动合并，不占用工作流扫描过程。成功后从「完成」分支继续，失败后从「错误」分支继续。非黑名单审批自动通过，命中默认或自定义黑名单时进入待审批；开启 TMM 后同步发送审批卡片。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
+                "body": "可在节点内独立选择 Agent、模型与思考程度；应用中的配置仅作为默认值。Agent 会消费上游修复提示词节点注入到 injectPrompt 的内容，在独立 Git worktree 中开发、测试并自动合并，不占用工作流扫描过程。成功后从「完成」分支继续，失败后从「错误」分支继续。非黑名单审批自动通过，命中默认或自定义黑名单时进入待审批；开启 TMM 后同步发送审批卡片。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
                 "examples": [
                     doc_example("修复记录 Markdown", "markdown", "## {issue.id} {issue.title}\n\n状态：{repair.status}\n\n{repair.output}")
                 ]
@@ -927,6 +974,12 @@ pub fn node_doc(kind: &str) -> Value {
         tips.push("Bash 命令拥有服务端工作目录的进程权限，请只配置可信命令。");
         tips.push("命令超时范围为 1 到 600 秒，默认 60 秒；超时会终止整个进程组。");
         tips.push("命令不会替换 {字段} 模板；请使用 $SW_ISSUE_ID 等环境变量读取上下文。");
+    }
+    if kind == "prompt" {
+        tips.push("提示词会沿当前执行分支传递给后续 Agent 开发节点，不会触发模型调用。");
+    }
+    if kind == "repair" {
+        tips.push("节点内选择优先；未选择时回退到应用中的默认 Agent、模型与思考程度。");
     }
     json!({
         "kind": kind,
@@ -1359,6 +1412,7 @@ mod tests {
             &[bug.clone()],
             &check,
             "修复它",
+            &[],
             "completed",
             "ok",
             &Value::Null,
@@ -1420,6 +1474,9 @@ mod tests {
                     y: 0.,
                     text: String::new(),
                     owner: String::new(),
+                    agent: String::new(),
+                    model: String::new(),
+                    effort: String::new(),
                     policy: graph::NodePolicy::default(),
                     timeout: None,
                     cwd: String::new(),
@@ -1431,6 +1488,9 @@ mod tests {
                     y: 0.,
                     text: String::new(),
                     owner: String::new(),
+                    agent: String::new(),
+                    model: String::new(),
+                    effort: String::new(),
                     policy: graph::NodePolicy::default(),
                     timeout: None,
                     cwd: String::new(),

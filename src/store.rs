@@ -1079,6 +1079,7 @@ fn run_summary(run: &Value) -> Value {
         "trace": run["trace"],
         "cli": run["cli"],
         "model": run["model"],
+        "effort": run["effort"],
         "stepCount": run["steps"].as_array().map_or(0, Vec::len),
         "hasPrompt": run["prompt"].as_str().is_some_and(|value| !value.is_empty()),
         "hasOutput": run["output"].as_str().is_some_and(|value| !value.is_empty()),

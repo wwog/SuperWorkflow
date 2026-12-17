@@ -74,7 +74,7 @@ export function Card({ data, selected }) {
     transition: "状态",
     send: "TMM · 22",
     record: "输出",
-    prompt: "输出",
+    prompt: "注入",
     note: "步骤",
   }[k];
   const conn = (app) => (
@@ -217,7 +217,9 @@ export function Card({ data, selected }) {
                   : brief(n.text || desc)}
               </span>
               {k !== "send" && n.text && (
-                <small className="templateTag">模版</small>
+                <small className="templateTag">
+                  {k === "prompt" ? "提示词" : "模版"}
+                </small>
               )}
             </button>
             {k === "send" && conn("im")}

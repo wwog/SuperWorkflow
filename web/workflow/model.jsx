@@ -27,7 +27,7 @@ const appearance = {
   approval: [UserCheck, "orange", "等待通过或拒绝"],
   bash: [Terminal, "orange", "在指定工作目录中执行自定义命令"],
   repair: [SquareTerminal, "purple", "排队开发、测试并按分支继续"],
-  prompt: [FileCheck2, "purple", "生成可复制的提示词"],
+  prompt: [FileCheck2, "purple", "向后续 Agent 注入修复提示词"],
   note: [StickyNote, "orange", "将说明写入运行记录"],
   transition: [ArrowRightLeft, "mint", "更新看板状态，可同时更改处理人"],
   send: [MessageSquare, "mint", "将工作流消息或上游结果发送到 TMM 会话"],
@@ -234,6 +234,10 @@ function reviewTemplate() {
   };
 }
 export const has = (w, k) => w.graph.nodes.some((n) => n.kind === k);
+export const usesAgentDefaults = (w) =>
+  w.graph.nodes.some(
+    (n) => n.kind === "repair" && (!n.agent || !n.model),
+  );
 export const status = (w) =>
   w.running
     ? "运行中"

@@ -83,6 +83,12 @@ pub struct Node {
     pub text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
     #[serde(default, skip_serializing_if = "NodePolicy::is_empty")]
     pub policy: NodePolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +137,9 @@ impl Graph {
                 y: layout[i][1].as_f64().unwrap_or(y as f64),
                 text: String::new(),
                 owner: String::new(),
+                agent: String::new(),
+                model: String::new(),
+                effort: String::new(),
                 policy: NodePolicy::default(),
                 timeout: None,
                 cwd: String::new(),
@@ -152,6 +161,12 @@ impl Graph {
     }
     pub fn has(&self, k: &str) -> bool {
         self.nodes.iter().any(|n| n.kind == k)
+    }
+    pub fn uses_agent_defaults(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            n.kind == "repair"
+                && (n.agent.trim().is_empty() || n.model.trim().is_empty())
+        })
     }
     pub fn batches_issues(&self) -> Result<bool> {
         // A notification before the scan (or on another branch) must not
@@ -197,6 +212,19 @@ impl Graph {
             ensure!(
                 n.cwd.is_empty() || n.kind == "bash",
                 "仅 Bash 节点可指定工作目录"
+            );
+            ensure!(
+                (n.agent.is_empty() && n.model.is_empty() && n.effort.is_empty())
+                    || n.kind == "repair",
+                "仅 Agent 开发节点可配置 Agent、模型与思考程度"
+            );
+            ensure!(
+                n.agent.is_empty() || n.agent == "codex",
+                "不支持的 Agent 工具"
+            );
+            ensure!(
+                n.agent.len() <= 64 && n.model.len() <= 256 && n.effort.len() <= 32,
+                "Agent、模型或思考程度配置无效"
             );
             if n.kind == "repair" {
                 n.policy.validate()?;
@@ -410,11 +438,18 @@ impl Data {
                         add("未连接 TMM，去连接", "im");
                     }
                 }
-                "repair" | "prompt" => {
-                    if self.apps.get("codex").is_none_or(|b| b.model.is_empty()) {
-                        add("请绑定 Codex CLI 并验证模型", "codex");
+                "repair" => {
+                    let agent = if n.agent.trim().is_empty() {
+                        "codex"
+                    } else {
+                        n.agent.trim()
+                    };
+                    let uses_default =
+                        n.model.trim().is_empty() && self.apps.get(agent).is_none_or(|b| b.model.is_empty());
+                    if uses_default {
+                        add("请选择模型，或在应用中设置默认模型", "edit");
                     }
-                    if n.kind == "repair" && n.policy.tmm_approval {
+                    if n.policy.tmm_approval {
                         let fallback = g
                             .nodes
                             .iter()
