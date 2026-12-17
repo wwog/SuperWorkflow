@@ -34,7 +34,6 @@ select {
 button,
 a,
 .heading,
-.foot,
 .caption,
 .brand,
 header,
@@ -240,7 +239,6 @@ main.hand section {
 }
 .caption svg,
 .connection svg,
-.chip svg,
 .wide svg,
 .back svg {
   width: 16px;
@@ -352,21 +350,6 @@ input[type="time"] {
 .connection svg:last-child {
   margin-left: auto;
 }
-.foot {
-  font-size: 13px;
-  color: #9999a4;
-  margin-top: 16px;
-  gap: 7px;
-}
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #82828f;
-}
-.green {
-  background: #56d8ad;
-}
 .details {
   padding: 12px 0;
   margin: 16px 0;
@@ -451,7 +434,6 @@ b {
   gap: 12px;
   border-radius: 17px;
 }
-.chip,
 .tools,
 .mini {
   position: fixed;
@@ -459,19 +441,10 @@ b {
   background: #1e1e22;
   box-shadow: 0 4px 12px #0002;
 }
-.chip {
-  top: calc(var(--bar) + 20px);
-  height: 36px;
-  padding: 0 12px;
-  font-size: 13px;
-  color: #cdcdd6;
-  border-radius: 10px;
-}
 .left,
 .zoom {
   left: calc(var(--side) + 22px);
 }
-.right,
 .mini {
   right: 22px;
 }
@@ -819,8 +792,7 @@ pre {
   .left {
     left: 9px;
   }
-  .center,
-  .right {
+  .center {
     right: 9px;
   }
   .center button.light {
@@ -830,9 +802,6 @@ pre {
   }
   .tools .icon {
     width: 29px;
-  }
-  .chip {
-    padding: 0 8px;
   }
 }
 .world.compact {
@@ -849,9 +818,6 @@ pre {
 @media (max-width: 650px) {
   .world.compact {
     top: 51%;
-  }
-  .chip {
-    font-size: 12px;
   }
   .toggle {
     display: flex;
@@ -893,7 +859,6 @@ main {
 .react-flow .issueNode {
   width: 298px;
 }
-.react-flow .timerNode,
 .react-flow .conditionNode {
   height: 178px;
 }
@@ -1044,9 +1009,6 @@ textarea {
     top: 0;
   }
   .title {
-    font-size: 12px;
-  }
-  .chip {
     font-size: 12px;
   }
 }
@@ -2569,7 +2531,9 @@ main {
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
-.checkNode .branches b:last-child {
+.checkNode .branches b:last-child,
+.repairNode .branches b:last-child,
+.bashNode .branches b:last-child {
   color: #ff9d9d;
   background: #4a2525;
 }
@@ -3454,6 +3418,63 @@ main {
   font-size: 12px;
 }
 
+.flowBash {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 9px;
+  border: 1px solid #353640;
+  border-radius: 8px;
+  background: #17181c;
+  color: #aaa8b9;
+  font-size: 11px;
+}
+
+.flowBash > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.flowBash > div > span:first-child {
+  color: #858394;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.flowBash code {
+  max-width: 100%;
+  overflow: hidden;
+  color: #ffc071;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flowBash pre {
+  max-height: 180px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #101115;
+  color: #d8d5e5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.flowBash pre.flowBashCommand {
+  max-height: none;
+  color: #ffd08a;
+}
+
+.flowBash .flowBashError pre {
+  color: #ff9d9d;
+}
+
 .flowRoute {
   display: flex;
   align-items: center;
@@ -3704,6 +3725,71 @@ main {
   width: auto;
   margin: 3px 0 0;
   accent-color: var(--accent);
+}
+.bashFields {
+  min-width: 0;
+  border: 0;
+  margin: 0 0 18px;
+  padding: 0;
+}
+.bashFields > h4.sectionHeading {
+  min-height: 24px;
+  margin: 0;
+  color: #c6c5d0;
+}
+.nodeEditorBody textarea.bashCommand {
+  min-height: 168px;
+  padding: 11px 12px;
+  border-color: #3c3b47;
+  background: #15161a;
+  color: #e7e3f4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bashTestRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: end;
+  gap: 12px;
+}
+.bashTestRow label {
+  margin: 0;
+}
+.bashTestRow button {
+  height: 43px;
+  gap: 7px;
+  border: 1px solid #574872;
+  background: var(--accent-soft);
+  color: #d1bdfa;
+  font-size: 13px;
+}
+.bashTestRow button:hover:not(:disabled) {
+  background: #40365a;
+}
+.bashTestResult:not(:empty) {
+  margin-top: 12px;
+  scroll-margin-bottom: 14px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.bashTestResult .bashOutput {
+  padding: 12px;
+  gap: 10px;
+}
+.bashOutputMeta strong.success {
+  color: #65dfbb;
+}
+.bashTestResult .bashOutputMeta {
+  align-items: center;
+  font-size: 12px;
+}
+.bashTestResult .bashOutput pre {
+  max-height: 240px;
+  font-size: 12px;
 }
 
 /* Workflow history and simplified canvas nodes */
@@ -4567,6 +4653,60 @@ main {
   font-size: 11px;
   line-height: 1.55;
   white-space: pre-wrap;
+}
+
+.bashOutput {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #343541;
+  border-radius: 8px;
+  background: #17181d;
+}
+
+.bashOutputMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: #aaa7bd;
+  font-size: 10.5px;
+}
+
+.bashOutputMeta span {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #282933;
+}
+
+.bashOutput > div:not(.bashOutputMeta) {
+  display: grid;
+  gap: 3px;
+}
+
+.bashOutput small {
+  color: #858396;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.bashOutput pre {
+  max-height: 150px;
+  margin: 0;
+  padding: 7px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #101115;
+  color: #d8d6e6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bashOutput .bashStderr pre {
+  color: #ff9b9f;
 }
 
 .tipIssues {

@@ -49,6 +49,29 @@ fn millis() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+fn scan_token(data: &Value) -> Result<&str> {
+    data["token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .context("TMM 未返回访问令牌，原绑定未更改，请重新扫码")
+}
+
+fn with_im_binding(data: &Data, mut binding: Binding) -> Data {
+    // Only the SDK authorization code is single-use. Keep the HTTP token for group queries.
+    binding.secret.clear();
+    let mut next = data.clone();
+    for w in &mut next.works {
+        if w.graph.has("send") {
+            w.pause();
+        }
+    }
+    next.chat_names.clear();
+    next.apps.insert("im".into(), binding);
+    next
+}
+
 pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value> {
     let device = &s.data.device;
     if v["op"] == "qr" {
@@ -88,9 +111,9 @@ pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value
             .any(|w| w.graph.has("send") && (w.running || w.pending.is_some())),
         "请先处理待回复的卡片"
     );
-    let api_token = field(&data, "token")?.to_owned();
+    let api_token = scan_token(&data)?.to_owned();
     let auth = post(dev, device, "getAuth", json!({"token":api_token})).await?;
-    let mut b = Binding {
+    let b = Binding {
         dev,
         tn: device.clone(),
         ak: field(&auth, "ak")?.into(),
@@ -110,24 +133,67 @@ pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value
     if let Some(im) = s.im.take() {
         im.destroy().await;
     }
-    s.im = Some(providers::connect(&b).await?);
-    b.secret.clear();
-    for w in &mut s.data.works {
-        if w.graph.has("send") {
-            w.pause();
-        }
+    let im = providers::connect(&b).await?;
+    let next = with_im_binding(&s.data, b);
+    if let Err(error) = next.persist() {
+        #[cfg(feature = "mailbox")]
+        im.destroy().await;
+        return Err(error.context("TMM 绑定和访问令牌保存失败，请检查本机存储后重新扫码"));
     }
-    s.data.chat_names.clear();
+    s.data = next;
+    s.im = Some(im.clone());
     #[cfg(feature = "mailbox")]
-    if let Some(im) = s.im.clone() {
+    {
         let shared = _shared;
-        let binding = b.clone();
+        let binding = s.data.apps["im"].clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             cards::refresh_chat_names(&shared, &im, &binding).await;
         });
     }
-    s.data.apps.insert("im".into(), b);
-    s.data.persist()?;
     Ok(json!({"status":2}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn missing_token_cannot_replace_a_binding() {
+        for data in [json!({}), json!({"token":null}), json!({"token":"  "})] {
+            assert!(scan_token(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn qr_token_survives_restart_and_rebinding_but_stays_private() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.json");
+        let store = store::Store::memory()?;
+        let mut data = Data::load(json!({"apps":{"im":{"account":"old"}}}), None)?;
+        assert_eq!(
+            data.public(dir.path(), false, &store)["apps"]["im"]["hasApiToken"],
+            false
+        );
+        for token in ["first-private-token", "second-private-token"] {
+            let binding = Binding {
+                account: "me".into(),
+                api_token: scan_token(&json!({"token":token}))?.into(),
+                secret: "single-use-code".into(),
+                ..Default::default()
+            };
+            let next = with_im_binding(&data, binding);
+            next.persist_to(&path)?;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+            data = Data::load(serde_json::from_slice(&fs::read(&path)?)?, None)?;
+            assert_eq!(data.apps["im"].api_token, token);
+            assert!(data.apps["im"].secret.is_empty());
+            let public = data.public(dir.path(), true, &store);
+            assert_eq!(public["apps"]["im"]["hasApiToken"], true);
+            assert!(!public.to_string().contains(token));
+            assert!(public["apps"]["im"].get("api_token").is_none());
+        }
+        Ok(())
+    }
 }

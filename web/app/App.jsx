@@ -9,7 +9,6 @@ import {
   History,
   Activity,
   Play,
-  ChevronRight,
   Pencil,
   Plus,
   Settings,
@@ -24,7 +23,7 @@ import { Logo, Mark, Button } from "../shared/ui";
 import { date } from "../shared/date";
 import { request } from "../shared/request";
 import { effortLabel } from "../shared/effort";
-import { has, status, stateColor } from "../workflow/model";
+import { has } from "../workflow/model";
 import { WorkflowList } from "../workflow/WorkflowList";
 import { Canvas } from "../workflow/Canvas";
 import { scheduled } from "../workflow/schedule";
@@ -444,25 +443,9 @@ export function App() {
           <>
             {!collapsed && <WorkflowList />}
             {w ? (
-              <>
-                <ReactFlowProvider key={w.uid + collapsed}>
-                  <Canvas />
-                </ReactFlowProvider>
-                <button
-                  className="chip right"
-                  onClick={() =>
-                    open(
-                      w.pending || w.running || !w.problem
-                        ? "history"
-                        : "check",
-                    )
-                  }
-                >
-                  <Activity className={stateColor(w)} />
-                  {status(w)}
-                  <ChevronRight />
-                </button>
-              </>
+              <ReactFlowProvider key={w.uid + collapsed}>
+                <Canvas />
+              </ReactFlowProvider>
             ) : (
               <main className="emptyMain">
                 {view === "history" ? (

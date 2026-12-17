@@ -33,6 +33,7 @@ export function ProjectIssues({ info, source, project }) {
   const [syncing, setSyncing] = useState(false);
   const [runningIssue, setRunningIssue] = useState("");
   const [loadingDetail, setLoadingDetail] = useState("");
+  const [listRevision, setListRevision] = useState(0);
   const [issueDrawer, setIssueDrawer] = useState(null);
   const [taskDrawer, setTaskDrawer] = useState(null);
   const [rollbacking, setRollbacking] = useState("");
@@ -72,7 +73,7 @@ export function ProjectIssues({ info, source, project }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [source, project, query, status, page, pageSize, info.syncedAt]);
+  }, [source, project, query, status, page, pageSize, info.syncedAt, listRevision]);
 
   const rollbackPending =
     issues.items.some((item) => item.rollback?.status === "running") ||
@@ -113,7 +114,7 @@ export function ProjectIssues({ info, source, project }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [rollbackPending, source, project, query, status, page, pageSize]);
+  }, [rollbackPending, source, project, query, status, page, pageSize, listRevision]);
 
   const drawerIssue = taskDrawer?.issue;
   const drawerRollbackPending = Boolean(
@@ -162,8 +163,14 @@ export function ProjectIssues({ info, source, project }) {
       const result = await send({ op: "sync_project", source, project });
       if (result?.syncResult) {
         const sync = result.syncResult;
+        if (sync.removed) setListRevision((value) => value + 1);
+        const cleanup = sync.cleanupFailed
+          ? "，删除核验或清理失败，已保留本地记录"
+          : sync.removed
+            ? `，清理已删除缺陷 ${sync.removed} 条`
+            : "";
         toast(
-          `同步完成，已入库 ${sync.total} 条，本次新增 ${sync.inserted} 条、变化事件 ${sync.events} 条`,
+          `同步完成，已入库 ${sync.total} 条，本次新增 ${sync.inserted} 条、变化事件 ${sync.events} 条${cleanup}`,
         );
       }
     } finally {
@@ -236,6 +243,15 @@ export function ProjectIssues({ info, source, project }) {
         project,
         issue: issue.id,
       });
+      if (result.deleted || result.missing) {
+        setListRevision((value) => value + 1);
+        toast(
+          result.deleted
+            ? "该缺陷已在 TAPD 删除，已从本地列表移除"
+            : "该事项已不在本地列表中",
+        );
+        return;
+      }
       setIssueDrawer(result.issue || result);
     } catch (error) {
       toast(error.message);
@@ -383,6 +399,9 @@ export function ProjectIssues({ info, source, project }) {
           }}
         >
           <option value="">全部状态</option>
+          {status && !issues.statuses.some((item) => item.status === status) && (
+            <option value={status}>{status} · 0</option>
+          )}
           {issues.statuses.map((item) => (
             <option key={item.status} value={item.status}>
               {item.status} · {item.count}

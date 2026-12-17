@@ -61,26 +61,31 @@ pub async fn fetch(req: reqwest::RequestBuilder) -> Result<Value> {
     );
     res.json().await.context("事项接口没有返回 JSON")
 }
-fn tapd_bug(body: &Value, project: &str, id: &str) -> Result<Value> {
+pub fn tapd_id_matches(v: &Value, expected: &str) -> bool {
+    v == expected
+        || v.as_u64()
+            .is_some_and(|n| !expected.starts_with('0') && expected.parse::<u64>() == Ok(n))
+}
+
+fn tapd_bug(body: &Value, project: &str, id: &str) -> Result<Option<Value>> {
     ensure!(
         body["status"] == 1 || body["status"] == "1",
         "TAPD 拒绝请求，请检查凭据与工作空间权限"
     );
-    let bug = &body["data"][0]["Bug"];
-    let equal = |v: &Value, s: &str| {
-        v == s
-            || v.as_u64()
-                .is_some_and(|n| !s.starts_with('0') && s.parse::<u64>() == Ok(n))
+    let rows = body["data"].as_array().context("TAPD 缺陷详情格式无效")?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
     };
+    let bug = &row["Bug"];
     ensure!(
-        equal(&bug["id"], id) && equal(&bug["workspace_id"], project),
-        "未找到此项目的指定缺陷或没有访问权限"
+        tapd_id_matches(&bug["id"], id) && tapd_id_matches(&bug["workspace_id"], project),
+        "TAPD 缺陷编号或项目不匹配"
     );
-    Ok(
+    Ok(Some(
         json!({"source":"tapd","project":project,"id":id,"url":format!("https://www.tapd.cn/tapd_fe/{project}/bug/detail/{id}"),"priority":bug["priority"],"severity":bug["severity"],"reporter":bug["reporter"],"assets":[],"issueId":id,"created":bug["created"],"description":bug["description"],"title":bug["title"],"status":bug["status"],"modified":bug["modified"],"owner":bug["current_owner"]}),
-    )
+    ))
 }
-pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result<Value> {
+pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result<Option<Value>> {
     if source == "tapd" {
         let body = fetch(request("https://api.tapd.cn/bugs".into(), b)?.query(&[
             ("workspace_id", project),
@@ -100,9 +105,9 @@ pub async fn issue(source: &str, b: &Binding, project: &str, id: &str) -> Result
             body["key"] == id && f["project"]["key"] == project,
             "Jira 事项与项目不匹配"
         );
-        Ok(
+        Ok(Some(
             json!({"source":"jira","project":project,"id":id,"url":format!("{}/browse/{id}",https(&b.url)?),"priority":f["priority"]["name"],"severity":null,"reporter":f["reporter"]["displayName"],"assets":f["attachment"].as_array().into_iter().flatten().map(|x|&x["filename"]).collect::<Vec<_>>(),"issueId":id,"created":f["created"],"description":f["description"],"title":f["summary"],"status":f["status"]["name"],"modified":f["updated"],"owner":f["assignee"]["displayName"]}),
-        )
+        ))
     }
 }
 
@@ -401,12 +406,21 @@ mod tests {
     fn exact_match() {
         let v = json!({"status":1,"data":[{"Bug":{"id":1145336192001011673u64,"workspace_id":"45336192","title":"test"}}]});
         assert_eq!(
-            tapd_bug(&v, "45336192", "1145336192001011673").unwrap()["title"],
+            tapd_bug(&v, "45336192", "1145336192001011673")
+                .unwrap()
+                .unwrap()["title"],
             "test"
         );
         assert!(tapd_bug(&v, "45336193", "1145336192001011673").is_err());
         assert!(tapd_bug(&v, "45336192", "1145336192001011672").is_err());
         assert!(tapd_bug(&json!({"status":0}), "1", "2").is_err());
+        assert!(tapd_bug(&json!({"status":0,"data":[]}), "1", "2").is_err());
+        assert!(tapd_bug(&json!({"status":1,"data":null}), "1", "2").is_err());
+        assert!(
+            tapd_bug(&json!({"status":"1","data":[]}), "1", "2")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

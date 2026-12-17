@@ -56,6 +56,39 @@ function DeltaTags({ delta }) {
   );
 }
 
+function BashResult({ result }) {
+  if (!result || !["success", "error"].includes(result.status)) return null;
+  return (
+    <div className="flowBash">
+      <div>
+        <span>工作目录</span>
+        <code>{result.cwd || "—"}</code>
+      </div>
+      <div>
+        <span>退出码</span>
+        <code>
+          {result.timedOut ? "超时" : result.exitCode ?? "未返回"}
+        </code>
+        <span>耗时 {result.durationMs ?? 0} ms</span>
+        {result.truncated && <span>输出已截断</span>}
+      </div>
+      {result.command && <pre className="flowBashCommand">$ {result.command}</pre>}
+      {result.stdout && (
+        <div>
+          <span>stdout</span>
+          <pre>{result.stdout}</pre>
+        </div>
+      )}
+      {result.stderr && (
+        <div className="flowBashError">
+          <span>stderr</span>
+          <pre>{result.stderr}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FlowStep({ step, index }) {
   const [open, setOpen] = useState(false);
   const state = step.status || "success";
@@ -71,6 +104,10 @@ function FlowStep({ step, index }) {
       ? step.branch === "no"
         ? "错误分支"
         : "完成分支"
+      : step.kind === "bash"
+        ? step.branch === "no"
+          ? "失败分支"
+          : "成功分支"
       : branches[step.branch] || step.branch
     : state === "skip" || state === "error"
       ? "已中止"
@@ -93,6 +130,7 @@ function FlowStep({ step, index }) {
       {open && (
         <div className="flowStepBody">
           {step.message && <p className="flowMessage">{step.message}</p>}
+          {step.kind === "bash" && <BashResult result={step.output?.bash} />}
           <div className="flowRoute">
             <span>
               <Database size={14} />

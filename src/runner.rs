@@ -29,6 +29,8 @@ pub struct Job {
     agent_run_id: String,
     #[serde(default)]
     dispatch: Option<AgentDispatch>,
+    #[serde(default)]
+    bash: Value,
 }
 impl Job {
     fn refresh_data(&mut self, flow: &Flow) {
@@ -52,6 +54,7 @@ impl Job {
             &self.prompt,
             status,
             &self.output,
+            &self.bash,
         );
         if !self.agent_run_id.is_empty() {
             self.data["repair"]["runId"] = json!(self.agent_run_id);
@@ -648,9 +651,7 @@ async fn execute(
                     j.cursor = w.graph.next(gate, "yes");
                     j.trace.push("合并关卡已由 Agent 队列处理".into());
                 }
-                if outcome.status == "success" {
-                    next_id = j.cursor.clone();
-                }
+                next_id = j.cursor.clone();
             }
             Ok(outcome) if matches!(outcome.status, "pending" | "pending_agent") => {
                 next_id = w.graph.next(&id, outcome.port).or_else(|| {
@@ -723,7 +724,7 @@ async fn execute_node(
         "issue" => {
             let b = &cfg.apps[&f.source];
             if let Some(issue_id) = j.manual.clone() {
-                let bug = providers::issue(&f.source, b, &f.project, &issue_id).await?;
+                let bug = boards::issue(db, &f.source, b, &f.project, &issue_id).await?;
                 j.issue = issue_id;
                 f.id = j.issue.clone();
                 j.event = "手动运行".into();
@@ -734,7 +735,7 @@ async fn execute_node(
                 j.trace.push(format!("{} · {}", j.event, msg.as_str()));
             } else {
                 let batch = w.graph.has("send")
-                    && !["transition", "repair", "approval", "prompt"]
+                    && !["transition", "repair", "approval", "prompt", "bash"]
                         .iter()
                         .any(|k| w.graph.has(k));
                 let limit = if batch { 10 } else { 1 };
@@ -755,8 +756,12 @@ async fn execute_node(
                 let mut selected = vec![];
                 let mut owner_skipped = 0;
                 for matched in scan.selected {
-                    let bug =
-                        providers::issue(&f.source, b, &f.project, &matched.event.issue_id).await?;
+                    let Some(bug) =
+                        boards::lookup_issue(db, &f.source, b, &f.project, &matched.event.issue_id)
+                            .await?
+                    else {
+                        continue;
+                    };
                     if !providers::owner_matches(&bug["owner"], &accounts) {
                         owner_skipped += 1;
                         continue;
@@ -969,7 +974,7 @@ async fn execute_node(
             let path = cfg.bound(f, root)?;
             if j.trace.iter().any(|x| x == "审批通过") {
                 ensure!(
-                    providers::issue(&f.source, &cfg.apps[&f.source], &f.project, &f.id).await?
+                    boards::issue(db, &f.source, &cfg.apps[&f.source], &f.project, &f.id).await?
                         == j.bug,
                     "审批期间缺陷已变化，请重新运行"
                 );
@@ -1064,7 +1069,7 @@ async fn execute_node(
             let target = n.text.trim();
             let owner = n.owner.trim();
             let updated =
-                boards::transition(f, &cfg.apps[&f.source], &j.bug, target, owner).await?;
+                boards::transition(db, f, &cfg.apps[&f.source], &j.bug, target, owner).await?;
             db.update_issue_status(&f.source, &f.project, &f.id, target, now())?;
             j.bug = updated;
             j.bugs = vec![j.bug.clone()];
@@ -1080,6 +1085,94 @@ async fn execute_node(
         "prompt" => {
             j.prompt = prompt(f, &j.bug, &n.text);
             "生成提示词"
+        }
+        "bash" => {
+            let cwd = cfg.command_directory(f, root, &n.cwd)?;
+            let timeout = n.timeout.unwrap_or(bash::DEFAULT_TIMEOUT_SECS);
+            let envs = bash_envs(f, j, &n.id);
+            let result = match bash::run(&n.text, &cwd, timeout, &envs).await {
+                Ok(result) => result,
+                Err(error) => {
+                    j.bash = json!({
+                        "command": n.text,
+                        "cwd": cwd,
+                        "status": "error",
+                        "exitCode": null,
+                        "stdout": "",
+                        "stderr": error.to_string(),
+                        "durationMs": 0,
+                        "timedOut": false,
+                        "truncated": false,
+                    });
+                    j.refresh_data(f);
+                    *msg = format!("Bash 命令启动失败：{error}");
+                    j.trace.push(msg.clone());
+                    if w.graph.next(&n.id, "no").is_none() {
+                        return Ok(NodeOutcome {
+                            port: "no",
+                            status: "error",
+                            label: "",
+                            stop: true,
+                        });
+                    }
+                    return Ok(NodeOutcome {
+                        port: "no",
+                        status: "error",
+                        label: "Bash 启动失败",
+                        stop: false,
+                    });
+                }
+            };
+            j.bash = result.output(&n.text, &cwd);
+            j.refresh_data(f);
+            if result.success() {
+                let output = command_summary(&result.stdout, 160);
+                *msg = if output.is_empty() {
+                    "Bash 命令执行成功".into()
+                } else {
+                    format!("Bash 命令执行成功 · {output}")
+                };
+                j.trace.push(msg.clone());
+                return Ok(NodeOutcome {
+                    port: "yes",
+                    status: "success",
+                    label: "Bash 成功",
+                    stop: false,
+                });
+            }
+            *msg = if result.timed_out {
+                format!("Bash 命令执行超时（{timeout} 秒）")
+            } else {
+                let detail = command_summary(
+                    if result.stderr.trim().is_empty() {
+                        &result.stdout
+                    } else {
+                        &result.stderr
+                    },
+                    160,
+                );
+                let code = result
+                    .exit_code
+                    .map(|code| format!("退出码 {code}"))
+                    .unwrap_or_else(|| "进程被终止".into());
+                if detail.is_empty() {
+                    format!("Bash 命令执行失败（{code}）")
+                } else {
+                    format!("Bash 命令执行失败（{code}）· {detail}")
+                }
+            };
+            j.trace.push(msg.clone());
+            let has_failure_branch = w.graph.next(&n.id, "no").is_some();
+            return Ok(NodeOutcome {
+                port: "no",
+                status: "error",
+                label: if has_failure_branch {
+                    "Bash 失败"
+                } else {
+                    ""
+                },
+                stop: !has_failure_branch,
+            });
         }
         "note" => {
             j.trace
@@ -1110,6 +1203,78 @@ async fn execute_node(
         stop: false,
     })
 }
+fn command_summary(value: &str, max: usize) -> String {
+    let line = value
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if line.chars().count() <= max {
+        line.to_owned()
+    } else {
+        line.chars().take(max.saturating_sub(1)).collect::<String>() + "…"
+    }
+}
+
+pub async fn test_bash(state: Shared, v: &Value) -> Result<Value> {
+    let command = field(v, "command")?;
+    ensure!(!command.trim().is_empty(), "请填写要执行的 Bash 命令");
+    ensure!(
+        command.len() < 8000 && !command.contains('\0'),
+        "Bash 命令过长或包含无效字符"
+    );
+    let timeout = v["timeout"]
+        .as_u64()
+        .filter(|seconds| (1..=bash::MAX_TIMEOUT_SECS).contains(seconds))
+        .context("超时时间需为 1 到 600 秒")?;
+    let (cwd, envs) = {
+        let s = state.lock().await;
+        let work = &s.data.works[s.data.index(v)?];
+        let node = work.graph.node(field(v, "nodeId")?)?;
+        ensure!(node.kind == "bash", "请选择 Bash 节点");
+        ensure!(
+            v["revision"] == work.revision,
+            "工作流已更新，请重新打开节点"
+        );
+        let cwd = s
+            .data
+            .command_directory(&work.flow, &s.root, field(v, "cwd")?)?;
+        let job = Job {
+            task_id: uid(),
+            event: "测试运行".into(),
+            ..Default::default()
+        };
+        (cwd, bash_envs(&work.flow, &job, &node.id))
+    };
+    let result = bash::run(command, &cwd, timeout, &envs)
+        .await
+        .map_err(|error| anyhow::anyhow!("Bash 命令启动失败：{error}"))?;
+    Ok(result.output(command, &cwd))
+}
+
+fn bash_envs(f: &Flow, j: &Job, node_id: &str) -> Vec<(&'static str, String)> {
+    let clean = |value: &str| {
+        value
+            .replace('\0', "")
+            .chars()
+            .take(4096)
+            .collect::<String>()
+    };
+    let env_value = |value: &Value| clean(value.as_str().unwrap_or(""));
+    vec![
+        ("SW_WORKFLOW_NAME", clean(&f.name)),
+        ("SW_WORKFLOW_SOURCE", clean(&f.source)),
+        ("SW_WORKFLOW_PROJECT", clean(&f.project)),
+        ("SW_TASK_ID", clean(&j.task_id)),
+        ("SW_EVENT", clean(&j.event)),
+        ("SW_ISSUE_ID", clean(&j.issue)),
+        ("SW_ISSUE_TITLE", env_value(&j.bug["title"])),
+        ("SW_ISSUE_STATUS", env_value(&j.bug["status"])),
+        ("SW_ISSUE_URL", env_value(&j.bug["url"])),
+        ("SW_BASH_NODE_ID", clean(node_id)),
+    ]
+}
+
 fn prompt(f: &Flow, bug: &Value, text: &str) -> String {
     let details = bug.to_string().chars().take(24000).collect::<String>();
     format!(
@@ -1278,6 +1443,169 @@ mod tests {
                 .iter()
                 .any(|path| path == "check")
         );
+    }
+
+    #[tokio::test]
+    async fn bash_node_executes_in_project_and_exposes_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0},
+                {"id":"sh","kind":"bash","x":200,"y":0,
+                 "text":"printf '%s|%s|%s' \"$SW_ISSUE_ID\" \"$SW_ISSUE_TITLE\" \"$(basename \"$PWD\")\"",
+                 "timeout":10},
+                {"id":"ok","kind":"record","x":400,"y":-60,"text":"ok: {bash.stdout}"},
+                {"id":"bad","kind":"record","x":400,"y":80,"text":"bad: {bash.stderr}"}
+            ],
+            "edges": [
+                {"source":"t","target":"sh","port":"out"},
+                {"source":"sh","target":"ok","port":"yes"},
+                {"source":"sh","target":"bad","port":"no"}
+            ]
+        }))
+        .unwrap();
+        graph.validate(true).unwrap();
+        let flow = Flow {
+            name: "Bash 测试".into(),
+            source: "tapd".into(),
+            project: "123".into(),
+            ..Default::default()
+        };
+        let mut data = Data::default();
+        data.projects
+            .insert("tapd/123".into(), repo.to_string_lossy().into());
+        let mut work = Work {
+            uid: "bash-flow".into(),
+            flow,
+            graph,
+            ..Default::default()
+        };
+        let mut job = Job {
+            task_id: "task-bash".into(),
+            cursor: Some("t".into()),
+            issue: "bug-1".into(),
+            event: "手动运行".into(),
+            bug: json!({"id":"bug-1","title":"示例","status":"new","url":"https://example.test"}),
+            ..Default::default()
+        };
+        let db = store::Store::memory().unwrap();
+        let result = execute(&mut work, &data, &root, &mut job, None, None, &db)
+            .await
+            .unwrap();
+        assert_eq!(result.0, "hit");
+        assert_eq!(job.bash["status"], "success");
+        assert_eq!(job.bash["exitCode"], 0);
+        assert_eq!(job.bash["stdout"], "bug-1|示例|repo");
+        assert_eq!(job.bash["cwd"], repo.to_string_lossy().as_ref());
+        assert_eq!(job.steps[1]["kind"], "bash");
+        assert_eq!(job.steps[1]["status"], "success");
+        assert_eq!(job.steps[1]["branch"], "yes");
+        assert_eq!(job.steps[1]["nextNodeId"], "ok");
+        assert_eq!(job.steps[1]["output"]["bash"]["exitCode"], 0);
+        assert!(
+            job.steps[1]["delta"]["changed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|path| path == "bash.status")
+        );
+
+        let custom = root.join("custom dir");
+        fs::create_dir(&custom).unwrap();
+        work.graph.nodes[1].cwd = custom.to_string_lossy().into_owned();
+        let mut next = Job {
+            cursor: Some("t".into()),
+            ..Default::default()
+        };
+        execute(&mut work, &data, &root, &mut next, None, None, &db)
+            .await
+            .unwrap();
+        assert_eq!(next.bash["cwd"], json!(custom));
+        assert_eq!(next.bash["stdout"], "||custom dir");
+    }
+
+    #[tokio::test]
+    async fn bash_failure_routes_to_failure_branch_or_ends_with_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0},
+                {"id":"sh","kind":"bash","x":200,"y":0,
+                 "text":"printf 'boom' >&2; exit 9","timeout":10},
+                {"id":"ok","kind":"record","x":400,"y":-60,"text":"ok"},
+                {"id":"bad","kind":"record","x":400,"y":80,"text":"handled"}
+            ],
+            "edges": [
+                {"source":"t","target":"sh","port":"out"},
+                {"source":"sh","target":"ok","port":"yes"},
+                {"source":"sh","target":"bad","port":"no"}
+            ]
+        }))
+        .unwrap();
+        graph.validate(true).unwrap();
+        let mut work = Work {
+            uid: "bash-failure".into(),
+            flow: Flow::default(),
+            graph,
+            ..Default::default()
+        };
+        let mut job = Job {
+            task_id: "task-bash-failure".into(),
+            cursor: Some("t".into()),
+            ..Default::default()
+        };
+        let db = store::Store::memory().unwrap();
+        assert_eq!(
+            execute(
+                &mut work,
+                &Data::default(),
+                &root,
+                &mut job,
+                None,
+                None,
+                &db
+            )
+            .await
+            .unwrap()
+            .0,
+            "hit"
+        );
+        assert_eq!(job.bash["status"], "error");
+        assert_eq!(job.bash["exitCode"], 9);
+        assert_eq!(job.bash["stderr"], "boom");
+        assert_eq!(job.steps[1]["status"], "error");
+        assert_eq!(job.steps[1]["branch"], "no");
+        assert_eq!(job.steps[1]["nextNodeId"], "bad");
+        assert_eq!(job.trace.last().unwrap(), "记录结果");
+
+        work.graph.edges.retain(|edge| edge.source != "sh" || edge.port != "no");
+        work.graph.edges.retain(|edge| edge.target != "bad");
+        work.graph.nodes.retain(|node| node.id != "bad");
+        work.graph.validate(true).unwrap();
+        let mut failed = Job {
+            task_id: "task-bash-failure".into(),
+            cursor: Some("t".into()),
+            ..Default::default()
+        };
+        let (status, message) = execute(
+            &mut work,
+            &Data::default(),
+            &root,
+            &mut failed,
+            None,
+            None,
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, "error");
+        assert!(message.contains("退出码 9"));
+        assert_eq!(failed.steps[1]["status"], "error");
+        assert_eq!(failed.steps[1]["nextNodeId"], Value::Null);
     }
 
     #[test]

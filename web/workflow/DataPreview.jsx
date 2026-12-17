@@ -99,7 +99,10 @@ export function DataPreview({ info, scenario, onScenario }) {
     );
   }
 
-  const hasCheck = inputs.data?.check != null || outputs.data?.check != null;
+  const hasScenario =
+    inputs.data?.check != null ||
+    outputs.data?.check != null ||
+    info.node?.kind === "bash";
   const tabs = [
     { value: "fields", label: "字段", count: inputs.fields?.length },
   ];
@@ -138,10 +141,12 @@ export function DataPreview({ info, scenario, onScenario }) {
         <span className="dataToggle" aria-hidden="true" />
       </summary>
       <div className="dataBody">
-        {hasCheck && onScenario && (
+        {hasScenario && onScenario && (
           <Segmented
             compact
-            label="自检示例状态"
+            label={
+              info.node?.kind === "check" ? "自检示例状态" : "结果示例"
+            }
             value={scenario === "failure" ? "failure" : "success"}
             onChange={onScenario}
             options={[

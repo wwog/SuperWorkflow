@@ -116,18 +116,31 @@ async fn im_items(data: &Data, online: bool) -> Vec<Value> {
             "im",
         )];
     };
-    let mut errors = Vec::new();
     if !online {
-        errors.push("SDK 未在线，请重新扫码连接".to_owned());
+        return vec![item(
+            "im",
+            "TMM IM",
+            false,
+            "SDK 未连接，请检查 IM 连接",
+            "im",
+        )];
     }
-    if let Err(error) = cards::probe_tmm_token(binding).await {
-        errors.push(error.to_string());
-    }
-    if errors.is_empty() {
-        vec![item("im", "TMM IM", true, "在线，访问令牌有效", "im")]
+    // The SDK restores its own session. The HTTP token only enables group lookups.
+    let groups = if binding.api_token.trim().is_empty() {
+        "未保存 HTTP 令牌，如需查询群名和成员可重新扫码".to_owned()
     } else {
-        vec![item("im", "TMM IM", false, &errors.join("；"), "im")]
-    }
+        match cards::probe_tmm_token(binding).await {
+            Ok(()) => "群信息接口可用".to_owned(),
+            Err(error) => format!("群信息查询受限，{error}"),
+        }
+    };
+    vec![item(
+        "im",
+        "TMM IM",
+        true,
+        &format!("SDK 已连接，{groups}"),
+        "im",
+    )]
 }
 
 async fn agent_items(data: &Data) -> Vec<Value> {
@@ -259,6 +272,21 @@ pub fn bug(report: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_im_session_does_not_need_group_api_token() {
+        let mut data = Data::default();
+        data.apps.insert("im".into(), Binding::default());
+        let online = im_items(&data, true).await;
+        assert_eq!(online[0]["ok"], true);
+        assert!(
+            online[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("未保存 HTTP 令牌")
+        );
+        assert_eq!(im_items(&data, false).await[0]["ok"], false);
+    }
 
     #[tokio::test]
     async fn missing_suite_reports_every_required_category() {

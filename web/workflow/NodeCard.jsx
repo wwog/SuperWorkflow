@@ -11,8 +11,7 @@ import { Handle, Position } from "@xyflow/react";
 import { modes } from "../app/navigation";
 import { useApp } from "../app/context";
 import { Mark } from "../shared/ui";
-import { date } from "../shared/date";
-import { specs, status } from "./model";
+import { specs } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
 import { readCard } from "../cards/model";
@@ -58,6 +57,7 @@ export function Card({ data, selected }) {
     check: "自检",
     approval: "审批",
     repair: "Agent",
+    bash: "命令",
     transition: "状态",
     send: "TMM · 22",
     record: "输出",
@@ -119,26 +119,13 @@ export function Card({ data, selected }) {
       {historyMode ? (
         <RunNodeSummary steps={historySteps} />
       ) : k === "timer" ? (
-        <>
-          <button className="inset nodrag" onClick={edit}>
-            <Clock3 size={16} />
-            <span className="modelName" title={timer(f)}>
-              {timer(f)}
-            </span>
-            <ChevronDown size={15} />
-          </button>
-          <div className="foot">
-            <span className={"dot " + (w.enabled ? "green" : "")} />
-            {w.enabled
-              ? "下次 " +
-                (f.schedule
-                  ? date(w.next)
-                      .replace(/^\d+\//, "")
-                      .slice(0, -3)
-                  : date(w.next).split(" ").pop())
-              : status(w)}
-          </div>
-        </>
+        <button className="inset nodrag" onClick={edit}>
+          <Clock3 size={16} />
+          <span className="modelName" title={timer(f)}>
+            {timer(f)}
+          </span>
+          <ChevronDown size={15} />
+        </button>
       ) : k === "issue" ? (
         <>
           <div className="details">
@@ -195,6 +182,16 @@ export function Card({ data, selected }) {
           {n.policy?.tmm_approval && (
             <small className="nodePolicyHint">审批接入 TMM</small>
           )}
+        </>
+      ) : k === "bash" ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text.trim() ? "$ " + brief(n.text) : "填写 Bash 命令"}
+          </button>
+          <div className="branches">
+            <b>成功</b>
+            <b>失败</b>
+          </div>
         </>
       ) : k === "condition" ? (
         <>
@@ -280,7 +277,10 @@ export function Card({ data, selected }) {
           }
         />
       )}
-      {k === "condition" || k === "check" || k === "repair" ? (
+      {k === "condition" ||
+      k === "check" ||
+      k === "repair" ||
+      k === "bash" ? (
         <>
           <Handle
             type="source"
@@ -295,7 +295,9 @@ export function Card({ data, selected }) {
             style={{
               top: 126,
               borderColor:
-                k === "check" || k === "repair" ? "#e06c75" : "#9898a3",
+                k === "check" || k === "repair" || k === "bash"
+                  ? "#e06c75"
+                  : "#9898a3",
             }}
           />
         </>

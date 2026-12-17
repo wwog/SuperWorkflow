@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { ChevronRight, Folder, ArrowUp, FolderOpen } from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
-export function Directory({ path, set }) {
+export function Directory({ path, set, label = "服务端目录", onReset }) {
   const { s } = useApp();
   const ref = useRef();
   const [dir, show] = useState(null);
@@ -21,7 +21,14 @@ export function Directory({ path, set }) {
   }
   return (
     <>
-      <h4>服务端目录</h4>
+      <h4 className="sectionHeading">
+        {label}
+        {onReset && (
+          <button type="button" onClick={onReset}>
+            恢复默认
+          </button>
+        )}
+      </h4>
       <button
         type="button"
         className="wide pathButton"

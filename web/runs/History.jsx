@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../app/context";
 import { date } from "../shared/date";
+import { BashOutput } from "../shared/BashOutput";
 import { useCanvas } from "../workflow/canvasContext";
 
 const AGENT_RUN_ID =
@@ -128,6 +129,9 @@ export function branchLabel(step) {
   if (step.kind === "repair") {
     return branch === "no" ? "错误分支" : "完成分支";
   }
+  if (step.kind === "bash") {
+    return branch === "no" ? "失败分支" : "成功分支";
+  }
   if (step.kind === "check") {
     return branch === "no" ? "异常分支" : "通过分支";
   }
@@ -185,6 +189,22 @@ export function stepSummary(step) {
         text = message || "Agent 开发";
       }
       break;
+    case "bash": {
+      const bash = step?.output?.bash || {};
+      const output =
+        step?.status === "error"
+          ? bash.stderr || bash.stdout
+          : bash.stdout || bash.stderr;
+      text =
+        message ||
+        output ||
+        (bash.timedOut
+          ? "Bash 命令执行超时"
+          : bash.exitCode === 0
+            ? "Bash 命令执行成功"
+            : "Bash 命令执行失败");
+      break;
+    }
     case "record":
     case "note":
       text = message || "记录结果";
@@ -329,6 +349,7 @@ function StepTip({ step }) {
       {step?.message && (step?.kind !== "issue" || !issues.length) && (
         <pre className="tipMessage">{plainText(step.message)}</pre>
       )}
+      {step?.kind === "bash" && <BashOutput result={step.output?.bash} />}
       {repair?.output &&
         step?.kind !== "record" &&
         !String(step?.message || "").includes(repair.output) && (

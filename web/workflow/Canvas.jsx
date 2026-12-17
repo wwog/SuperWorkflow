@@ -296,7 +296,8 @@ export function Canvas() {
           ? "#56c9ad"
           : e.port === "no"
             ? g.nodes.find((n) => n.id === e.source)?.kind === "check" ||
-              g.nodes.find((n) => n.id === e.source)?.kind === "repair"
+              g.nodes.find((n) => n.id === e.source)?.kind === "repair" ||
+              g.nodes.find((n) => n.id === e.source)?.kind === "bash"
               ? "#d97b7b"
               : "#8a8b99"
             : "#a38af8";
@@ -512,6 +513,7 @@ export function Canvas() {
                   check: "#c08a48",
                   record: "#4aa68b",
                   repair: "#907ad3",
+                  bash: "#c08a48",
                 })[n.data.node.kind] || "#676974"
               }
               maskColor="#0005"

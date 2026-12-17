@@ -1,4 +1,5 @@
 mod access;
+mod bash;
 mod providers;
 mod ssh;
 use anyhow::{Context, Result, bail, ensure};
@@ -287,20 +288,19 @@ impl Data {
         if cfg!(test) {
             return Ok(());
         }
-        let tmp = ".superworkflow/state.tmp";
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(tmp)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()?;
-        fs::rename(tmp, DB)?;
-        Ok(())
+        self.persist_to(Path::new(DB))
+    }
+    fn persist_to(&self, path: &Path) -> Result<()> {
+        write_private(path, &serde_json::to_vec(self)?)
     }
     fn public(&self, root: &Path, online: bool, store: &store::Store) -> Value {
-        let apps=self.apps.iter().map(|(k,b)|(k,json!({"info":b.info,"model":b.model,"effort":b.effort,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev}))).collect::<BTreeMap<_,_>>();
+        let apps = self.apps.iter().map(|(k, b)| {
+            let mut app = json!({"info":b.info,"model":b.model,"effort":b.effort,"account":b.account,"url":b.url,"ak":b.ak,"tn":b.tn,"dev":b.dev});
+            if k == "im" {
+                app["hasApiToken"] = json!(!b.api_token.trim().is_empty());
+            }
+            (k, app)
+        }).collect::<BTreeMap<_, _>>();
         let projects = self
             .projects
             .iter()
@@ -381,6 +381,9 @@ impl Data {
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
+            for node in w.graph.nodes.iter_mut().filter(|node| node.kind == "send") {
+                cards::upgrade_repair(&mut node.text);
+            }
             let old = if raw["works"][i].is_null() {
                 &raw["flow"]
             } else {
@@ -437,6 +440,21 @@ impl Data {
             .context("请为看板项目选择服务端目录")?;
         ensure!(directory(root, path)? == *path, "目录已变化，请重新选择");
         Ok(path.clone())
+    }
+    fn command_directory(&self, f: &Flow, root: &Path, cwd: &str) -> Result<PathBuf> {
+        let path = if !cwd.is_empty() {
+            cwd
+        } else if let Ok(project_key) = key(&f.source, &f.project)
+            && let Some(bound) = self.projects.get(&project_key)
+        {
+            bound
+        } else {
+            ensure!(root.is_dir(), "服务端工作目录不存在");
+            return Ok(root.to_path_buf());
+        };
+        let real = directory(root, path)?;
+        ensure!(real == path, "工作目录已变化，请重新选择");
+        Ok(PathBuf::from(real))
     }
     fn check(&self, w: &Work, root: &Path) -> Result<()> {
         w.graph.validate(true)?;
@@ -606,6 +624,13 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 created || v["revision"] == old.revision,
                 "配置已更新，请重新加载后再编辑"
             );
+            for node in &g.nodes {
+                if !node.cwd.is_empty()
+                    && !old.graph.node(&node.id).is_ok_and(|n| n.cwd == node.cwd)
+                {
+                    d.command_directory(&f, &s.root, &node.cwd)?;
+                }
+            }
             let target = (&f.source, &f.project) != (&old.flow.source, &old.flow.project);
             if target && !f.project.is_empty() {
                 d.bound(&f, &s.root)?;
@@ -614,7 +639,17 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let shape = |g: &Graph| {
                 g.nodes
                     .iter()
-                    .map(|n| (&n.id, &n.kind, &n.text, &n.owner, &n.policy))
+                    .map(|n| {
+                        (
+                            &n.id,
+                            &n.kind,
+                            &n.text,
+                            &n.owner,
+                            &n.policy,
+                            n.timeout,
+                            &n.cwd,
+                        )
+                    })
                     .map(|n| json!(n))
                     .collect::<Vec<_>>()
             };
@@ -944,8 +979,11 @@ fn rollback_prompt(
 }
 
 async fn route(state: Shared, v: Value) -> Result<Value> {
-    let mut s = state.lock().await;
     let op = field(&v, "op")?;
+    if op == "bash_test" {
+        return runner::test_bash(state, &v).await;
+    }
+    let mut s = state.lock().await;
     let announce_cache_reset = op == "state" && s.cache_reset;
     match op {
         "runtime_card" => {
@@ -1089,10 +1127,22 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 ..Default::default()
             };
             let rows = boards::list(&flow, &binding).await?;
-            let result = store.sync_project(&source, &project, &rows, now())?;
+            let mut result = store.sync_project(&source, &project, &rows, now())?;
+            let mut removed = 0;
+            let mut cleanup_failed = false;
+            if source == "tapd" {
+                let missing = store.missing_tapd_issues(&project, &rows)?;
+                match boards::clean_missing(&store, &binding, &project, &missing).await {
+                    Ok(count) => removed = count,
+                    Err(_) => cleanup_failed = true,
+                }
+                result.total = store.sync_state(&source, &project)?.total_issues as usize;
+            }
             let s = state.lock().await;
             let mut response = s.data.public(&s.root, s.im.is_some(), &s.store);
             response["syncResult"] = json!(result);
+            response["syncResult"]["removed"] = json!(removed);
+            response["syncResult"]["cleanupFailed"] = json!(cleanup_failed);
             return Ok(response);
         }
         "issues" => {
@@ -1141,18 +1191,22 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 s.data.projects.contains_key(&key(&source, &project)?),
                 "请先绑定项目"
             );
-            let local = s
-                .store
-                .get_issue(&source, &project, &issue_id)?
-                .context("项目中没有找到该事项，请先同步项目")?;
+            let Some(local) = s.store.get_issue(&source, &project, &issue_id)? else {
+                return Ok(json!({"missing":true}));
+            };
             let binding = s
                 .data
                 .apps
                 .get(&source)
                 .cloned()
                 .context("请先连接事项来源")?;
+            let store = s.store.clone();
             drop(s);
-            let bug = providers::issue(&source, &binding, &project, &issue_id).await?;
+            let Some(bug) =
+                boards::lookup_issue(&store, &source, &binding, &project, &issue_id).await?
+            else {
+                return Ok(json!({"deleted":true}));
+            };
             return Ok(json!({"issue": bug, "local": local}));
         }
         "issue_task" => {
@@ -1531,6 +1585,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 "",
                 "idle",
                 "",
+                &Value::Null,
             );
             let wait = cards::send(&im, model, &data, &id)
                 .await?
@@ -2207,6 +2262,124 @@ utun4: flags=8051
         g.edges[0].target = "missing".into();
         assert!(g.validate(false).is_err());
     }
+    #[tokio::test]
+    async fn bash_test_runs_the_draft_without_saving_or_advancing_the_workflow() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let dir = root.join("draft dir");
+        fs::create_dir(&dir)?;
+        let graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"sh","kind":"bash","text":"exit 1","x":0,"y":0},
+                {"id":"next","kind":"record","x":200,"y":0}
+            ],
+            "edges": [{"source":"sh","port":"yes","target":"next"}]
+        }))?;
+        let work = Work {
+            uid: uid(),
+            graph,
+            ..Default::default()
+        };
+        let mut request = json!({
+            "op":"bash_test", "uid":work.uid, "revision":work.revision, "nodeId":"sh",
+            "command":r#"printf '%s|%s|%s' "$PWD" "$SW_EVENT" "$SW_BASH_NODE_ID"; printf oops >&2; exit 7"#,
+            "cwd":dir, "timeout":3
+        });
+        let state = Arc::new(Mutex::new(Service {
+            root: root.clone(),
+            data: Data {
+                works: vec![work.clone()],
+                ..Default::default()
+            },
+            store: store::Store::memory()?,
+            ticket: None,
+            im: None,
+            tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
+            cache_reset: false,
+        }));
+        let result = route(state.clone(), request.clone()).await?;
+        assert_eq!(result["stdout"], format!("{}|测试运行|sh", dir.display()));
+        assert_eq!(result["stderr"], "oops");
+        assert_eq!(result["exitCode"], 7);
+        assert_eq!(result["status"], "error");
+        request["cwd"] = json!("");
+        request["command"] = json!("pwd");
+        let result = route(state.clone(), request.clone()).await?;
+        assert_eq!(result["status"], "success");
+        assert_eq!(result["cwd"], json!(root));
+        for (key, bad) in [
+            ("cwd", json!(root.parent().unwrap())),
+            ("cwd", json!(root.join("missing"))),
+            ("timeout", json!(0)),
+            ("timeout", json!(601)),
+            ("command", json!("  ")),
+            ("nodeId", json!("next")),
+            ("revision", json!(work.revision + 1)),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = bad;
+            assert!(route(state.clone(), invalid).await.is_err(), "{key}");
+        }
+        let s = state.lock().await;
+        assert_eq!(serde_json::to_value(&s.data.works[0])?, json!(work));
+        assert_eq!(s.store.run_overview(&work.uid)?.run_count, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bash_working_directory_is_validated_and_changes_execution() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let dir = root.join("custom dir");
+        fs::create_dir(&dir)?;
+        let mut s = Service {
+            root: root.clone(),
+            data: Data::default(),
+            store: store::Store::memory()?,
+            ticket: None,
+            im: None,
+            tests: vec![],
+            runtime: Arc::new(runtime::Runtime::memory()),
+            cache_reset: false,
+        };
+        let mut save = json!({
+            "op": "save",
+            "flow": {"project": ""},
+            "graph": {
+                "nodes": [{"id":"sh","kind":"bash","text":"pwd","x":0,"y":0}],
+                "edges": []
+            }
+        });
+        action(&mut s, save.clone()).await?;
+        let w = &mut s.data.works[0];
+        w.enabled = true;
+        save["uid"] = json!(w.uid);
+        save["revision"] = json!(w.revision);
+        save["graph"]["nodes"][0]["cwd"] = json!(root.parent().unwrap());
+        assert!(action(&mut s, save.clone()).await.is_err());
+        save["graph"]["nodes"][0]["cwd"] = json!(dir);
+        action(&mut s, save.clone()).await?;
+        let w = &s.data.works[0];
+        assert!(!w.enabled);
+        assert_eq!(
+            serde_json::to_value(&w.graph)?["nodes"][0]["cwd"],
+            json!(dir)
+        );
+        fs::remove_dir(&dir)?;
+        let errors = s.data.problems(w, &root);
+        assert!(errors["sh"].iter().any(|e| e["to"] == "edit"));
+        save["revision"] = json!(w.revision);
+        save["graph"]["nodes"][0]["cwd"] = json!("");
+        action(&mut s, save).await?;
+        let w = &s.data.works[0];
+        assert_eq!(
+            s.data.command_directory(&w.flow, &root, &w.graph.nodes[0].cwd)?,
+            root
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn cannot_select_unbound_project() {
         let mut s = Service {

@@ -52,6 +52,10 @@ pub struct Node {
     pub owner: String,
     #[serde(default, skip_serializing_if = "NodePolicy::is_empty")]
     pub policy: NodePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
 }
 
 impl NodePolicy {
@@ -95,6 +99,8 @@ impl Graph {
                 text: String::new(),
                 owner: String::new(),
                 policy: NodePolicy::default(),
+                timeout: None,
+                cwd: String::new(),
             });
         }
         for (source, target, port) in [
@@ -139,8 +145,21 @@ impl Graph {
         );
         let mut ids = HashSet::new();
         for n in &self.nodes {
+            ensure!(
+                n.cwd.is_empty() || n.kind == "bash",
+                "仅 Bash 节点可指定工作目录"
+            );
             if n.kind == "repair" {
                 n.policy.validate()?;
+            }
+            if n.kind == "bash"
+                && let Some(timeout) = n.timeout
+            {
+                ensure!(
+                    (1..=bash::MAX_TIMEOUT_SECS).contains(&timeout),
+                    "Bash 节点超时时间需为 1 到 {} 秒",
+                    bash::MAX_TIMEOUT_SECS
+                );
             }
             ensure!(
                 matches!(
@@ -157,6 +176,7 @@ impl Graph {
                         | "skip"
                         | "note"
                         | "prompt"
+                        | "bash"
                 ) && !n.id.is_empty()
                     && ids.insert(&n.id)
                     && n.text.len() < 8000
@@ -183,6 +203,7 @@ impl Graph {
                 match n.kind.as_str() {
                     "condition" | "check" => matches!(e.port.as_str(), "yes" | "no"),
                     "repair" => matches!(e.port.as_str(), "yes" | "no" | "out"),
+                    "bash" => matches!(e.port.as_str(), "yes" | "no"),
                     "approval" => e.port == "yes",
                     "skip" => false,
                     _ => e.port == "out",
@@ -227,10 +248,14 @@ impl Graph {
             if run && n.kind == "send" {
                 ensure!(context, "发送节点的每条输入路径都需要先读取缺陷或执行自检");
             }
-            if run && matches!(n.kind.as_str(), "condition" | "approval") {
+            if run && matches!(n.kind.as_str(), "condition" | "approval" | "bash") {
                 ensure!(
                     self.next(id, "yes").is_some(),
-                    "请连接条件或审批节点的「是」出口"
+                    if n.kind == "bash" {
+                        "请连接 Bash 节点的成功出口"
+                    } else {
+                        "请连接条件或审批节点的「是」出口"
+                    }
                 );
             }
             for e in self.edges.iter().filter(|e| &e.source == id) {
@@ -367,6 +392,14 @@ impl Data {
                 }
                 "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),
                 "note" if n.text.trim().is_empty() => add("请填写备注内容", "edit"),
+                "bash" => {
+                    if n.text.trim().is_empty() {
+                        add("请填写要执行的 Bash 命令", "edit");
+                    }
+                    if self.command_directory(f, root, &n.cwd).is_err() {
+                        add("工作目录无效，请重新选择", "edit");
+                    }
+                }
                 _ => {}
             }
             if matches!(n.kind.as_str(), "issue" | "transition" | "repair")
@@ -493,5 +526,60 @@ mod tests {
         .unwrap();
         assert!(legacy.owner.is_empty());
         assert!(serde_json::to_value(&legacy).unwrap().get("owner").is_none());
+    }
+
+    #[test]
+    fn bash_node_validates_branches_timeout_and_command() {
+        let mut node: Node = serde_json::from_value(json!({
+            "id":"sh",
+            "kind":"bash",
+            "x":0,
+            "y":0,
+            "text":"printf ok",
+            "timeout":60
+        }))
+        .unwrap();
+        assert_eq!(node.timeout, Some(60));
+        let mut graph = Graph {
+            nodes: vec![
+                serde_json::from_value(json!({"id":"t","kind":"timer","x":0,"y":0})).unwrap(),
+                node.clone(),
+                serde_json::from_value(json!({"id":"r","kind":"record","x":0,"y":0})).unwrap(),
+            ],
+            edges: vec![
+                Edge {
+                    source: "t".into(),
+                    target: "sh".into(),
+                    port: "out".into(),
+                },
+                Edge {
+                    source: "sh".into(),
+                    target: "r".into(),
+                    port: "yes".into(),
+                },
+            ],
+        };
+        graph.validate(true).unwrap();
+        node.timeout = Some(601);
+        graph.nodes[1] = node;
+        assert!(
+            graph
+                .validate(false)
+                .unwrap_err()
+                .to_string()
+                .contains("超时时间")
+        );
+        graph.nodes[1].timeout = Some(60);
+        graph.nodes[1].text.clear();
+        let work = Work {
+            graph,
+            ..Default::default()
+        };
+        let issues = Data::default().problems(&work, Path::new("."));
+        assert!(
+            issues["sh"]
+                .iter()
+                .any(|item| item["message"].as_str().unwrap_or("").contains("Bash 命令"))
+        );
     }
 }

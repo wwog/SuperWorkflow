@@ -357,7 +357,91 @@ pub async fn list(f: &Flow, b: &Binding) -> Result<Vec<Row>> {
     bail!("缺陷分页超限，未提交本次快照")
 }
 
+fn deleted_bug_id(row: &Value, project: &str) -> Option<String> {
+    let bug = &row["RemovedBug"];
+    // TAPD scopes the recycle bin by workspace but may omit workspace_id on each row.
+    if bug["type"] != "delete"
+        || bug
+            .get("workspace_id")
+            .is_some_and(|v| !providers::tapd_id_matches(v, project))
+    {
+        return None;
+    }
+    match &bug["id"] {
+        Value::String(id) if !id.is_empty() => Some(id.clone()),
+        id => id.as_u64().map(|v| v.to_string()),
+    }
+}
+
+pub async fn clean_missing(
+    db: &store::Store,
+    b: &Binding,
+    project: &str,
+    missing: &BTreeMap<String, i64>,
+) -> Result<usize> {
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    let mut deleted = BTreeMap::new();
+    for page in 1..=500 {
+        let page = page.to_string();
+        let mut query = vec![("page", page.as_str()), ("limit", "200")];
+        if missing.len() == 1 {
+            query.push(("id", missing.first_key_value().unwrap().0.as_str()));
+        }
+        let data = tapd(b, project, "bugs/get_removed_bugs", &query).await?;
+        let rows = data.as_array().context("TAPD 回收站格式无效")?;
+        for row in rows {
+            if let Some(id) = deleted_bug_id(row, project)
+                && let Some(&seen) = missing.get(&id)
+            {
+                deleted.insert(id, seen);
+            }
+        }
+        if rows.len() < 200 || deleted.len() == missing.len() {
+            return db.remove_tapd_issues(project, &deleted);
+        }
+    }
+    bail!("TAPD 回收站分页超限")
+}
+
+/// None means a confirmed deletion. Inaccessible or ambiguous issues remain errors.
+pub async fn lookup_issue(
+    db: &store::Store,
+    source: &str,
+    b: &Binding,
+    project: &str,
+    id: &str,
+) -> Result<Option<Value>> {
+    if let Some(bug) = providers::issue(source, b, project, id).await? {
+        return Ok(Some(bug));
+    }
+    ensure!(source == "tapd", "未找到此项目的指定事项");
+    let local = db
+        .get_issue(source, project, id)?
+        .context("本地已没有该事项，请重新查询")?;
+    let missing = BTreeMap::from([(id.to_owned(), local.last_seen_at)]);
+    ensure!(
+        clean_missing(db, b, project, &missing).await? > 0,
+        "未找到缺陷或没有访问权限，未能确认删除，未清理本地记录"
+    );
+    Ok(None)
+}
+
+pub async fn issue(
+    db: &store::Store,
+    source: &str,
+    b: &Binding,
+    project: &str,
+    id: &str,
+) -> Result<Value> {
+    lookup_issue(db, source, b, project, id)
+        .await?
+        .context("缺陷已在 TAPD 删除，已清理本地记录")
+}
+
 pub async fn transition(
+    db: &store::Store,
     f: &Flow,
     b: &Binding,
     bug: &Value,
@@ -367,7 +451,7 @@ pub async fn transition(
     let target = target.trim();
     let owner = owner.trim();
     ensure!(!target.is_empty(), "缺少目标状态");
-    let current = providers::issue(&f.source, b, &f.project, &f.id).await?;
+    let current = issue(db, &f.source, b, &f.project, &f.id).await?;
     ensure!(&current == bug, "缺陷已变化，取消状态流转");
     let status_changed = current["status"] != target;
     let owner_changed =
@@ -448,7 +532,7 @@ pub async fn transition(
             );
         }
     }
-    let result = providers::issue(&f.source, b, &f.project, &f.id).await?;
+    let result = issue(db, &f.source, b, &f.project, &f.id).await?;
     if status_changed {
         ensure!(result["status"] == target, "未能确认目标状态，请在看板核对");
     }
@@ -463,6 +547,28 @@ pub async fn transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_tapd_deletions_in_the_same_workspace_are_eligible() {
+        let mut row = json!({"RemovedBug":{"id":1145336192001011673u64,"type":"delete"}});
+        assert_eq!(
+            deleted_bug_id(&row, "1").as_deref(),
+            Some("1145336192001011673")
+        );
+        row["RemovedBug"]["workspace_id"] = json!("2");
+        assert_eq!(deleted_bug_id(&row, "1"), None);
+        row["RemovedBug"]["workspace_id"] = json!(1);
+        row["RemovedBug"]["id"] = json!("42");
+        assert_eq!(deleted_bug_id(&row, "1").as_deref(), Some("42"));
+        for kind in ["merge", "move", ""] {
+            row["RemovedBug"]["type"] = json!(kind);
+            assert_eq!(deleted_bug_id(&row, "1"), None);
+        }
+        assert_eq!(
+            deleted_bug_id(&json!({"RemovedBug":{"type":"delete"}}), "1"),
+            None
+        );
+    }
+
     #[test]
     fn date_normalization() {
         assert_eq!(
@@ -514,6 +620,7 @@ mod tests {
         println!("tapd rules {}", modes["links"].as_array().unwrap().len());
         let detail = providers::issue("tapd", &cfg.apps["tapd"], &f.project, &f.id)
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(detail["issueId"], f.id);
     }

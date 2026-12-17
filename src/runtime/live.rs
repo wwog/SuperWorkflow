@@ -837,7 +837,7 @@ impl Task {
             && !self.recover
             && let Some(binding) = binding
         {
-            let bug = providers::issue(source, &binding, project, &self.subject).await?;
+            let bug = boards::issue(&store, source, &binding, project, &self.subject).await?;
             ensure!(bug == input["bug"], "事项已变化，已停止合并");
         }
         let lock_ws = ws.clone();

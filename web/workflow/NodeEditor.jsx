@@ -1,12 +1,21 @@
-import { useEffect, useState } from "react";
-import { ChevronRight, Trash2, ArrowRight, HelpCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Trash2,
+  ArrowRight,
+  HelpCircle,
+  Play,
+  LoaderCircle,
+} from "lucide-react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
+import { BashOutput } from "../shared/BashOutput";
 import { effortLabel } from "../shared/effort";
 import { MemberPicker } from "../cards/MemberPicker";
 import { specs } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
+import { Directory } from "../projects/Directory";
 import { names } from "../applications/catalog";
 import { SendEditor } from "../cards/SendEditor";
 import { DataPreview } from "./DataPreview";
@@ -18,6 +27,11 @@ export function NodeEditor({ selected }) {
   const [draft, set] = useState(f);
   const [text, write] = useState(selected.text || "");
   const [owner, writeOwner] = useState(selected.owner || "");
+  const [timeout, writeTimeout] = useState(selected.timeout ?? 60);
+  const [cwd, setCwd] = useState(selected.cwd || "");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+  const output = useRef(null);
   const [dataInfo, showData] = useState(null);
   const [scenario, setScenario] = useState("success");
   const [help, showHelp] = useState(false);
@@ -33,6 +47,17 @@ export function NodeEditor({ selected }) {
   const n = selected,
     k = n.kind;
   const projects = s.projects.filter((p) => p.valid);
+  const projectBinding = s.projects.find(
+    (p) => p.key === f.source + "/" + f.project,
+  );
+  const defaultDirectory = projectBinding ? projectBinding.path : s.root;
+  const bashDirectory = cwd || defaultDirectory;
+  useEffect(() => {
+    setTestResult(null);
+  }, [text, timeout, bashDirectory]);
+  useEffect(() => {
+    if (testResult) output.current?.scrollIntoView({ block: "nearest" });
+  }, [testResult]);
   const template = k === "record" || k === "note" ? text : undefined;
   useEffect(() => {
     if (k !== "repair" || !policy.tmm_approval || !s.online) return;
@@ -80,13 +105,47 @@ export function NodeEditor({ selected }) {
     )
       open(null);
   };
+  function bashError() {
+    if (!text.trim()) return "请填写要执行的 Bash 命令";
+    const seconds = Number(timeout);
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600)
+      return "超时时间需为 1 到 600 秒";
+  }
+  async function testBash() {
+    if (testing) return;
+    const error = bashError();
+    if (error) return setTestResult({ error });
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await request({
+        op: "bash_test",
+        uid: w.uid,
+        revision: w.revision,
+        nodeId: n.id,
+        command: text,
+        cwd,
+        timeout: Number(timeout),
+      });
+      setTestResult(result);
+    } catch (e) {
+      setTestResult({ error: e.message });
+    } finally {
+      setTesting(false);
+    }
+  }
   const saveNode = async () => {
+    if (testing) return;
     if (
       k === "timer" &&
       draft.schedule?.kind === "weekly" &&
       !draft.schedule.days.length
     )
       return toast("请至少选择一天");
+    if (k === "bash") {
+      const error = bashError();
+      if (error) return toast(error);
+    }
     const nextPolicy = {
       tmm_approval: Boolean(policy.tmm_approval),
       tmm_chat: (policy.tmm_chat || "").trim(),
@@ -113,6 +172,8 @@ export function NodeEditor({ selected }) {
                 text,
                 owner: k === "transition" ? owner.trim() : n.owner || "",
                 policy: nextPolicy,
+                timeout: k === "bash" ? Number(timeout) : n.timeout,
+                cwd: k === "bash" ? cwd : undefined,
               };
             if (issueContextChanged && a.kind === "transition")
               return { ...a, text: "", owner: "" };
@@ -209,6 +270,56 @@ export function NodeEditor({ selected }) {
                 />
               </label>
             </>
+          ) : k === "bash" ? (
+            <fieldset className="bashFields" disabled={testing}>
+              <Directory
+                label={cwd ? "工作目录" : "工作目录（默认）"}
+                path={bashDirectory}
+                set={setCwd}
+                onReset={cwd ? () => setCwd("") : undefined}
+              />
+              <label>
+                Bash 命令
+                <textarea
+                  className="bashCommand"
+                  required
+                  rows={8}
+                  value={text}
+                  spellCheck={false}
+                  placeholder={'npm test\nprintf \'issue=%s\\n\' "$SW_ISSUE_ID"'}
+                  onChange={(e) => write(e.target.value)}
+                />
+              </label>
+              <div className="bashTestRow">
+                <label>
+                  超时时间（秒）
+                  <input
+                    type="number"
+                    min={1}
+                    max={600}
+                    step={1}
+                    required
+                    value={timeout}
+                    onChange={(e) => writeTimeout(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={testBash}
+                  title="在当前工作目录执行命令，不保存设置或运行后续节点"
+                >
+                  {testing ? <LoaderCircle className="spinning" /> : <Play />}
+                  {testing ? "运行中…" : "测试运行"}
+                </button>
+              </div>
+              <div className="bashTestResult" ref={output} role="status">
+                {testResult?.error ? (
+                  <div className="danger">{testResult.error}</div>
+                ) : (
+                  <BashOutput result={testResult} />
+                )}
+              </div>
+            </fieldset>
           ) : k === "send" ? (
             <SendEditor text={text} write={write} />
           ) : k === "transition" ? (
@@ -400,10 +511,15 @@ export function NodeEditor({ selected }) {
           {w.enabled && <p>修改执行逻辑将暂停调度。</p>}
         </div>
         <div className="nodeEditorFooter">
-          <button className="primary" type="submit">
+          <button className="primary" type="submit" disabled={testing}>
             保存设置
           </button>
-          <button type="button" className="wide danger" onClick={del}>
+          <button
+            type="button"
+            className="wide danger"
+            onClick={del}
+            disabled={testing}
+          >
             <Trash2 />
             删除节点和关联连线
           </button>

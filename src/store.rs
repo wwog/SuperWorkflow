@@ -310,6 +310,49 @@ impl Store {
         .map_err(Into::into)
     }
 
+    pub fn missing_tapd_issues(
+        &self,
+        project: &str,
+        rows: &[boards::Row],
+    ) -> Result<BTreeMap<String, i64>> {
+        let active: HashSet<_> = rows.iter().map(|row| row.id.as_str()).collect();
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT issue_id,last_seen_at FROM issues WHERE source='tapd' AND project=?1",
+        )?;
+        let mut missing = BTreeMap::new();
+        let mut records = stmt.query([project])?;
+        while let Some(record) = records.next()? {
+            let id: String = record.get(0)?;
+            if !active.contains(id.as_str()) {
+                missing.insert(id, record.get(1)?);
+            }
+        }
+        Ok(missing)
+    }
+
+    pub fn remove_tapd_issues(
+        &self,
+        project: &str,
+        deleted: &BTreeMap<String, i64>,
+    ) -> Result<usize> {
+        if deleted.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut removed = 0;
+        for (id, last_seen) in deleted {
+            // A concurrent sync may have seen a restored issue during the recycle bin lookup.
+            removed += tx.execute(
+                "DELETE FROM issues WHERE source='tapd' AND project=?1 AND issue_id=?2 AND last_seen_at=?3",
+                params![project, id, last_seen],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn list_issues(
         &self,
@@ -368,10 +411,13 @@ impl Store {
     pub fn select_events(&self, flow: &Flow, cursor: i64, limit: usize) -> Result<EventScan> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT id,issue_id,issue_type,kind,from_status,to_status,title,created_at,modified_at,occurred_at,ingested_at FROM issue_events WHERE source=?1 AND project=?2 AND id>?3 ORDER BY id ASC LIMIT 500",
+            "SELECT id,issue_id,issue_type,kind,from_status,to_status,title,created_at,modified_at,occurred_at,ingested_at,
+                    EXISTS (SELECT 1 FROM issues i WHERE i.source=e.source AND i.project=e.project AND i.issue_id=e.issue_id)
+             FROM issue_events e WHERE source=?1 AND project=?2 AND id>?3
+             ORDER BY id ASC LIMIT 500",
         )?;
         let rows = stmt.query_map(params![flow.source, flow.project, cursor], |row| {
-            Ok(EventRecord {
+            let event = EventRecord {
                 id: row.get(0)?,
                 issue_id: row.get(1)?,
                 issue_type: row.get(2)?,
@@ -383,15 +429,16 @@ impl Store {
                 modified_at: row.get(8)?,
                 occurred_at: row.get(9)?,
                 ingested_at: row.get(10)?,
-            })
+            };
+            Ok((event, row.get::<_, bool>(11)?))
         })?;
         let mut selected = Vec::new();
         let mut next_cursor = cursor;
         let limit = limit.clamp(1, 100);
         for row in rows {
-            let event = row?;
+            let (event, present) = row?;
             next_cursor = event.id;
-            if let Some(reason) = event_reason(flow, &event) {
+            if present && let Some(reason) = event_reason(flow, &event) {
                 selected.push(MatchedEvent { event, reason });
                 if selected.len() >= limit {
                     break;
@@ -1231,6 +1278,49 @@ mod tests {
             actionable: vec!["new".into(), "reopened".into()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tapd_cleanup_keeps_history_and_skips_removed_events() -> Result<()> {
+        let db = Store::memory()?;
+        let rows = [row("1", "new", 120, 120), row("2", "new", 140, 140)];
+        db.sync_project("tapd", "1", &[], 100)?;
+        db.sync_project("tapd", "1", &rows, 150)?;
+        db.sync_project("tapd", "2", &rows, 150)?;
+        db.sync_project("jira", "1", &rows, 150)?;
+        db.record_repair("workflow", "task", "tapd", "1", "2", 160)?;
+        let missing = db.missing_tapd_issues("1", &rows[..1])?;
+        assert_eq!(missing, BTreeMap::from([("2".into(), 150)]));
+        assert_eq!(db.remove_tapd_issues("1", &missing)?, 1);
+        assert_eq!(db.remove_tapd_issues("1", &missing)?, 0);
+        assert!(db.get_issue("tapd", "1", "2")?.is_none());
+        assert!(db.get_issue("tapd", "2", "2")?.is_some());
+        assert!(db.get_issue("jira", "1", "2")?.is_some());
+        assert_eq!(db.sync_state("tapd", "1")?.total_issues, 1);
+        let list = db.list_issues("tapd", "1", "", "", 20, 0)?;
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["statuses"][0]["count"], 1);
+        assert!(db.latest_repair("tapd", "1", "2")?.is_some());
+        assert_eq!(db.latest_event_id("tapd", "1")?, 2);
+        let scan = db.select_events(&flow("both"), 0, 10)?;
+        assert_eq!(scan.next_cursor, 2);
+        assert_eq!(scan.selected.len(), 1);
+        assert_eq!(scan.selected[0].event.issue_id, "1");
+        Ok(())
+    }
+
+    #[test]
+    fn tapd_missing_alone_and_stale_confirmation_do_not_delete() -> Result<()> {
+        let db = Store::memory()?;
+        let rows = [row("1", "new", 80, 90)];
+        db.sync_project("tapd", "1", &rows, 100)?;
+        db.sync_project("tapd", "1", &[], 200)?;
+        let missing = db.missing_tapd_issues("1", &[])?;
+        assert_eq!(missing.len(), 1);
+        db.sync_project("tapd", "1", &rows, 300)?;
+        assert_eq!(db.remove_tapd_issues("1", &missing)?, 0);
+        assert!(db.get_issue("tapd", "1", "1")?.is_some());
+        Ok(())
     }
 
     #[test]

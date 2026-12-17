@@ -35,7 +35,7 @@
     "theme": "light",
     "center": false,
     "interactive": true,
-    "html": "<small>{runtime.datetime} · {workflow.project}</small>{{#each issues}}<hr><table><tr><th>缺陷编号</th><td><code>{issue.id}</code></td></tr><tr><th>标题</th><td><strong>{issue.title}</strong></td></tr><tr><th>状态</th><td><span class='sw-badge sw-warning'>{issue.status}</span></td></tr><tr><th>优先级</th><td>{issue.priority}</td></tr><tr><th>负责人</th><td>{issue.owner}</td></tr><tr><th>描述</th><td>{issue.description}</td></tr></table>{{/each}}<p class='sw-muted'>选择「修复执行」将进入 Agent 开发并自动合并；选择「忽略」会结束本条流程。</p>",
+    "html": "<div class='sw-row'><small>{runtime.datetime}</small><small>{workflow.project}</small></div>\n{{#each issues}}<section class='sw-issue'><div class='sw-row'><code><a href='{issue.url}'>{issue.id}</a></code><span class='sw-badge sw-warning'>{issue.status}</span><span class='sw-badge sw-info'>{issue.priority}</span><small>{issue.owner}</small></div><h3><a href='{issue.url}'>{issue.title}</a></h3><p class='sw-description'>{issue.description}</p></section>{{/each}}\n<small>修复后自动合并，忽略则结束流程。</small>",
     "actions": [
       {
         "id": "repair",

@@ -4,8 +4,9 @@ import { QRCodeSVG } from "qrcode.react";
 import { useApp } from "../app/context";
 import { request } from "../shared/request";
 export function QR() {
-  const { send, open } = useApp();
-  const [dev, change] = useState(false),
+  const { s, send, open, toast } = useApp();
+  const binding = s.apps.im;
+  const [dev, change] = useState(binding?.dev ?? false),
     [qr, set] = useState(null),
     [msg, say] = useState(""),
     [rev, refresh] = useState(0);
@@ -27,8 +28,10 @@ export function QR() {
             const res = await request({ op: "poll", ticket: q.id });
             if (stop) return;
             if (res.status === 2) {
-              await send({ op: "state" });
-              open("apps");
+              if (await send({ op: "state" })) {
+                toast("TMM 已绑定，访问令牌已保存");
+                open("apps");
+              }
               return;
             }
             say(res.status ? "已扫码，请在手机确认" : "请使用 TMM 手机端扫码");
@@ -53,6 +56,14 @@ export function QR() {
   }, [dev, rev]);
   return (
     <div className="qrcode">
+      {binding && (
+        <p>
+          {binding.hasApiToken
+            ? "访问令牌已保存在本机服务端。"
+            : "当前绑定未保存访问令牌，请重新扫码补齐。"}
+          重新绑定会暂停含发送卡片节点的工作流。
+        </p>
+      )}
       <select
         aria-label="环境"
         value={+dev}

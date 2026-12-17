@@ -10,11 +10,14 @@ import {
   Box,
   MessageSquare,
   SquareTerminal,
+  Terminal,
   UserCheck,
   StickyNote,
 } from "lucide-react";
 import { scheduled } from "./schedule";
 import { defaultCard, presetContent } from "../cards/model";
+import { uid } from "./uid";
+export { uid };
 export const specs = {
   timer: ["触发器", CalendarClock, "orange", "按周期或手动运行"],
   issue: [
@@ -26,6 +29,7 @@ export const specs = {
   condition: ["变更判断", Split, "purple", "按状态和变更分支"],
   check: ["应用自检", Activity, "orange", "检查应用套件绑定与连通性"],
   approval: ["人工审批", UserCheck, "orange", "等待通过或拒绝"],
+  bash: ["Bash 命令", Terminal, "orange", "在指定工作目录中执行自定义命令"],
   repair: [
     "Agent 开发",
     SquareTerminal,
@@ -74,7 +78,6 @@ export const templates = {
     "审批卡片 → 状态流转 → Agent 开发 → 完成/失败通知",
   ],
 };
-export const uid = () => crypto.randomUUID();
 const initial = {
   name: "未命名工作流",
   merge_approval: false,
@@ -251,11 +254,3 @@ export const status = (w) =>
               : scheduled(w.flow)
                 ? "已暂停"
                 : "手动运行";
-export const stateColor = (w) =>
-  w.running || (w.enabled && !w.pending)
-    ? "success"
-    : w.problem || w.pending || w.pendingAgents?.length
-      ? "warn"
-      : w.latestRun?.state === "error"
-        ? "danger"
-        : "";

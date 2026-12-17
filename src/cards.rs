@@ -169,6 +169,21 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>, Vec<String>)> {
     ))
 }
 
+const LEGACY_REPAIR: &str = r#"<small>{runtime.datetime} · {workflow.project}</small>{{#each issues}}<hr><table><tr><th>缺陷编号</th><td><code>{issue.id}</code></td></tr><tr><th>标题</th><td><strong>{issue.title}</strong></td></tr><tr><th>状态</th><td><span class='sw-badge sw-warning'>{issue.status}</span></td></tr><tr><th>优先级</th><td>{issue.priority}</td></tr><tr><th>负责人</th><td>{issue.owner}</td></tr><tr><th>描述</th><td>{issue.description}</td></tr></table>{{/each}}<p class='sw-muted'>选择「修复执行」将进入 Agent 开发并自动合并；选择「忽略」会结束本条流程。</p>"#;
+
+// Saved nodes contain a copy of the template. Only replace the untouched preset.
+pub fn upgrade_repair(text: &mut String) {
+    let Ok(mut card) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    if card["preset"] == "repair" && card["html"] == LEGACY_REPAIR {
+        let presets: Value =
+            serde_json::from_str(include_str!("../web/cards/presets.json")).unwrap();
+        card["html"] = presets["repair"]["html"].clone();
+        *text = card.to_string();
+    }
+}
+
 const USER_CLASSES: &[&str] = &[
     "sw-center",
     "sw-icon",
@@ -187,6 +202,8 @@ const USER_CLASSES: &[&str] = &[
     "sw-row",
     "sw-kv",
     "sw-divider",
+    "sw-issue",
+    "sw-description",
 ];
 
 fn parse_user_class(attributes: &str) -> Result<Option<String>> {
@@ -218,8 +235,71 @@ fn parse_user_class(attributes: &str) -> Result<Option<String>> {
     Ok(Some(classes.join(" ")))
 }
 
+// TAPD supplies rich HTML. Extract text only for the card, leaving the workflow input intact.
+fn description_text(raw: &str) -> String {
+    use html5ever::tokenizer::{
+        BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::Rawtext,
+    };
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Text {
+        value: RefCell<String>,
+        hidden: Cell<bool>,
+    }
+    impl TokenSink for Text {
+        type Handle = ();
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            match token {
+                Token::CharacterTokens(t) if !self.hidden.get() => {
+                    self.value.borrow_mut().push_str(&t)
+                }
+                Token::TagToken(tag) => match tag.name.as_ref() {
+                    "script" | "style" => {
+                        self.hidden.set(tag.kind == StartTag);
+                        if self.hidden.get() {
+                            return TokenSinkResult::RawData(Rawtext);
+                        }
+                    }
+                    "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "pre" => {
+                        self.value.borrow_mut().push('\n')
+                    }
+                    "td" | "th" => self.value.borrow_mut().push(' '),
+                    _ => (),
+                },
+                _ => (),
+            }
+            TokenSinkResult::Continue
+        }
+    }
+    let input = BufferQueue::default();
+    input.push_back(raw.into());
+    let tokenizer = Tokenizer::new(Text::default(), Default::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    tokenizer
+        .sink
+        .value
+        .into_inner()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn issue_href(data: &Value, current: Option<&Value>) -> Option<String> {
+    let issue = current.unwrap_or(&data["issue"]);
+    let url = reqwest::Url::parse(issue["url"].as_str()?).ok()?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
 fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Value>> {
-    let mut stack = vec![("", None, vec![])];
+    let mut stack = vec![("", None::<String>, Vec::<Value>::new())];
     while !html.is_empty() {
         let (text, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
         if !text.is_empty() {
@@ -236,9 +316,32 @@ fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Val
         html = tail;
         if let Some(end) = tag.strip_prefix('/') {
             ensure!(stack.len() > 1, "多余的结束标签");
-            let (start, class, children) = stack.pop().unwrap();
+            let (start, class, mut children) = stack.pop().unwrap();
             ensure!(start == end.trim(), "HTML 标签未配对");
+            let in_issue = stack
+                .iter()
+                .any(|(_, class, _)| class.as_deref() == Some("sw-issue"));
+            if class.as_deref() == Some("sw-description")
+                && current.unwrap_or(&data["issue"])["source"] == "tapd"
+                && let Some(raw) = children.first().and_then(Value::as_str)
+            {
+                children[0] = json!(description_text(raw));
+            }
+            if (in_issue || class.as_deref() == Some("sw-issue"))
+                && children
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| s.trim().is_empty()))
+            {
+                continue;
+            }
             let mut node = json!({"tag":start,"children":children});
+            if start == "a" {
+                if let Some(href) = issue_href(data, current) {
+                    node["href"] = json!(href);
+                } else {
+                    node["tag"] = json!("span");
+                }
+            }
             if let Some(class) = class {
                 node["class"] = json!(class);
             }
@@ -247,12 +350,29 @@ fn tree(mut html: &str, data: &Value, current: Option<&Value>) -> Result<Vec<Val
             let raw = tag.trim().trim_end_matches('/').trim_end();
             let mut parts = raw.splitn(2, char::is_whitespace);
             let name = parts.next().unwrap_or_default();
-            let class = parse_user_class(parts.next().unwrap_or_default())?;
+            let attributes = parts.next().unwrap_or_default().trim();
+            let class = if name == "a" {
+                ensure!(
+                    matches!(attributes, "href='{issue.url}'" | r#"href="{issue.url}""#),
+                    "链接只支持 href='{{issue.url}}'"
+                );
+                None
+            } else {
+                parse_user_class(attributes)?
+            };
+            if name == "a" || class.as_deref() == Some("sw-description") {
+                ensure!(
+                    !stack.iter().any(|(tag, parent, _)| *tag == "a"
+                        || parent.as_deref() == Some("sw-description")),
+                    "链接和可展开描述不允许嵌套"
+                );
+            }
             ensure!(
                 stack.len() < 14
                     && matches!(
                         name,
                         "div"
+                            | "a"
                             | "section"
                             | "header"
                             | "footer"
@@ -349,6 +469,11 @@ fn nodes_html(nodes: &[Value]) -> String {
         };
         html.push('<');
         html.push_str(tag);
+        if let Some(href) = node["href"].as_str() {
+            html.push_str(r#" href=""#);
+            html.push_str(&escape_html(href));
+            html.push('"');
+        }
         if let Some(class) = node["class"].as_str() {
             html.push_str(r#" class=""#);
             html.push_str(&escape_html(class));
@@ -484,23 +609,23 @@ pub async fn probe_tmm_token(binding: &Binding) -> Result<()> {
         .await
         .context("无法访问 TMM 服务")?;
     let status = response.status();
-    if matches!(status.as_u16(), 401 | 403) {
-        bail!(
-            "TMM 访问令牌已过期或无效（{}），请重新扫码连接",
-            status.as_u16()
-        );
-    }
-    ensure!(status.is_success(), "TMM 服务返回 {}", status.as_u16());
-    let body: Value = response.json().await.context("TMM 返回格式异常")?;
+    ensure!(status.as_u16() != 401, "HTTP 认证未通过（401），可重新扫码");
     ensure!(
-        matches!(body["code"].as_i64(), Some(0 | 200)),
-        "TMM 访问令牌已失效，请重新扫码连接{}",
-        body["msg"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!("：{s}"))
-            .unwrap_or_default()
+        status.is_success(),
+        "群信息接口返回 HTTP {}",
+        status.as_u16()
     );
+    let body: Value = response.json().await.context("TMM 返回格式异常")?;
+    check_group_response(&body)
+}
+
+fn check_group_response(body: &Value) -> Result<()> {
+    let code = body["code"].as_i64().context("群信息接口缺少状态码")?;
+    ensure!(code != 401, "业务认证未通过（401），可重新扫码");
+    ensure!(matches!(code, 0 | 200), "群信息接口返回业务码 {code}");
+    if let Some(error) = body["data"]["err_code"].as_i64() {
+        ensure!(error == 0, "群信息查询返回错误码 {error}");
+    }
     Ok(())
 }
 
@@ -870,6 +995,78 @@ pub async fn refresh_chat_names(_: &Shared, _: &Mailbox, _: &Binding) {}
 mod tests {
     use super::*;
     #[test]
+    fn only_explicit_auth_rejections_suggest_scanning_again() {
+        assert!(check_group_response(&json!({"code":200,"data":{"err_code":0}})).is_ok());
+        let error = check_group_response(&json!({"code":401})).unwrap_err();
+        assert!(error.to_string().contains("认证未通过"));
+        for body in [
+            json!({"code":400}),
+            json!({"code":0,"data":{"err_code":123}}),
+        ] {
+            let error = check_group_response(&body).unwrap_err();
+            assert!(!error.to_string().contains("扫码"));
+        }
+    }
+
+    #[test]
+    fn repair_preset_upgrades_only_unchanged_templates_and_keeps_actions() {
+        let mut text = json!({"preset":"repair","html":LEGACY_REPAIR,"chat":"g_1","actions":[{"id":"custom"}]}).to_string();
+        upgrade_repair(&mut text);
+        let card: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(card["chat"], "g_1");
+        assert_eq!(card["actions"][0]["id"], "custom");
+        assert!(card["html"].as_str().unwrap().contains("sw-issue"));
+        let mut custom =
+            json!({"preset":"repair","html":format!("{LEGACY_REPAIR}<p>备注</p>")}).to_string();
+        let before = custom.clone();
+        upgrade_repair(&mut custom);
+        assert_eq!(custom, before);
+    }
+
+    #[test]
+    fn repair_card_links_issues_and_strips_markup_without_changing_input() {
+        let presets: Value =
+            serde_json::from_str(include_str!("../web/cards/presets.json")).unwrap();
+        let m: Model = serde_json::from_value(presets["repair"].clone()).unwrap();
+        let mut data = schema::example("issues");
+        data["issues"] = json!([
+            {"source":"tapd","title":"[TASK-22]","id":"1135731904001011837","status":"new","owner":" ","url":"https://example.org/issue?a=1&b=2","description":"<p><span style='color:red'>甲 &amp; 乙</span><br/>第二行</p><style>bad</style><script>bad()</script><p>&lt;测试&gt;</p>"},
+            {"source":"tapd","title":"无地址","url":"javascript:alert(1)","description":"<p>&nbsp;<br/></p>"},
+            {"source":"jira","id":"J-2","url":"https://user:pass@example.org","description":"Vec<T> & x"}
+        ]);
+        let result = render(&m, &data).unwrap();
+        let html = result["html"].as_str().unwrap();
+        assert!(
+            !html.contains("<table")
+                && !html.contains("sw-info")
+                && !html.contains("<small> </small>")
+        );
+        assert!(html.contains(r#"<code><a href="https://example.org/issue?a=1&amp;b=2">1135731904001011837</a></code>"#));
+        assert!(
+            html.contains(
+                r#"<h3><a href="https://example.org/issue?a=1&amp;b=2">[TASK-22]</a></h3>"#
+            )
+        );
+        assert_eq!(html.matches("sw-description").count(), 2);
+        assert!(html.contains("甲 &amp; 乙\n第二行\n&lt;测试&gt;"));
+        assert!(html.contains("Vec&lt;T&gt; &amp; x"));
+        assert!(
+            !html.contains("bad()")
+                && !html.contains(">bad")
+                && !html.contains("javascript:")
+                && !html.contains("pass@")
+        );
+        assert!(
+            data["issues"][0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("style=")
+        );
+        assert_eq!(result["actions"][0]["id"], "repair");
+        assert_eq!(result["actions"][1]["id"], "ignore");
+    }
+
+    #[test]
     fn presets_render_through_the_send_pipeline() {
         let presets: Value =
             serde_json::from_str(include_str!("../web/cards/presets.json")).unwrap();
@@ -921,6 +1118,8 @@ mod tests {
         assert!(render(&m, &data).is_ok());
         for html in [
             "<script>x</script>",
+            "<a href='javascript:alert(1)'>link</a>",
+            "<a href='{issue.url}' onclick='x'>link</a>",
             "<p onclick=x>",
             "<p style='color:red'>x</p>",
             "<p class='sw-card'>x</p>",

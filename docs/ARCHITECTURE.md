@@ -78,6 +78,7 @@ issues    当前问题数组
 check     ok、summary、headline、detail、icon、errors、groups
 prompt    提示词节点输出
 repair    status、output
+bash      command、cwd、status、exitCode、stdout、stderr、durationMs、timedOut、truncated
 ```
 
 数据产生节点在修改上下文字段后都会调用同一归一化逻辑。每次执行按节点记录 `input`、`output`、`delta`（新增/变化/移除字段路径）、`branch`、`nextNodeId` 与执行状态，完整写入 `run_records.payload`；`history` 接口按任务聚合执行历史、步骤进度和关联缺陷，`task` 接口按需读取完整节点输入输出。API 的 `node_docs` 提供节点帮助与字段目录，`node_data` 根据指定节点及可选上游连线返回字段说明、示例 JSON、输入输出快照与 Markdown 模板预览。
@@ -88,6 +89,7 @@ repair    status、output
 - `issue` 输出 `out`。
 - `condition` 输出 `yes` / `no`。
 - `approval` 只保留 `yes`，拒绝直接结束。
+- `bash` 输出 `yes` / `no`：退出码为 0 走 `yes`，非零退出、启动失败或超时走 `no`；没有配置失败出口时，命令失败会结束本次任务并标记错误。
 - `send` 输出 `out`，交互时可以停在 `send` 等待确认，再沿 `out` 继续。
 - 其余执行节点输出 `out`，`skip` 无输出。
 
@@ -99,6 +101,7 @@ repair    status、output
 - 事项来源已连接、已选绑定项目、Jira 已选事项类型、状态规则完整。
 - 涉及项目读写的节点具备有效目录。
 - 修复和提示词节点需要已绑定且配置模型的工具。统一使用 Codex CLI。
+- Bash 节点必须填写命令，超时范围为 1–600 秒。可选字段 `cwd` 指定 `SW_ROOT` 下的工作目录，保存新路径和执行时均校验，失效时阻止执行。未指定时默认使用绑定项目的目录，未绑定时使用服务端工作目录。stdout 和 stderr 各截断到 32 KiB。
 - 发送节点已连接 TMM、会话属于当前账号、模板可编译，交互 UID 格式有效。
 
 ## 事项归一模型
@@ -194,9 +197,9 @@ Agent 开发节点已改为异步入队：入队后工作流结束当前执行�
 
 安全约束：
 
-- 服务端只解析白名单标签和用户白名单 `class`，不接受 `script`、事件处理器、`style` 或其他属性。
-- 用户样式类限定为 `sw-muted`、`sw-success`、`sw-warning`、`sw-danger`、`sw-info`、`sw-badge`、`sw-code`、`sw-quote`、`sw-grid`、`sw-row`、`sw-kv`、`sw-divider`、`sw-title`、`sw-body`、`sw-actions`。服务端还控制主题类和按钮样式类。
-- 变量值只作为字符串叶节点插入；桌面端 React 以文本渲染，不存在 HTML 注入。
+- 服务端只解析白名单标签和样式类。链接只接受 `<a href='{issue.url}'>`，地址须为不含账号和密码的 HTTPS 链接，否则回退为文本。禁止脚本、事件属性和内联样式。
+- 用户样式类限定为 `sw-issue`、`sw-description`、`sw-muted`、`sw-success`、`sw-warning`、`sw-danger`、`sw-info`、`sw-badge`、`sw-code`、`sw-quote`、`sw-grid`、`sw-row`、`sw-kv`、`sw-divider`、`sw-title`、`sw-body`、`sw-actions`。服务端还控制主题类和按钮样式类。
+- 除受限的事项链接外，变量只作为文本节点插入。`sw-issue` 内省略空字段，TAPD 描述先提取纯文本。`p.sw-description` 在桌面端和预览中默认显示四行，溢出时可展开或收起。
 - HTML 长度上限 24 KiB，模板标签深度上限 14；桌面端还会限制总编码长度，并按标签和属性白名单重新构建 React 元素。
 - 桌面端只在卡片声明的会话和消息编号与原消息匹配、未转发且 UUID 合法时才启用交互按钮，按钮显示还受 `allowed` 与过期时间限制。
 - 根节点必须同时带 `data-sw-vendor="superworkflow"` 与 `data-sw-card="1"`。其他业务发送的类型 22 不会匹配，仍显示原版 `Notification`。
@@ -209,7 +212,7 @@ Agent 开发节点已改为异步入队：入队后工作流结束当前执行�
 3. 响应的 `taskId`、`cardId`、按钮文字和动作 ID 均须匹配。旧版本带原生引用的响应仍会验证引用目标；新版响应直接使用 `cardId` 关联，因为 TMM 当前会拒绝带原生引用的自定义 22 型消息。
 4. 卡片尚未过期，回复人转换后的 SDK 内部 UID 命中可选白名单。
 
-首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端发送单行 `workflow-response` 卡片，展示引用样式并包含操作人与决定。
+首个有效回复被接受；服务端按动作的 `behavior` 决定继续下游或结束流程。等待期间不重新调度该工作流。桌面端在操作结果上方引用卡片标题，单条缺陷优先引用编号和标题。点击引用时校验原消息、会话与任务后定位卡片，查看日志仍独立跳转到任务页面。
 
 22 型扩展只新增独立渲染组件 `WorkflowCard.tsx` 和 `Notification` 的一个精确类型 22 分支。原有 23 型 `CardMessage`、主进程 IPC 通道以及 `messageSenderGroup`/`notificationGroup` 判断保持原版；不匹配 SuperWorkflow 视图协议的旧 22 型消息继续显示原来的 `Notification` 回退。
 
@@ -227,8 +230,8 @@ Agent 开发节点已改为异步入队：入队后工作流结束当前执行�
 - 项目绑定键为 `tapd/<workspace>` 或 `jira/<project-key>`，值为服务端真实目录。
 - `directory()` canonicalize 后要求位于 `SW_ROOT` 内部、不是根目录、确为目录且可读。
 - 工作流只允许选择 `projects` 中 `valid=true` 的绑定。
-- 应用密钥保存在私有状态文件中，`Data::public` 永不返回它们。TMM HTTP token 只用于服务端查询群名，同样不进入公开状态。
-- 旧的 TMM 绑定可能没有 HTTP token，此时群名称显示会话编号并允许人工备注；重新扫码后会写入 token 并自动同步名称。
+- 应用密钥保存在私有状态文件中，`Data::public` 永不返回它们。TMM HTTP 令牌用于群名和成员查询，同样不进入公开状态。
+- 消息通知自检以 IM SDK 是否已连接为准，群信息接口的认证或查询问题单独提示。旧绑定可能没有保存 HTTP 令牌，SDK 仍可通过自己的登录态发送卡片。需要同步群名和查询群成员时可重新扫码。
 
 ## 扩展点
 

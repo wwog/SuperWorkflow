@@ -22,7 +22,7 @@ const BUG_FIELDS: [&str; 15] = [
     "event",
 ];
 
-const PRODUCERS: [&str; 7] = [
+const PRODUCERS: [&str; 8] = [
     "timer",
     "issue",
     "condition",
@@ -30,6 +30,7 @@ const PRODUCERS: [&str; 7] = [
     "prompt",
     "repair",
     "transition",
+    "bash",
 ];
 
 fn text(value: &Value) -> String {
@@ -88,6 +89,17 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
         "check": Value::Null,
         "prompt": "",
         "repair": {"status": "idle", "output": ""},
+        "bash": {
+            "command": "",
+            "cwd": "",
+            "status": "idle",
+            "exitCode": null,
+            "stdout": "",
+            "stderr": "",
+            "durationMs": 0,
+            "timedOut": false,
+            "truncated": false,
+        },
     })
 }
 
@@ -177,6 +189,38 @@ pub fn normalize_check(raw: &Value) -> Value {
     })
 }
 
+pub fn normalize_bash(raw: &Value) -> Value {
+    if !raw.is_object() {
+        return json!({
+            "command": "",
+            "cwd": "",
+            "status": "idle",
+            "exitCode": null,
+            "stdout": "",
+            "stderr": "",
+            "durationMs": 0,
+            "timedOut": false,
+            "truncated": false,
+        });
+    }
+    let status = match text(&raw["status"]).as_str() {
+        "success" => "success",
+        "error" => "error",
+        _ => "idle",
+    };
+    json!({
+        "command": text(&raw["command"]),
+        "cwd": text(&raw["cwd"]),
+        "status": status,
+        "exitCode": raw["exitCode"].as_i64().map(Value::from).unwrap_or(Value::Null),
+        "stdout": text(&raw["stdout"]),
+        "stderr": text(&raw["stderr"]),
+        "durationMs": raw["durationMs"].as_u64().unwrap_or(0),
+        "timedOut": raw["timedOut"].as_bool().unwrap_or(false),
+        "truncated": raw["truncated"].as_bool().unwrap_or(false),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn normalize(
     flow: &Flow,
@@ -189,6 +233,7 @@ pub fn normalize(
     prompt: &str,
     repair_status: &str,
     output: &str,
+    bash: &Value,
 ) -> Value {
     let at = Local::now();
     let mut data = base(flow, task_id, started, &at);
@@ -221,6 +266,7 @@ pub fn normalize(
     }
     data["prompt"] = json!(prompt);
     data["repair"] = json!({"status": repair_status, "output": output});
+    data["bash"] = normalize_bash(bash);
     data
 }
 
@@ -370,18 +416,33 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                 "output": "已完成修复并通过相关测试（示例）",
             });
         }
+        "bash" => {
+            let command = node.text.trim();
+            data["bash"] = normalize_bash(&json!({
+                "command": command,
+                "cwd": if node.cwd.is_empty() { "/workspace/demo" } else { &node.cwd },
+                "status": if success { "success" } else { "error" },
+                "exitCode": if success { 0 } else { 1 },
+                "stdout": if success { "检查通过，共 12 项测试" } else { "" },
+                "stderr": if success { "" } else { "命令执行失败：退出码 1" },
+                "durationMs": 842,
+                "timedOut": false,
+                "truncated": false,
+            }));
+        }
         _ => {}
     }
 }
 
 fn producer_kind(kind: &str) -> &'static str {
     match kind {
-        "issue" | "condition" | "check" | "prompt" | "repair" | "transition" => match kind {
+        "issue" | "condition" | "check" | "prompt" | "repair" | "transition" | "bash" => match kind {
             "issue" => "issue",
             "check" => "check",
             "prompt" => "prompt",
             "repair" => "repair",
             "transition" => "issue",
+            "bash" => "bash",
             _ => "context",
         },
         _ => "context",
@@ -687,6 +748,69 @@ fn fields() -> Vec<Value> {
             "已完成修复…",
             "repair",
         ),
+        field(
+            "bash.command",
+            "string",
+            "最近一次 Bash 节点执行的原始命令",
+            "npm test",
+            "bash",
+        ),
+        field(
+            "bash.cwd",
+            "string",
+            "Bash 命令的实际工作目录",
+            "/workspace/demo",
+            "bash",
+        ),
+        field(
+            "bash.status",
+            "string",
+            "Bash 执行状态：idle、success 或 error",
+            "success",
+            "bash",
+        ),
+        field(
+            "bash.exitCode",
+            "number | null",
+            "命令退出码；超时或被信号终止时为空",
+            "0",
+            "bash",
+        ),
+        field(
+            "bash.stdout",
+            "string",
+            "标准输出，最多保留 32 KiB",
+            "12 tests passed",
+            "bash",
+        ),
+        field(
+            "bash.stderr",
+            "string",
+            "标准错误输出，最多保留 32 KiB",
+            "",
+            "bash",
+        ),
+        field(
+            "bash.durationMs",
+            "number",
+            "命令执行耗时（毫秒）",
+            "842",
+            "bash",
+        ),
+        field(
+            "bash.timedOut",
+            "boolean",
+            "命令是否因节点超时设置被终止",
+            "false",
+            "bash",
+        ),
+        field(
+            "bash.truncated",
+            "boolean",
+            "标准输出或标准错误是否因长度上限被截断",
+            "false",
+            "bash",
+        ),
     ]);
     fields
 }
@@ -698,6 +822,7 @@ fn fields_for(kinds: &BTreeSet<String>) -> Vec<Value> {
         "check" => kinds.contains("check"),
         "prompt" => kinds.contains("prompt"),
         "repair" => kinds.contains("repair"),
+        "bash" => kinds.contains("bash"),
         _ => false,
     };
     fields()
@@ -728,6 +853,7 @@ pub fn node_name(kind: &str) -> &'static str {
         "send" => "发送卡片",
         "record" => "记录结果",
         "skip" => "跳过本次",
+        "bash" => "Bash 命令",
         _ => "未知节点",
     }
 }
@@ -843,6 +969,24 @@ pub fn node_doc(kind: &str) -> Value {
             }));
             "不增加数据字段，可把变量渲染成步骤备注。"
         }
+        "bash" => {
+            sections.push(json!({
+                "title": "选择工作目录并执行 Bash 命令",
+                "body": "可为每个 Bash 节点选择工作目录。恢复默认后，优先使用绑定项目的目录，未绑定时使用服务端工作目录。命令由服务端 /bin/bash 原样执行，不做 {字段} 模板替换，因此 ${变量}、命令替换和管道等 Bash 语法都可以直接使用。",
+                "examples": [
+                    doc_example("运行测试并保存输出", "bash", "npm test 2>&1 | tee test.log"),
+                    doc_example("按当前事项查询数据", "bash", "printf 'issue=%s\\n' \"$SW_ISSUE_ID\"\ncurl -fsS \"$SW_ISSUE_URL\""),
+                ]
+            }));
+            sections.push(json!({
+                "title": "环境变量与分支",
+                "body": "可使用 SW_WORKFLOW_NAME、SW_WORKFLOW_SOURCE、SW_WORKFLOW_PROJECT、SW_TASK_ID、SW_EVENT、SW_ISSUE_ID、SW_ISSUE_TITLE、SW_ISSUE_STATUS、SW_ISSUE_URL。退出码为 0 时走「成功」分支；非零退出、启动失败或超时走「失败」分支。结果保存在 bash 对象中，标准输出和标准错误分别最多保留 32 KiB。",
+                "examples": [
+                    doc_example("在下游记录结果", "markdown", "退出码：{bash.exitCode}\n\n```\n{bash.stdout}\n```")
+                ]
+            }));
+            "写入 bash 对象，包含命令、工作目录、状态、退出码、stdout、stderr、耗时、超时与截断标记。"
+        }
         "skip" => {
             sections.push(json!({
                 "title": "结束当前分支",
@@ -853,7 +997,7 @@ pub fn node_doc(kind: &str) -> Value {
         }
         _ => "未知节点。",
     };
-    if matches!(kind, "send" | "record" | "prompt" | "repair") {
+    if matches!(kind, "send" | "record" | "prompt" | "repair" | "bash") {
         tips.push("点击「上游数据」可查看当前节点实际可用的字段、类型、说明与示例 JSON。");
     }
     if matches!(kind, "send" | "record") {
@@ -862,6 +1006,11 @@ pub fn node_doc(kind: &str) -> Value {
     }
     if kind == "issue" {
         tips.push("自动扫描仅处理处理人为当前登录账户或处理人为空的事项；手动选择事项不受此限制。");
+    }
+    if kind == "bash" {
+        tips.push("Bash 命令拥有服务端工作目录的进程权限，请只配置可信命令。");
+        tips.push("命令超时范围为 1 到 600 秒，默认 60 秒；超时会终止整个进程组。");
+        tips.push("命令不会替换 {字段} 模板；请使用 $SW_ISSUE_ID 等环境变量读取上下文。");
     }
     json!({
         "kind": kind,
@@ -887,6 +1036,7 @@ pub fn catalog() -> Value {
         "send",
         "record",
         "skip",
+        "bash",
     ]
     .into_iter()
     .map(|kind| (kind.to_owned(), node_doc(kind)))
@@ -1301,6 +1451,7 @@ mod tests {
             "修复它",
             "completed",
             "ok",
+            &Value::Null,
         );
         assert_eq!(
             render_template(
@@ -1360,6 +1511,8 @@ mod tests {
                     text: String::new(),
                     owner: String::new(),
                     policy: graph::NodePolicy::default(),
+                    timeout: None,
+                    cwd: String::new(),
                 },
                 graph::Node {
                     id: "r".into(),
@@ -1369,6 +1522,8 @@ mod tests {
                     text: String::new(),
                     owner: String::new(),
                     policy: graph::NodePolicy::default(),
+                    timeout: None,
+                    cwd: String::new(),
                 },
             ],
             edges: vec![graph::Edge {
@@ -1457,10 +1612,42 @@ mod tests {
             "send",
             "record",
             "skip",
+            "bash",
         ] {
             assert_eq!(catalog["nodes"][kind]["kind"], kind);
             assert!(catalog["nodes"][kind]["sections"].as_array().unwrap().len() > 0);
         }
+    }
+
+    #[test]
+    fn bash_preview_exposes_execution_output() {
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"t","kind":"timer","x":0,"y":0},
+                {"id":"sh","kind":"bash","x":200,"y":0,"text":"npm test","timeout":30}
+            ],
+            "edges": [
+                {"source":"t","target":"sh","port":"out"}
+            ]
+        }))
+        .unwrap();
+        let work = Work {
+            graph,
+            ..Default::default()
+        };
+        let success = preview(&work, Some("sh"), None, None, None).unwrap();
+        assert_eq!(success["outputs"]["data"]["bash"]["status"], "success");
+        assert_eq!(success["outputs"]["data"]["bash"]["exitCode"], 0);
+        assert!(
+            success["outputs"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["path"] == "bash.stdout")
+        );
+        let failure = preview(&work, Some("sh"), None, None, Some("failure")).unwrap();
+        assert_eq!(failure["outputs"]["data"]["bash"]["status"], "error");
+        assert_eq!(failure["outputs"]["data"]["bash"]["exitCode"], 1);
     }
 
     #[test]
