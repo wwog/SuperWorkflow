@@ -1,4 +1,5 @@
 mod access;
+mod stats;
 mod actions;
 mod bash;
 mod providers;
@@ -100,7 +101,7 @@ fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 fn has_board_data(graph: &Graph) -> bool {
-    graph.has("pull") || graph.has("query") || graph.has("issue")
+    graph.has("stats") || graph.has("pull") || graph.has("query") || graph.has("issue")
 }
 fn migrate_issue_nodes(work: &mut Work) {
     let issues: Vec<(String, f64, f64)> = work
@@ -1305,12 +1306,12 @@ async fn verify_codex_steps(
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     patch_verification(&state, id, |job| {
-        job.begin_step("cli", "正在检查本机 Codex 接入点与版本")
+        job.begin_step("cli", "正在定位本机 Codex 接入点")
     })
     .await;
     let info = verify_guarded(
         cancel,
-        providers::probe(kind, &Binding::default(), ""),
+        cli::version_label(),
     )
     .await?;
     patch_verification(&state, id, |job| {
@@ -2013,11 +2014,11 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 old.clone().context("未绑定工具")?
             };
             drop(s);
-            let info = providers::probe(kind, &Binding::default(), "").await?;
+            let info = cli::version_label().await?;
             let options = cli::model_options().await?;
             let (model, effort) =
                 cli::validate(&options, &requested_model, &requested_effort)?;
-            cli::verify(&model, &effort).await?;
+            cli::verify_selected(&model, &effort, || {}).await?;
             s = state.lock().await;
             save_codex_binding(&mut s, kind, &old, info, model, effort)?;
         }
@@ -2430,7 +2431,7 @@ async fn main() -> Result<()> {
     if env::args().any(|arg| arg == "--verify-agent")
         && data.apps.get("codex").is_none_or(|a| a.model.is_empty())
     {
-        let info = providers::probe("codex", &Binding::default(), "").await?;
+        let info = cli::version_label().await?;
         let (model, effort) = cli::resolve_config(cli::DEFAULT_MODEL, "").await?;
         cli::verify(&model, &effort).await?;
         data.apps.insert(

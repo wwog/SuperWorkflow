@@ -278,7 +278,7 @@ export function NodeEditor({ selected }) {
       merge_approval: Boolean(policy.merge_approval),
     };
     const issueContextChanged =
-      ["issue", "pull", "query"].includes(k) &&
+      ["issue", "pull", "query", "stats"].includes(k) &&
       (draft.source !== f.source ||
         draft.project !== f.project ||
         draft.issue_type !== f.issue_type);
@@ -424,6 +424,24 @@ export function NodeEditor({ selected }) {
                 下游接「查库筛选」读取本地数据库。可通过 {"{pull.inserted}"}、
                 {"{pull.updated}"} 查看本次拉取摘要。
               </p>
+            </>
+          ) : k === "stats" ? (
+            <>
+              <label>看板项目
+                <select required value={projects.some(p => p.key === draft.source + "/" + draft.project) ? draft.source + "/" + draft.project : ""}
+                  onChange={e => {const [source,project]=e.target.value.split("/"); set({...draft, source, project, issue_type:""});}}>
+                  <option disabled value="">请选择已绑定的项目</option>
+                  {projects.map(p => <option key={p.key} value={p.key}>{s.label(p.key)}</option>)}
+                </select>
+              </label>
+              <label>统计周期
+                <select value={text || "today"} onChange={e=>write(e.target.value)}>
+                  <option value="today">今日至今</option>
+                  <option value="yesterday">昨日全天</option>
+                  <option value="week">滚动近 7 天（168 小时）</option>
+                </select>
+              </label>
+              <p>新增按创建时间统计，重新打开和系统修复按事项去重。待办取执行时快照。可在前面连接事项拉取以刷新本地数据。</p>
             </>
           ) : k === "query" ? (
             <QueryEditor draft={draft} set={set} text={text} write={write} />

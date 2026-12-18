@@ -219,6 +219,7 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
         "runtime": runtime,
         "issue": Value::Null,
         "issues": [],
+        "stats": Value::Null,
         "check": Value::Null,
         "prompt": "",
         "injectPrompt": [],
@@ -832,6 +833,9 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                 "output": "已完成修复并通过相关测试（示例）",
             });
         }
+        "stats" => {
+            data["stats"] = json!({"period":"2026-12-17","newBugs":5,"reopenedBugs":1,"repairedBugs":3,"totalIssues":32,"open":8,"priority":3,"urgent":1,"unassigned":2,"stale":1,"priorityIds":"DEMO-1、DEMO-2、DEMO-3"});
+        }
         "ai" | "http" => {
             data[&node.kind] = if success {
                 json!({"ok":true,"status":200,"error":"","text":r#"{"category":"UI"}"#,"data":{"category":"UI"}})
@@ -907,6 +911,7 @@ fn node_produces(kind: &str, text: &str) -> bool {
             | "issue"
             | "iterator"
             | "check"
+            | "stats"
             | "ai" | "http"
             | "bash"
             | "repair"
@@ -958,6 +963,18 @@ fn field(path: &str, kind: &str, description: &str, example: &str, availability:
 
 fn fields() -> Vec<Value> {
     let mut fields = vec![
+        field("stats.period", "string", "统计区间", "2026-12-17", "stats"),
+        field("stats.newBugs", "number", "新建事项", "5", "stats"),
+        field("stats.reopenedBugs", "number", "重新进入待处理", "1", "stats"),
+        field("stats.repairedBugs", "number", "系统修复", "3", "stats"),
+        field("stats.totalIssues", "number", "当前总数", "32", "stats"),
+        field("stats.open", "number", "当前待处理", "8", "stats"),
+        field("stats.priority", "number", "紧急及高优先级待办", "3", "stats"),
+        field("stats.urgent", "number", "紧急待办", "1", "stats"),
+        field("stats.unassigned", "number", "未分配待办", "2", "stats"),
+        field("stats.stale", "number", "七天未更新待办", "1", "stats"),
+        field("stats.priorityIds", "string", "优先待办编号，最多八条", "DEMO-1", "stats"),
+
         field("ai.ok", "boolean", "请求成功", "true", "ai"),
         field("ai.status", "number", "响应状态码", "200", "ai"),
         field("ai.error", "string", "错误信息", "", "ai"),
@@ -1598,6 +1615,10 @@ pub fn node_doc(kind: &str) -> Value {
     let mut sections = vec![];
     let mut tips: Vec<&str> = vec![];
     let output = match kind {
+        "stats" => {
+            sections.push(json!({"title":"统计区间与快照","body":"按服务器本地日期统计今日或昨日，也可回看 168 小时。高优先级编号先列紧急，再按创建时间从早到晚排列。","examples":[]}));
+            "使用 {stats.newBugs}、{stats.open} 等字段制作统计卡片。"
+        }
         "timer" => {
             sections.push(json!({
                 "title": "开始一次运行",

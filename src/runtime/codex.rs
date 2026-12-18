@@ -152,17 +152,6 @@ pub(super) async fn run(
 ) -> Result<String> {
     let local = tempfile::tempdir()?;
     let dir = local.path().canonicalize()?;
-    let version = cli::command()?
-        .arg("--version")
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    let version = String::from_utf8_lossy(&version.stdout);
-    ensure!(
-        version.trim() == cli::APP_SERVER_VERSION,
-        "当前 Codex app-server 协议版本 {} 尚未适配，请更新 SuperWorkflow 或切换匹配版本的 Codex",
-        version.trim()
-    );
     let login = env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".codex"))
@@ -188,6 +177,8 @@ pub(super) async fn run(
     let mut input = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     send(&mut input,json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"superworkflow","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await?;
+    let handshake = tokio::time::sleep(Duration::from_secs(60));
+    tokio::pin!(handshake);
     let mut thread = String::new();
     let mut turn = String::new();
     let mut response = String::new();
@@ -195,6 +186,7 @@ pub(super) async fn run(
     let mut pending: Vec<(Value, String, String, Value)> = vec![];
     loop {
         let line = tokio::select! {
+            _ = &mut handshake, if thread.is_empty() => bail!("Codex app-server 初始化或创建开发会话超时"),
             _=heartbeat.tick()=>{
                 if let Err(e)=event("heartbeat",json!("")){
                     if !turn.is_empty(){let _=send(&mut input,json!({"id":99,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}})).await;}
@@ -218,7 +210,7 @@ pub(super) async fn run(
             let log = logs.await.unwrap_or_default();
             bail!("app-server 断开：{}", cli::diagnostic(&log))
         };
-        let m: Value = serde_json::from_str(&line)?;
+        let m = cli::decode_message(&line).await?;
         if m.get("error").is_some() {
             #[cfg(test)]
             eprintln!("rpc {:?}", m["error"]);
@@ -227,6 +219,7 @@ pub(super) async fn run(
         let p = &m["params"];
         match m["method"].as_str() {
             None if m["id"] == 1 => {
+                cli::check_reply("initialize", &m["result"]).await?;
                 send(&mut input, json!({"method":"initialized"})).await?;
                 send(&mut input,json!({"id":2,"method":"thread/start","params":{
                     "model":model,"allowProviderModelFallback":false,"cwd":ws.path,"permissions":"development",
@@ -234,6 +227,7 @@ pub(super) async fn run(
                 }})).await?;
             }
             None if m["id"] == 2 => {
+                cli::check_reply("thread/start", &m["result"]).await?;
                 thread = field(&m["result"]["thread"], "id")?.into();
                 ensure!(m["result"]["model"] == model, "服务未使用指定模型");
                 ensure!(
@@ -254,6 +248,7 @@ pub(super) async fn run(
                 send(&mut input,json!({"id":3,"method":"turn/start","params":params})).await?;
             }
             None if m["id"] == 3 => {
+                cli::check_reply("turn/start", &m["result"]).await?;
                 turn = field(&m["result"]["turn"], "id")?.into();
                 event("agent.turn", json!({"turnId":turn}))?;
             }
@@ -309,7 +304,7 @@ pub(super) async fn run(
                         | "item/permissions/requestApproval"
                 ) {
                     event("policy.denied", json!({"method":method}))?;
-                    bail!("不支持的反向请求 {method}");
+                    return Err(cli::protocol_error(&format!("不支持的反向请求 {method}")).await);
                 }
                 match begin_approval(method, p)? {
                     ApprovalStart::Reply(result) => {

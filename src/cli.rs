@@ -7,7 +7,6 @@ use tokio::{
 };
 
 pub const DEFAULT_MODEL: &str = "deepseek-flash";
-pub const APP_SERVER_VERSION: &str = "codex-cli 0.178.0-alpha.5";
 const BUNDLED: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 
@@ -60,6 +59,18 @@ pub struct ModelOption {
     pub id: String,
     pub default_effort: String,
     pub efforts: Vec<EffortOption>,
+}
+
+// Build identifiers are diagnostic metadata only. Some wrappers omit --version.
+pub async fn version_label() -> Result<String> {
+    let mut cmd = command()?;
+    let label = timeout(Duration::from_secs(3), cmd.arg("--version").kill_on_drop(true).output())
+        .await.ok().and_then(Result::ok)
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.lines().next().map(|s| s.trim().chars().take(90).collect::<String>()))
+        .filter(|s| !s.is_empty());
+    Ok(label.unwrap_or_else(|| "Codex app-server".into()))
 }
 
 pub async fn model_options() -> Result<Vec<ModelOption>> {
@@ -444,6 +455,52 @@ async fn app_server_io(
     Ok((input, BufReader::new(stdout).lines(), logs))
 }
 
+pub async fn protocol_error(detail: &str) -> anyhow::Error {
+    let version = version_label().await.unwrap_or_default();
+    let version = match version.as_str() {
+        "" | "Codex app-server" => "版本未知",
+        label => label,
+    };
+    let error = anyhow::anyhow!("Codex app-server 协议可能与当前版本不兼容（{version}）：{detail}");
+    eprintln!("{error}");
+    error
+}
+
+// Accept new fields and notifications. Only check the parts of replies we consume.
+pub async fn decode_message(line: &str) -> Result<Value> {
+    let message: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => return Err(protocol_error("返回了无效 JSON").await),
+    };
+    if !message.is_object() {
+        return Err(protocol_error("预期收到 JSON-RPC 对象").await);
+    }
+    if let Some(code @ (-32600 | -32601 | -32602)) = message["error"]["code"].as_i64() {
+        let reason = match code {
+            -32600 => "请求格式无效",
+            -32601 => "方法不存在",
+            _ => "请求参数无效",
+        };
+        return Err(protocol_error(&format!("JSON-RPC {code}，{reason}")).await);
+    }
+    Ok(message)
+}
+
+pub async fn check_reply(method: &str, result: &Value) -> Result<()> {
+    let has_id = |key: &str| result[key]["id"].as_str().is_some_and(|id| !id.is_empty());
+    let valid = match method {
+        "initialize" => result.is_object(),
+        "model/list" => result["data"].is_array(),
+        "thread/start" => has_id("thread") && result["model"].is_string(),
+        "turn/start" => has_id("turn"),
+        _ => true,
+    };
+    if !valid {
+        return Err(protocol_error(&format!("{method} 响应缺少有效的必需字段")).await);
+    }
+    Ok(())
+}
+
 fn app_failure(message: &Value) -> Option<String> {
     let raw = if message.get("error").is_some() {
         &message["error"]
@@ -471,7 +528,7 @@ async fn app_message(
     logs: &mut Option<tokio::task::JoinHandle<String>>,
 ) -> Result<Value> {
     match lines.next_line().await? {
-        Some(line) => serde_json::from_str(&line).context("Codex app-server 返回了无效 JSON"),
+        Some(line) => decode_message(&line).await,
         None => {
             let log = match logs.take() {
                 Some(task) => task.await.unwrap_or_default(),
@@ -505,6 +562,7 @@ async fn app_initialize(
             bail!(error);
         }
         if message.get("method").is_none() && message["id"] == 1 {
+            check_reply("initialize", &message["result"]).await?;
             break;
         }
     }
@@ -530,6 +588,7 @@ async fn app_request(
             bail!(error);
         }
         if message.get("method").is_none() && message["id"] == id {
+            check_reply(method, &message["result"]).await?;
             return Ok(message["result"].clone());
         }
     }
@@ -660,12 +719,11 @@ fn verification_item_is_allowed(kind: &str) -> bool {
     )
 }
 
-async fn verify_turn(
+async fn start_read_only(
     process: &mut AppServer,
     path: &Path,
     model: &str,
-    effort: &str,
-) -> Result<String> {
+) -> Result<(ChildStdin, AppLines, Option<tokio::task::JoinHandle<String>>, String)> {
     let (mut input, mut lines, logs) = app_server_io(process).await?;
     let mut logs = Some(logs);
     app_initialize(&mut input, &mut lines, &mut logs).await?;
@@ -688,6 +746,37 @@ async fn verify_turn(
     .await?;
     let thread_id = field(&thread["thread"], "id")?.to_owned();
     ensure!(thread["model"] == model, "Codex app-server 未使用指定模型");
+    Ok((input, lines, logs, thread_id))
+}
+
+// Exercise the same protocol as verification, stopping before a billable turn.
+pub async fn probe(model: &str, effort: &str) -> Result<()> {
+    let models = model_options().await?;
+    let (model, effort) = if model.trim().is_empty() {
+        select(&models, "", "")?
+    } else {
+        validate(&models, model, effort)?
+    };
+    probe_thread(command()?, &model, &effort).await
+}
+
+async fn probe_thread(cmd: Command, model: &str, effort: &str) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mut process = AppServer::spawn(cmd, &root, Some(model), Some(effort))?;
+    let result = timeout(Duration::from_secs(20), start_read_only(&mut process, &root, model)).await;
+    process.stop().await;
+    drop(result.context("Codex 只读会话握手超时")??);
+    Ok(())
+}
+
+async fn verify_turn(
+    process: &mut AppServer,
+    path: &Path,
+    model: &str,
+    effort: &str,
+) -> Result<String> {
+    let (mut input, mut lines, mut logs, thread_id) = start_read_only(process, path, model).await?;
     let mut params = json!({
         "threadId": thread_id,
         "model": model,
@@ -861,45 +950,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requires a locally installed Codex app-server; performs the handshake and creates an ephemeral read-only thread without a model turn"]
     async fn live_app_server_thread_handshake() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let model = model_options()
-            .await
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap()
-            .id;
-        let mut process = AppServer::spawn(command().unwrap(), &root, Some(&model), Some("high"))
-            .unwrap();
-        let result = async {
-            let (mut input, mut lines, logs) = app_server_io(&mut process).await?;
-            let mut logs = Some(logs);
-            app_initialize(&mut input, &mut lines, &mut logs).await?;
-            let response = app_request(
-                &mut input,
-                &mut lines,
-                &mut logs,
-                2,
-                "thread/start",
-                json!({
-                    "model": model,
-                    "cwd": root,
-                    "ephemeral": true,
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                    "serviceName": "superworkflow_verify",
-                    "developerInstructions": "Return only OK. Do not use any tools."
-                }),
-            )
-            .await?;
-            ensure!(field(&response["thread"], "id").is_ok(), "缺少 thread id");
-            ensure!(response["model"] == model, "app-server 未使用指定模型");
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
-        process.stop().await;
-        result.unwrap();
+        probe("", "").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "Uses the locally bound model without sending a turn"]
+    async fn live_bound_codex_probe() {
+        let data: Data = serde_json::from_slice(&fs::read(DB).unwrap()).unwrap();
+        let binding = &data.apps["codex"];
+        let info = providers::probe("codex", binding, "").await.unwrap();
+        println!("{} · {} · 只读握手通过", info, binding.model);
     }
 
     #[test]
@@ -968,6 +1028,21 @@ enabled = true
     }
 
     #[tokio::test]
+    async fn protocol_diagnostics_preserve_ordinary_errors() {
+        let message = decode_message(r#"{"id":1,"error":{"code":401,"message":"unauthorized"}}"#)
+            .await.unwrap();
+        assert!(app_failure(&message).unwrap().contains("登录"));
+        decode_message(r#"{"method":"future/event","params":{}}"#).await.unwrap();
+        check_reply("initialize", &json!({"future":true})).await.unwrap();
+        let err = decode_message(r#"{"id":2,"error":{"code":-32601}}"#)
+            .await.unwrap_err().to_string();
+        assert!(err.contains("版本不兼容") && err.contains("-32601"));
+        let err = check_reply("thread/start", &json!({"thread":{},"model":"a"}))
+            .await.unwrap_err().to_string();
+        assert!(err.contains("版本不兼容") && err.contains("thread/start"));
+    }
+
+    #[tokio::test]
     async fn app_server_verification_uses_json_rpc() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1000,6 +1075,9 @@ done
         )
         .unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        // The fixture only understands stdio RPC and has no version command.
+        probe_thread(Command::new(&cli), model, "max").await.unwrap();
+        assert!(probe_thread(Command::new(&cli), "wrong-model", "max").await.is_err());
         let mut spawned = false;
         let result =
             verify_selected_with(Command::new(&cli), &path, model, "max", || spawned = true)

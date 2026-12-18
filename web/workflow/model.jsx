@@ -1,5 +1,5 @@
 import {
-  Sparkles, Globe, ArrowRightLeft,
+  ChartColumn, Sparkles, Globe, ArrowRightLeft,
   Activity,
   Plus,
   CalendarClock,
@@ -28,6 +28,7 @@ const appearance = {
   timer: [CalendarClock, "orange", "按周期或手动运行"],
   issue: [Box, "tapd", "读取当前账户或未分配处理人的 TAPD / Jira 事项"],
   pull: [CloudDownload, "tapd", "从看板增量同步新事项和状态变化到本地数据库"],
+  stats: [ChartColumn, "mint", "统计新增、重新打开、系统修复及待处理分布"],
   query: [DatabaseSearch, "tapd", "只查询本地数据库，按范围、状态、处理人筛选事项"],
   workflow: [Workflow, "purple", "把当前上下文传入另一个工作流，等待完成后继续"],
   iterator: [Repeat2, "purple", "逐项迭代数组，自动循环后续子流程"],

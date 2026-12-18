@@ -2,6 +2,7 @@
   "timer":      { "name": "触发器", "entry": true, "unique": true, "ports": { "out": "下一步" }, "required": "out" },
   "issue":      { "name": "缺陷扫描", "hidden": true, "provides": ["issue"], "ports": { "out": "下一步" } },
   "pull":       { "name": "事项拉取", "provides": ["pull"], "ports": { "out": "下一步" } },
+  "stats": {"name":"项目统计","provides":["stats"],"ports":{"out":"下一步"}},
   "query":      { "name": "查库筛选", "provides": ["query", "issue"], "ports": { "out": "下一步" } },
   "ai": {"name":"AI 处理","provides":["ai"],"ports":{"yes":"成功","no":"失败"},"required":"yes"},
   "http": {"name":"HTTP 请求","provides":["http"],"ports":{"yes":"成功","no":"失败"},"required":"yes"},

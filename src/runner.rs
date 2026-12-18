@@ -1862,6 +1862,7 @@ async fn execute_until(
                     "timer"
                         | "pull"
                         | "issue"
+                        | "stats"
                         | "query"
                         | "set"
                         | "iterator"
@@ -2236,6 +2237,11 @@ async fn execute_node(
             }
             j.log(msg.clone());
             "事项拉取"
+        }
+        "stats" => {
+            j.data["stats"] = stats::collect(db, f, &n.text, now() as i64)?;
+            *msg = format!("统计完成，当前待处理 {} 条", j.data["stats"]["open"]);
+            "项目统计"
         }
         "query" => {
             let config = schema::parse_query_config(&n.text)?;

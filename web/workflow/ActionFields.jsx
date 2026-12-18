@@ -22,6 +22,7 @@ function paths(info) {
         ) &&
         [
           "schema",
+          "stats",
           "issue",
           "issues",
           "check",

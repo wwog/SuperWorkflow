@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+#[cfg(feature = "mailbox")]
 use tokio::time::timeout;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -239,45 +240,8 @@ pub async fn probe(kind: &str, b: &Binding, project: &str) -> Result<String> {
             Ok(me["displayName"].as_str().context("Jira 账户无效")?.into())
         }
         "codex" => {
-            let out = timeout(
-                Duration::from_secs(8),
-                crate::cli::command()?
-                    .arg("--version")
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await
-            .context("版本检查超时")?
-            .context("未找到 Codex 接入点")?;
-            ensure!(out.status.success(), "Codex 版本检查失败");
-            let version: String = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .context("缺少版本号")?
-                .chars()
-                .take(90)
-                .collect();
-            ensure!(
-                version.trim() == crate::cli::APP_SERVER_VERSION,
-                "当前 Codex app-server 版本 {} 尚未适配，请使用桌面端内置 Codex，或将 CLI 切换到 {}",
-                version.trim(),
-                crate::cli::APP_SERVER_VERSION
-            );
-            let support = timeout(
-                Duration::from_secs(8),
-                crate::cli::command()?
-                    .args(["app-server", "--help"])
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await
-            .context("app-server 能力检查超时")?
-            .context("无法检查 Codex app-server 能力")?;
-            ensure!(
-                support.status.success(),
-                "当前 Codex 接入点不支持 app-server"
-            );
-            Ok(version)
+            crate::cli::probe(&b.model, &b.effort).await?;
+            Ok("app-server 握手、模型目录和临时只读会话检查通过".into())
         }
         _ => bail!("未知应用"),
     }
@@ -297,11 +261,11 @@ pub async fn codex_status() -> Value {
             "transport": "stdio"
         });
     };
-    let info = probe("codex", &Binding::default(), "").await;
+    let (version, info) = tokio::join!(crate::cli::version_label(), crate::cli::probe("", ""));
     json!({
         "available": true,
         "runnable": info.is_ok(),
-        "version": info.as_ref().ok(),
+        "version": version.ok(),
         "error": info.as_ref().err().map(|error| error.to_string()),
         "source": binary.source,
         "path": binary.path.to_string_lossy(),

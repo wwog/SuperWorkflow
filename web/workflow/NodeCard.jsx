@@ -185,6 +185,10 @@ export function Card({ data, selected }) {
           </div>
           {conn(f.source)}
         </>
+      ) : k === "stats" ? (
+        <button className="rule nodrag" onClick={edit}>
+          {({yesterday:"昨日全天", week:"滚动近 7 天"})[n.text] || "今日至今"} · 待办快照
+        </button>
       ) : k === "query" ? (
         <>
           <button

@@ -462,6 +462,14 @@ impl Data {
                         add("项目未绑定，去选择", "project");
                     }
                 }
+                "stats" => {
+                    if !self.projects.contains_key(&format!("{}/{}", f.source, f.project)) {
+                        add("请选择已绑定的看板项目", "edit");
+                    }
+                    if !matches!(n.text.as_str(), "" | "today" | "yesterday" | "week") {
+                        add("请选择有效的统计周期", "edit");
+                    }
+                }
                 "query" => {
                     if f.project.is_empty() {
                         add("请选择已绑定的看板项目", "edit");

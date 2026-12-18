@@ -10,12 +10,6 @@ import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 
 const cli = execFileSync("which", ["codex"], { encoding: "utf8" }).trim();
-const version = execFileSync(cli, ["--version"], { encoding: "utf8" }).trim();
-assert.equal(
-  version,
-  "codex-cli 0.178.0-alpha.5",
-  "Review the protocol before changing the CLI pin",
-);
 const dir = mkdtempSync(join(tmpdir(), "sw-rpc-"));
 const cwd = join(dir, "workspace");
 const home = join(dir, "home");
