@@ -11,7 +11,7 @@ import { request } from "../shared/request";
 import { BashOutput } from "../shared/BashOutput";
 import { effortLabel } from "../shared/effort";
 import { MemberPicker } from "../cards/MemberPicker";
-import { specs } from "./model";
+import { specs, syncSources } from "./model";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
 import { Directory } from "../projects/Directory";
@@ -38,6 +38,7 @@ export function NodeEditor({ selected }) {
     error: "",
   });
   const [timeout, writeTimeout] = useState(selected.timeout ?? 60);
+  const [parallel, setParallel] = useState(selected.parallel === true);
   const [cwd, setCwd] = useState(selected.cwd || "");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -71,7 +72,10 @@ export function NodeEditor({ selected }) {
     ? effortLabel(selectedModel?.defaultEffort)
     : effortLabel(appDefault?.effort || selectedModel?.defaultEffort);
   const defaultEffortMode = model ? "模型默认" : "跟随全局默认";
-  const projects = s.projects.filter((p) => p.valid);
+  const syncSource = syncSources[k];
+  const projects = s.projects.filter(
+    (p) => p.valid && (!syncSource || p.key.startsWith(syncSource + "/")),
+  );
   const projectBinding = s.projects.find(
     (p) => p.key === f.source + "/" + f.project,
   );
@@ -216,6 +220,8 @@ export function NodeEditor({ selected }) {
       !draft.schedule.days.length
     )
       return toast("请至少选择一天");
+    if (syncSource && !projects.some((p) => p.key === syncSource + "/" + text))
+      return toast("请选择已绑定的同步项目");
     if (k === "bash") {
       const error = bashError();
       if (error) return toast(error);
@@ -298,6 +304,7 @@ export function NodeEditor({ selected }) {
                 effort: k === "repair" ? effort.trim() : "",
                 policy: nextPolicy,
                 timeout: k === "bash" ? Number(timeout) : n.timeout,
+                parallel: k === "iterator" && parallel ? true : undefined,
                 cwd: k === "bash" ? cwd : undefined,
               };
             if (issueContextChanged && a.kind === "transition")
@@ -378,6 +385,28 @@ export function NodeEditor({ selected }) {
                 管理项目绑定 <ArrowRight />
               </button>
               {draft.project && <BoardFields draft={draft} set={set} />}
+            </>
+          ) : syncSource ? (
+            <>
+              <label>
+                {names[syncSource]} 同步项目
+                <select required value={text} onChange={(e) => write(e.target.value)}>
+                  <option disabled value="">请选择已绑定的项目</option>
+                  {projects.map((p) => (
+                    <option key={p.key} value={p.key.split("/")[1]}>
+                      {s.label(p.key)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" className="back" onClick={() => open("projects")}>
+                管理项目绑定 <ArrowRight />
+              </button>
+              <p>
+                同步所选项目到本地数据库，保留工作流默认项目和当前事项。
+                下游可用 {"{" + k + ".inserted}"} 查看新增数量，用
+                {"{" + k + ".updated}"} 查看状态变化数量。
+              </p>
             </>
           ) : k === "pull" ? (
             <>
@@ -499,8 +528,23 @@ export function NodeEditor({ selected }) {
             <>
               <p>
                 选择要遍历的 JSON
-                数组。每项会沿「每项处理」出口执行后续流程，路径结束后自动推进下一项；全部完成再从「迭代完成」继续。
+                数组。每项沿「每项处理」出口执行，全部完成后从「迭代完成」继续。
               </p>
+              <label>
+                执行方式
+                <select
+                  value={parallel ? "parallel" : "serial"}
+                  onChange={(event) => setParallel(event.target.value === "parallel")}
+                >
+                  <option value="serial">串行（默认）</option>
+                  <option value="parallel">并行</option>
+                </select>
+                <small className="fieldHint">
+                  {parallel
+                    ? "每批最多同时处理 4 项，各项变量相互独立。遇到审批、交互卡片、Agent、子工作流或嵌套迭代时，按输入顺序继续。"
+                    : "上一项处理完成后再开始下一项，可沿用上一项设置的变量。"}
+                </small>
+              </label>
               <label>
                 数组表达式
                 <input
@@ -529,6 +573,10 @@ export function NodeEditor({ selected }) {
                 迭代时可直接使用 {"{item}"}、{"{iteration.number}"}、
                 {"{iteration.count}"} 与 {"{current}"}。当数组来自 issues
                 时，当前缺陷同时映射到 {"{issue}"}，且 issues 会收窄为当前项。
+              </p>
+              <p>
+                单项失败后走出错节点的错误分支，未连接时继续下一项。
+                迭代完成后用 {"{iterationSummary.errorCount}"} 读取错误项数。
               </p>
             </>
           ) : k === "set" ? (

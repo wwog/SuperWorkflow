@@ -669,14 +669,16 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
             data["workflow"]["event"] = json!("新增");
             data["workflow"]["issueKey"] = json!("DEMO-1");
         }
-        "pull" => {
-            let first = sample_issue(&flow.source, &flow.project);
+        "pull" | "tapdSync" | "jiraSync" => {
+            let source = node.sync_source().unwrap_or(&flow.source);
+            let project = if node.sync_source().is_some() { &node.text } else { &flow.project };
+            let first = sample_issue(source, project);
             let mut second = first.clone();
             second["id"] = json!("DEMO-2");
             second["title"] = json!("保存后列表没有更新");
             data["pull"] = json!({
-                "source": flow.source,
-                "project": flow.project,
+                "source": source,
+                "project": project,
                 "syncedAt": now(),
                 "total": 120,
                 "inserted": 2,
@@ -688,6 +690,9 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                 "insertedItems": [first.clone(), second.clone()],
                 "changedItems": [first, second],
             });
+            if node.sync_source().is_some() {
+                data[&node.kind] = data["pull"].clone();
+            }
         }
         "query" => {
             let first = sample_issue(&flow.source, &flow.project);
@@ -906,7 +911,7 @@ fn node_produces(kind: &str, text: &str) -> bool {
     matches!(
         kind,
         "timer"
-            | "pull"
+            | "pull" | "tapdSync" | "jiraSync"
             | "query"
             | "issue"
             | "iterator"
@@ -1336,6 +1341,8 @@ fn fields() -> Vec<Value> {
             "对象或基础值",
             "iteration",
         ),
+        field("iterationSummary.total", "number", "本轮迭代总项数", "16", "iterationSummary"),
+        field("iterationSummary.errorCount", "number", "本轮有错误的项数，同一项只计一次", "2", "iterationSummary"),
         field(
             "iteration.index",
             "number",
@@ -1639,7 +1646,7 @@ pub fn node_doc(kind: &str) -> Value {
             }));
             "写入 issue（当前项）与 issues（完整批次），并保留事件原因。"
         }
-        "pull" => {
+        "pull" | "tapdSync" | "jiraSync" => {
             sections.push(json!({
                 "title": "把看板增量同步到本地数据库",
                 "body": "拉取节点读取当前绑定项目的看板列表，与本地 SQLite 实际数据逐条比对：本地不存在的记录写入并记为新增，已有记录更新标题、处理人、状态等字段，状态变化写入事件表。它不筛选、不消费游标，也不修改 issues 上下文，只输出清晰的拉取摘要 pull。",
@@ -1693,14 +1700,14 @@ pub fn node_doc(kind: &str) -> Value {
         "iterator" => {
             sections.push(json!({
                 "title": "逐项执行后续子流程",
-                "body": "迭代器读取上下文中的任意数组（默认 issues），沿「每项处理」出口执行后续流程。一条路径执行结束后自动推进下一项，全部完成后从「迭代完成」出口继续。迭代时 item/current 指向当前项，iteration.index、number、count、first、last 描述进度；迭代 issues 时 issue 与 issues 会收窄为当前缺陷。流程可以嵌套，也可以在迭代中暂停审批或等待 Agent，恢复后继续当前项。",
+                "body": "迭代器读取上下文中的任意数组（默认 issues），沿「每项处理」出口执行后续流程。默认串行，上一项结束后再处理下一项。并行模式每批最多同时处理 4 项，各项从相同的初始上下文开始。遇到审批、交互卡片、Agent、子工作流或嵌套迭代时，按输入顺序继续。全部完成后从「迭代完成」出口继续。迭代时 item/current 指向当前项，iteration.index、number、count、first、last 描述进度；迭代 issues 时 issue 与 issues 会收窄为当前缺陷。流程可以嵌套，也可以在迭代中暂停审批或等待 Agent，恢复后继续当前项。",
                 "examples": [
                     doc_example("遍历缺陷", "text", "issues"),
                     doc_example("遍历自检错误", "text", "check.errors"),
                     doc_example("遍历自定义集合", "text", "report.items")
                 ]
             }));
-            "提供 item、current 与 iteration 上下文；每项处理完成后再推进下一项。"
+            "提供 item、current 与 iteration 上下文；默认串行，可切换为并行。"
         }
         "set" => {
             sections.push(json!({
@@ -1829,7 +1836,10 @@ pub fn node_doc(kind: &str) -> Value {
         tips.push("自动扫描仅处理处理人为当前登录账户或处理人为空的事项；手动选择事项不受此限制。");
         tips.push("迭代器外可直接用 {{#each issues}} 在卡片中展示整批事项，并用一次操作统一批准后续流程。");
     }
-    if kind == "pull" {
+    if matches!(kind, "tapdSync" | "jiraSync") {
+        tips.push("此节点独立选择已绑定的项目，不改工作流默认项目。同步摘要同时保存在 pull 和对应的 tapdSync 或 jiraSync 中。");
+    }
+    if matches!(kind, "pull" | "tapdSync" | "jiraSync") {
         tips.push("拉取只更新本地数据库并输出 pull 摘要；要得到 issues，请继续连接查库筛选节点。");
         tips.push("本地不存在的记录记为新增；已存在记录只更新快照并记录状态变化。");
     }
@@ -1849,7 +1859,8 @@ pub fn node_doc(kind: &str) -> Value {
         tips.push("节点内选择优先；未选择时回退到应用中的默认 Agent、模型与思考程度。");
     }
     if kind == "iterator" {
-        tips.push("每项路径执行完后自动推进下一项；路径没有后续连线就表示当前项结束。");
+        tips.push("路径没有后续连线时，当前项结束。并行时，完成分支保留数组最后一项的普通变量。");
+        tips.push("每项失败时优先走该节点的错误出口，未连线则继续下一项。完成后用 {iterationSummary.errorCount} 读取错误项数。");
         tips.push("迭代器内暂停审批或等待 Agent 不会丢失进度，恢复后继续当前项。");
     }
     if kind == "set" {
@@ -1930,6 +1941,10 @@ pub fn preview(
         if graph::CONTRACTS[&node.kind].provides.is_subset(&ctx.input) {
             apply_sample(&work.flow, &mut input_data, node, success);
         }
+    }
+    if ctx.input.contains("iterationSummary") {
+        let total = input_data["issues"].as_array().map_or(0, Vec::len);
+        input_data["iterationSummary"] = json!({"total":total, "errorCount":usize::from(!success && total > 0)});
     }
     let mut output_data = input_data.clone();
     apply_sample(&work.flow, &mut output_data, target, success);
@@ -2764,6 +2779,7 @@ mod tests {
                     effort: String::new(),
                     policy: graph::NodePolicy::default(),
                     timeout: None,
+                    parallel: false,
                     cwd: String::new(),
                 },
                 graph::Node {
@@ -2778,6 +2794,7 @@ mod tests {
                     effort: String::new(),
                     policy: graph::NodePolicy::default(),
                     timeout: None,
+                    parallel: false,
                     cwd: String::new(),
                 },
             ],
@@ -2900,6 +2917,8 @@ mod tests {
             "timer",
             "issue",
             "pull",
+            "tapdSync",
+            "jiraSync",
             "query",
             "condition",
             "check",

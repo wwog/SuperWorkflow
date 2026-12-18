@@ -2,6 +2,8 @@
   "timer":      { "name": "触发器", "entry": true, "unique": true, "ports": { "out": "下一步" }, "required": "out" },
   "issue":      { "name": "缺陷扫描", "hidden": true, "provides": ["issue"], "ports": { "out": "下一步" } },
   "pull":       { "name": "事项拉取", "provides": ["pull"], "ports": { "out": "下一步" } },
+  "tapdSync":   { "name": "TAPD 同步", "provides": ["pull"], "ports": { "out": "完成", "no": "错误" } },
+  "jiraSync":   { "name": "Jira 同步", "provides": ["pull"], "ports": { "out": "完成", "no": "错误" } },
   "stats": {"name":"项目统计","provides":["stats"],"ports":{"out":"下一步"}},
   "query":      { "name": "查库筛选", "provides": ["query", "issue"], "ports": { "out": "下一步" } },
   "ai": {"name":"AI 处理","provides":["ai"],"ports":{"yes":"成功","no":"失败"},"required":"yes"},
@@ -16,7 +18,7 @@
   "set":        { "name": "设置变量", "ports": { "out": "下一步" } },
   "workflow":   { "name": "工作流", "provides": ["workflowCall"], "ports": { "out": "完成", "error": "失败" } },
   "note":       { "name": "备注", "ports": { "out": "下一步" } },
-  "transition": { "name": "状态流转", "requires": ["issue"], "ports": { "out": "下一步" } },
+  "transition": { "name": "状态流转", "requires": ["issue"], "ports": { "out": "下一步", "no": "错误" } },
   "send":       { "name": "发送卡片", "provides": ["card", "send"], "ports": { "out": "下一步" } },
   "record":     { "name": "记录结果", "ports": { "out": "下一步" } },
   "skip":       { "name": "跳过本次", "ports": {} }

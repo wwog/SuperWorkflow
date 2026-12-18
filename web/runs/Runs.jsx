@@ -165,12 +165,13 @@ export function Runs() {
                 cancelled: "已停止",
                 pending: "发起审批",
                 pending_agent: "Agent 运行中",
-                hit: "成功",
+                hit: r.itemErrors ? "已完成" : "成功",
                 skip: "跳过",
                 error: "失败",
               }[r.state]
             }
           </b>{" "}
+          {r.itemErrors > 0 && <b className="error">错误 {r.itemErrors} 项 · </b>}
           {r.kind} · {date(r.at)}{" "}
           {r.event && (
             <b className="hit">

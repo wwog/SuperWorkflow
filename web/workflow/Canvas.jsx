@@ -339,7 +339,7 @@ export function Canvas() {
           : e.port === "no" || e.port === "error"
             ? g.nodes.find((n) => n.id === e.source)?.kind === "check" ||
               g.nodes.find((n) => n.id === e.source)?.kind === "repair" ||
-              ["bash", "ai", "http"].includes(g.nodes.find((n) => n.id === e.source)?.kind) ||
+              ["bash", "ai", "http", "transition", "tapdSync", "jiraSync"].includes(g.nodes.find((n) => n.id === e.source)?.kind) ||
               g.nodes.find((n) => n.id === e.source)?.kind === "approval" ||
               g.nodes.find((n) => n.id === e.source)?.kind === "workflow"
               ? "#d97b7b"

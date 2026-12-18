@@ -4,6 +4,7 @@ export { contracts };
 
 const contextLabels = {
   iteration: "迭代器",
+  iterationSummary: "迭代汇总",
   workflowCall: "工作流",
   card: "卡片响应",
   send: "发送卡片",

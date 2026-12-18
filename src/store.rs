@@ -173,7 +173,12 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn test_snapshot(&self, source: &str, project: &str) -> Result<Self> {
+        self.test_projects(&BTreeSet::from([(source.into(), project.into())]))
+    }
+
+    pub fn test_projects(&self, projects: &BTreeSet<(String, String)>) -> Result<Self> {
         // A private temporary SQLite database bounds the page cache and disappears
         // on close. Never copy run_records or unrelated projects into a preview.
         let mut copy = Connection::open("")?;
@@ -192,13 +197,15 @@ impl Store {
                 let placeholders = vec!["?"; columns].join(",");
                 let mut insert =
                     tx.prepare(&format!("INSERT INTO {table} VALUES ({placeholders})"))?;
-                let mut rows = select.query(params![source, project])?;
-                while let Some(row) = rows.next()? {
-                    for i in 0..columns {
-                        insert
-                            .raw_bind_parameter(i + 1, row.get::<_, rusqlite::types::Value>(i)?)?;
+                for (source, project) in projects {
+                    let mut rows = select.query(params![source, project])?;
+                    while let Some(row) = rows.next()? {
+                        for i in 0..columns {
+                            insert
+                                .raw_bind_parameter(i + 1, row.get::<_, rusqlite::types::Value>(i)?)?;
+                        }
+                        insert.raw_execute()?;
                     }
-                    insert.raw_execute()?;
                 }
             }
             tx.commit()?;
@@ -730,6 +737,7 @@ impl Store {
                 "msg": payload["msg"],
                 "title": title,
                 "recordCount": 1,
+                "itemErrors": payload["itemErrors"],
                 "stepCount": steps.len(),
                 "doneSteps": done_steps,
                 "pendingSteps": pending_steps,
@@ -912,6 +920,7 @@ impl Store {
                 "issueCount": issues.len(),
                 "issues": issues,
                 "recordCount": record_count,
+                "itemErrors": payload["itemErrors"],
                 "stepCount": steps.len(),
                 "doneSteps": done_steps,
                 "pendingSteps": pending_steps,
@@ -1222,6 +1231,7 @@ fn history_preview(payload: &Value) -> Value {
                 "name": step["name"],
                 "status": step["status"],
                 "branch": step["branch"],
+                "iteration": step["iteration"],
                 "message": step["message"].as_str().map(|m| m.chars().take(180).collect::<String>()),
                 "startedAt": step["startedAt"],
                 "finishedAt": step["finishedAt"],
@@ -1235,7 +1245,7 @@ fn history_preview(payload: &Value) -> Value {
         "id":payload["id"], "source":payload["source"],
         "msg":payload["msg"], "bug":{"id":payload["bug"]["id"],"title":payload["bug"]["title"],"project":payload["bug"]["project"]},
         "startedAt":data["runtime"]["startedAt"],
-        "issues":issues, "steps":steps,
+        "issues":issues, "steps":steps, "itemErrors":payload["itemErrors"],
         "agentRunId":agent_run_id_in_run(payload),
         "trace":payload["trace"].as_array().map(|lines| &lines[lines.len().saturating_sub(8)..]),
     })
@@ -1267,6 +1277,7 @@ fn run_summary(run: &Value) -> Value {
         "id": run["id"],
         "source": run["source"],
         "msg": run["msg"],
+        "itemErrors": run["itemErrors"],
         "title": title,
         "bug": bug,
         "trace": run["trace"].as_array().map(|lines| &lines[lines.len().saturating_sub(8)..]),

@@ -4471,6 +4471,7 @@ main {
 
 .historyPending {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 10px;
   border: 1px solid #6a5431;
@@ -4480,6 +4481,7 @@ main {
 }
 
 .historyPending strong {
+  overflow-wrap: anywhere;
   color: #f1dfc1;
   font-size: 12px;
   font-weight: 550;
@@ -4492,7 +4494,8 @@ main {
 }
 
 .historyPendingActions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   margin-top: 4px;
 }

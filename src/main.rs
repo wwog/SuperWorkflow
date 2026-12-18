@@ -150,6 +150,7 @@ fn migrate_issue_nodes(work: &mut Work) {
             effort: String::new(),
             policy: graph::NodePolicy::default(),
             timeout: None,
+            parallel: false,
             cwd: String::new(),
         });
         for edge in &mut work.graph.edges {
@@ -695,6 +696,14 @@ impl Data {
     }
 }
 impl Work {
+    fn uses_board(&self, source: &str, project: Option<&str>) -> bool {
+        (has_board_data(&self.graph) && self.flow.source == source
+            && project.is_none_or(|p| self.flow.project == p))
+            || self.graph.nodes.iter().any(|node| {
+                node.sync_source() == Some(source) && project.is_none_or(|p| node.text == p)
+            })
+    }
+
     fn pause(&mut self) {
         self.enabled = false;
         self.waiting_for_slot = false;
@@ -763,7 +772,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
                 for w in d
                     .works
                     .iter_mut()
-                    .filter(|w| w.flow.source == k && has_board_data(&w.graph))
+                    .filter(|w| w.uses_board(k, None))
                 {
                     w.invalidate()?;
                 }
@@ -773,7 +782,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
         "unbind" => {
             let k = field(&v, "app")?;
             for w in &mut d.works {
-                if (w.flow.source == k && has_board_data(&w.graph))
+                if w.uses_board(k, None)
                     || (k == "im" && w.graph.has("send"))
                     || (k == "codex" && w.graph.uses_agent_defaults())
                 {
@@ -798,7 +807,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let k = key(&source, &project)?;
 
             for w in &mut d.works {
-                if has_board_data(&w.graph) && k == format!("{}/{}", w.flow.source, w.flow.project) {
+                if w.uses_board(&source, Some(&project)) {
                     w.invalidate()?;
                     w.repaired = Value::Null;
                 }

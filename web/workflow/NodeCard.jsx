@@ -13,7 +13,7 @@ import { modes } from "../app/navigation";
 import { useApp } from "../app/context";
 import { Mark } from "../shared/ui";
 import { connectionProblem, contracts } from "./connections";
-import { specs } from "./model";
+import { specs, syncSources } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
 import { readCard } from "../cards/model";
@@ -38,6 +38,7 @@ export function Card({ data, selected }) {
     f = w.flow,
     n = data.node,
     k = n.kind;
+  const syncSource = syncSources[k];
   const conditionText = n.text || f.filter;
   const callTarget =
     k === "workflow"
@@ -83,6 +84,8 @@ export function Card({ data, selected }) {
     timer: "触发器",
     issue: "事项来源",
     pull: "入库",
+    tapdSync: "同步",
+    jiraSync: "同步",
     query: "查库",
     workflow: "子流程",
     iterator: "循环",
@@ -135,8 +138,8 @@ export function Card({ data, selected }) {
         </div>
       )}
       <div className="heading">
-        {["issue", "pull", "query"].includes(k) ? (
-          <Mark id={f.source} />
+        {syncSource || ["issue", "pull", "query"].includes(k) ? (
+          <Mark id={syncSource || f.source} />
         ) : (
           <i className={color}>
             <I />
@@ -159,6 +162,13 @@ export function Card({ data, selected }) {
           </span>
           <ChevronDown size={15} />
         </button>
+      ) : syncSource ? (
+        <>
+          <button className="rule nodrag" onClick={edit}>
+            {n.text ? s.label(syncSource + "/" + n.text) : "选择同步项目"}
+          </button>
+          {conn(syncSource)}
+        </>
       ) : k === "pull" ? (
         <>
           <div className="details">
@@ -304,7 +314,7 @@ export function Card({ data, selected }) {
                 {k === "send"
                   ? readCard(n.text).name || "选择 TMM 会话"
                   : k === "iterator"
-                    ? "遍历 " + (n.text || "issues")
+                    ? (n.parallel ? "并行遍历 " : "串行遍历 ") + (n.text || "issues")
                     : brief(n.text || desc)}
               </span>
               {k !== "send" && n.text && (
@@ -390,7 +400,7 @@ export function Card({ data, selected }) {
                       borderColor:
                         port === "yes" ||
                         port === "each" ||
-                        (k === "workflow" && port === "out")
+                        port === "out"
                           ? "#57c8aa"
                           : k === "condition" || k === "iterator"
                             ? "#9898a3"

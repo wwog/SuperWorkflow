@@ -15,6 +15,12 @@ const taskStates = {
   error: "执行失败",
 };
 
+function taskState(entry) {
+  if (entry?.state === "hit" && entry.itemErrors > 0)
+    return `已完成 · 错误 ${entry.itemErrors} 项`;
+  return taskStates[entry?.state] || entry?.state;
+}
+
 export function TaskDetails({ id }) {
   const { choose, open, toast } = useApp();
   const [task, setTask] = useState(null);
@@ -89,7 +95,7 @@ export function TaskDetails({ id }) {
         ? pending.card
           ? "等待卡片响应"
           : "等待审批"
-        : taskStates[current?.state] || "已结束"
+        : taskState(current) || "已结束"
     : {
         waiting: "等待卡片响应",
         confirmed: "已收到继续动作",
@@ -143,7 +149,7 @@ export function TaskDetails({ id }) {
               >
                 <div className="taskRunHead">
                   <b className={"runState " + entry.state}>
-                    {taskStates[entry.state] || entry.state}
+                    {taskState(entry)}
                   </b>
                   <small>
                     {date(entry.at)} · {entry.kind || "操作"}

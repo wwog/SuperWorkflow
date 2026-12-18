@@ -132,8 +132,11 @@ export function triggerLabel(item) {
 export function branchLabel(step) {
   const branch = step?.branch;
   if (!branch) {
+    if (step?.iteration && step.status === "error") return "当前项失败";
+    if (step?.iteration && step.status === "skip") return "跳过当前项";
     return ["skip", "error"].includes(step?.status) ? "已中止" : "";
   }
+  if (["transition", "tapdSync", "jiraSync"].includes(step.kind) && branch === "no") return "错误分支";
   if (step.kind === "repair") {
     return branch === "no" ? "错误分支" : "完成分支";
   }
@@ -189,6 +192,8 @@ export function stepSummary(step) {
         ? `读取 ${issues.length} 条缺陷`
         : message || "未发现匹配缺陷";
       break;
+    case "tapdSync":
+    case "jiraSync":
     case "pull":
       text =
         message ||
@@ -553,6 +558,7 @@ function HistoryBranch({
     : item.doneSteps || 0;
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
   const state = latest?.state || item.state;
+  const itemErrors = latest?.itemErrors ?? item.itemErrors ?? 0;
   const title = latest?.bug?.title || item.title || item.msg;
   const listedIssues = new Set();
   for (const step of steps) {
@@ -583,11 +589,12 @@ function HistoryBranch({
           <strong>{oneLine(title, 30)}</strong>
           <span className="historyBranchMeta">
             <em className={`historyPill ${state || ""}`}>
-              {historyStates[state] || state || "已记录"}
+              {state === "hit" && itemErrors ? "已完成" : historyStates[state] || state || "已记录"}
             </em>
             <span>
               {done}/{total} 步
             </span>
+            {itemErrors > 0 && <em className="historyPill error">错误 {itemErrors} 项</em>}
             {fullIssues.length > 1 && <span>{fullIssues.length} 条缺陷</span>}
           </span>
           <span className="historyProgress" aria-hidden="true">
@@ -612,8 +619,9 @@ function HistoryBranch({
                       ? summary.issues
                       : fullIssues
                     : [];
+                const destination = step.nextNodeName || (step.iteration ? "当前项结束" : "结束");
                 const route = summary.branch
-                  ? `${summary.branch}${step.nextNodeName ? ` → ${step.nextNodeName}` : " → 结束"}`
+                  ? `${summary.branch} → ${destination}`
                   : summary.status === "skip" || summary.status === "error"
                     ? "流程已中止"
                     : "";

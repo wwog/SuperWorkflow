@@ -476,6 +476,14 @@ pub async fn issue(
         .context("缺陷已在 TAPD 删除，已清理本地记录")
 }
 
+// The local snapshot stores an unassigned owner as "", both APIs may return null.
+pub fn same_issue_core(left: &Value, right: &Value) -> bool {
+    let unassigned = |v: &Value| v.is_null() || v == "";
+    ["id", "title", "status"].iter().all(|key| left[*key] == right[*key])
+        && (left["owner"] == right["owner"]
+            || (unassigned(&left["owner"]) && unassigned(&right["owner"])))
+}
+
 pub async fn transition(
     db: &store::Store,
     f: &Flow,
@@ -489,9 +497,7 @@ pub async fn transition(
     ensure!(!target.is_empty(), "缺少目标状态");
     let current = issue(db, &f.source, b, &f.project, &f.id).await?;
     ensure!(
-        ["id", "title", "status", "owner"]
-            .iter()
-            .all(|key| current[*key] == bug[*key]),
+        same_issue_core(&current, bug),
         "缺陷已变化，取消状态流转"
     );
     let status_changed = current["status"] != target;

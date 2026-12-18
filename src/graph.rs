@@ -96,8 +96,20 @@ pub struct Node {
     pub policy: NodePolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cwd: String,
+}
+
+impl Node {
+    pub fn sync_source(&self) -> Option<&'static str> {
+        match self.kind.as_str() {
+            "tapdSync" => Some("tapd"),
+            "jiraSync" => Some("jira"),
+            _ => None,
+        }
+    }
 }
 
 impl NodePolicy {
@@ -145,6 +157,7 @@ impl Graph {
                 effort: String::new(),
                 policy: NodePolicy::default(),
                 timeout: None,
+                parallel: false,
                 cwd: String::new(),
             });
         }
@@ -294,6 +307,7 @@ impl Graph {
                 let mut output = parent.output.clone();
                 if source.kind == "iterator" && e.port == "done" {
                     output.remove("iteration");
+                    output.insert("iterationSummary".into());
                 }
                 (output, parent.reachable)
             });
@@ -444,6 +458,15 @@ impl Data {
                             || !f.issue_type.bytes().all(|b| b.is_ascii_digit()))
                     {
                         add("请选择 Jira 缺陷类型", "edit");
+                    }
+                }
+                "tapdSync" | "jiraSync" => {
+                    let source = n.sync_source().unwrap();
+                    if !self.apps.contains_key(source) {
+                        add(&format!("未连接 {}", source.to_uppercase()), source);
+                    }
+                    if !key(source, &n.text).is_ok_and(|k| self.projects.contains_key(&k)) {
+                        add("请选择该来源已绑定的看板项目", "edit");
                     }
                 }
                 "pull" => {

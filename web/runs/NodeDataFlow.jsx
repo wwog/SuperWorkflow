@@ -102,11 +102,13 @@ function FlowStep({ step, index }) {
     step.nextNodeName ||
     (state === "pending"
       ? "等待响应后继续"
-      : ["skip", "error", "cancelled"].includes(state)
-        ? "未继续执行"
-        : "流程结束");
+      : step.iteration && state !== "cancelled"
+        ? "当前项结束"
+        : ["skip", "error", "cancelled"].includes(state)
+          ? "未继续执行"
+          : "流程结束");
   const branch = step.branch
-    ? step.kind === "repair"
+    ? ["repair", "transition", "tapdSync", "jiraSync"].includes(step.kind)
       ? step.branch === "no"
         ? "错误分支"
         : "完成分支"
@@ -115,9 +117,13 @@ function FlowStep({ step, index }) {
           ? "失败分支"
           : "成功分支"
       : branches[step.branch] || step.branch
-    : ["skip", "error", "cancelled"].includes(state)
-      ? "已中止"
-      : "结束";
+    : step.iteration && state === "error"
+      ? "当前项失败"
+      : step.iteration && state === "skip"
+        ? "跳过当前项"
+        : ["skip", "error", "cancelled"].includes(state)
+          ? "已中止"
+          : "结束";
   return (
     <details
       className={`flowStep ${state}`}
