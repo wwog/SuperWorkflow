@@ -24,7 +24,7 @@ import { NodeHelp } from "./NodeHelp";
 import { QueryEditor } from "./QueryEditor";
 import { readCall, writeCall } from "./call";
 export function NodeEditor({ selected }) {
-  const { w, s, runtime, open, save, toast } = useApp(),
+  const { w, s, runtime, open, save, send, toast } = useApp(),
     g = w.graph,
     f = w.flow;
   const [draft, set] = useState(f);
@@ -582,7 +582,7 @@ export function NodeEditor({ selected }) {
               <p>
                 迭代时可直接使用 {"{item}"}、{"{iteration.number}"}、
                 {"{iteration.count}"} 与 {"{current}"}。当数组来自 issues
-                时，当前缺陷同时映射到 {"{issue}"}，且 issues 会收窄为当前项。
+                时，issues 只包含当前项，可用 {"{issues[0].title}"} 读取标题。
               </p>
               <p>
                 单项失败后走出错节点的错误分支，未连接时继续下一项。
@@ -603,7 +603,7 @@ export function NodeEditor({ selected }) {
                 className="markup"
                 rows={8}
                 spellCheck={false}
-                placeholder={'{"report.title":"{issue.title}"}'}
+                placeholder={'{"report.title":"{issues[0].title}"}'}
               />
             </>
           ) : k === "check" ? (
@@ -972,6 +972,17 @@ export function NodeEditor({ selected }) {
           )}
           <DataPreview
             key={JSON.stringify([w.uid, w.revision, n.id])}
+            onRunToNode={async () => {
+              let failure;
+              const result = await send(
+                { op: "run_to_node", uid: w.uid, revision: w.revision, nodeId: n.id },
+                (message) => { failure = message; },
+              );
+              const taskId = result?.works?.find((work) => work.uid === w.uid)?.activeTask;
+              if (!taskId) throw Error(failure || "未收到任务 ID，请先查看执行历史");
+              return taskId;
+            }}
+            onHistory={(taskId) => open("history", taskId, taskId)}
             testRequest={{
               uid: w.uid,
               revision: w.revision,

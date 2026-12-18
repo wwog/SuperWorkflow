@@ -49,12 +49,12 @@ fn merge_card(
         .with_timezone(&chrono::Local)
         .format("%m-%d %H:%M %:z");
     let html = format!(
-        "<p class='sw-description'>{{issue.description}}</p><small>仅批准 {} · 截止 {deadline}</small><footer class='sw-muted'>完整差异请在 Web 查看</footer>",
+        "<p class='sw-description'>{{issues[0].description}}</p><small>仅批准 {} · 截止 {deadline}</small><footer class='sw-muted'>完整差异请在 Web 查看</footer>",
         excerpt(&merge.commit, 10)
     );
     let mut model = cards::model(
         &json!({"account":account,"chat":chat,"allowed":allowed,"interactive":true,
-        "title":"合并审批 · {issue.title}","html":html,
+        "title":"合并审批 · {issues[0].title}","html":html,
         "actions":[{"id":"approve","label":"批准合并","style":"primary","behavior":"continue"},
             {"id":"reject","label":"拒绝合并","style":"neutral","behavior":"stop"}]})
         .to_string(),
@@ -65,7 +65,7 @@ fn merge_card(
         expires: expires.try_into()?,
     });
     let data =
-        json!({"issue":{"title":excerpt(title,120),"description":excerpt(&description,600)}});
+        json!({"issues":[{"title":excerpt(title,120),"description":excerpt(&description,600)}]});
     Ok((model, data))
 }
 
@@ -169,7 +169,7 @@ async fn send_result_card(
     detail: &str,
     task_id: &str,
 ) -> Result<()> {
-    let html = "<table><tr><th>结果</th><td>{issue.status}</td></tr><tr><th>操作人</th><td>{issue.owner}</td></tr><tr><th>内容</th><td><code>{issue.title}</code></td></tr></table><p class='sw-muted'>原审批入口已按最终结果生效，重复点击会被服务端拒绝。</p>";
+    let html = "<table><tr><th>结果</th><td>{issues[0].status}</td></tr><tr><th>操作人</th><td>{issues[0].owner}</td></tr><tr><th>内容</th><td><code>{issues[0].title}</code></td></tr></table><p class='sw-muted'>原审批入口已按最终结果生效，重复点击会被服务端拒绝。</p>";
     let model = cards::model(
         &json!({
             "account":account,"chat":chat,"allowed":[],"interactive":false,
@@ -178,11 +178,11 @@ async fn send_result_card(
         .to_string(),
         account,
     )?;
-    let data = json!({"issue":{
+    let data = json!({"issues":[{
         "status":decision_label(decision),
         "owner":actor,
         "title":detail
-    }});
+    }]});
     cards::send(im, model, &data, task_id).await?;
     Ok(())
 }
@@ -254,7 +254,7 @@ async fn deliver_agent_cards(im: &Mailbox, account: &str, db: &Arc<Runtime>) -> 
         let detail = command
             .clone()
             .unwrap_or_else(|| reason.clone().unwrap_or_else(|| format!("{kind} 权限请求")));
-        let html = "<table><tr><th>任务</th><td>{issue.id}</td></tr><tr><th>项目</th><td>{issue.project}</td></tr><tr><th>事项</th><td>{issue.status}</td></tr><tr><th>类型</th><td>{issue.priority}</td></tr><tr><th>指令 / 请求</th><td><code>{issue.title}</code></td></tr><tr><th>原因</th><td>{issue.description}</td></tr><tr><th>命中规则</th><td>{issue.severity}</td></tr></table><p>该操作不会自动通过，请确认后批准或拒绝。</p>";
+        let html = "<table><tr><th>任务</th><td>{issues[0].id}</td></tr><tr><th>项目</th><td>{issues[0].project}</td></tr><tr><th>事项</th><td>{issues[0].status}</td></tr><tr><th>类型</th><td>{issues[0].priority}</td></tr><tr><th>指令 / 请求</th><td><code>{issues[0].title}</code></td></tr><tr><th>原因</th><td>{issues[0].description}</td></tr><tr><th>命中规则</th><td>{issues[0].severity}</td></tr></table><p>该操作不会自动通过，请确认后批准或拒绝。</p>";
         let model = cards::model(
             &json!({
                 "account":card_account,"chat":chat,"allowed":allowed,"interactive":true,
@@ -267,11 +267,11 @@ async fn deliver_agent_cards(im: &Mailbox, account: &str, db: &Arc<Runtime>) -> 
             .to_string(),
             account,
         )?;
-        let data = json!({"issue":{
+        let data = json!({"issues":[{
             "id":run,"project":project,"status":subject,"priority":kind,
             "title":detail,"description":reason.clone().unwrap_or_default(),
             "severity":matched.clone().unwrap_or_else(|| "手动审批".into())
-        }});
+        }]});
         let sent = cards::send(im, model, &data, &approval).await;
         let receipt = sent
             .as_ref()

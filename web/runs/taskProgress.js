@@ -54,3 +54,27 @@ export function withTaskProgress(task) {
     })),
   };
 }
+
+// A manual run has a task ID before it has a row in the history database.
+// Keep this branch out of the persisted list and its pagination cursors.
+export function withRunningBranch(history, started, filter, detail, activeTask) {
+  if (!started || !started.taskId.includes(filter.trim().toLowerCase()))
+    return history;
+  const { taskId, triggerAt } = started;
+  if (history.items.some((item) => item.taskId === taskId)) return history;
+  const latest = detail?.taskId === taskId ? detail.records?.at(-1) : null;
+  if (activeTask !== taskId && !latest) return history;
+  const branch = {
+    taskId,
+    triggerAt,
+    triggerKind: "手动",
+    title: latest?.msg || "工作流执行中",
+    state: latest?.state || "running",
+    steps: latest?.steps || [],
+  };
+  return {
+    ...history,
+    items: [branch, ...history.items],
+    total: history.total + 1,
+  };
+}

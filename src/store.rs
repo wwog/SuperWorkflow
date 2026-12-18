@@ -1850,7 +1850,7 @@ mod tests {
                         "msg": "执行结束",
                         "bug": {"id": format!("BUG-{index}"), "title": "示例缺陷", "status": "new"},
                         "data": {"large": "payload"},
-                        "steps": [{"nodeId":"issue","output":{"issue":{"id":format!("BUG-{index}")}}}],
+                        "steps": [{"nodeId":"issue","output":{"issues":[{"id":format!("BUG-{index}")}]}}],
                     }),
                 )
                 .unwrap();

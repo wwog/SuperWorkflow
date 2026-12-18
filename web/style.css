@@ -348,8 +348,34 @@ input[type="time"] {
   height: 32px;
   color: #a6a5b0;
 }
-.heading .icon {
-  margin-right: -6px;
+.node .editHint {
+  position: absolute;
+  right: 0;
+  top: -34px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: #d0c4ff;
+  background: #302a43;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.react-flow__node:not(.dragging) .node:hover:not(:has(.nextStep:hover, .react-flow__handle:hover)) .editHint,
+.node .editHint:focus-visible {
+  opacity: 1;
+}
+.inset,
+.eventMode,
+.connection {
+  border-radius: 8px;
+}
+.connection,
+.summary,
+.rule,
+.errors > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
 }
 .inset,
 .rule {
@@ -363,10 +389,6 @@ input[type="time"] {
 }
 .inset svg {
   color: #acacb7;
-}
-.inset svg:last-child,
-.connection svg:last-child {
-  margin-left: auto;
 }
 .details {
   padding: 12px 0;
@@ -1075,7 +1097,7 @@ main {
   padding: 5px;
   margin-top: 12px;
 }
-.errors button {
+.errors > div {
   font-size: 13px;
   justify-content: flex-start;
   gap: 6px;
@@ -1084,11 +1106,8 @@ main {
   width: 100%;
   text-align: left;
 }
-.errors button:disabled {
-  opacity: 1;
-}
-.errors button svg:last-child:not(:first-child) {
-  margin-left: auto;
+.errors svg {
+  flex-shrink: 0;
 }
 .react-flow .node:has(.branches) .rule {
   width: 100%;
@@ -1421,6 +1440,9 @@ main {
   .shell {
     --list: 172px;
   }
+  .listTitle small {
+    display: none;
+  }
   .zoom u,
   .zoom button:last-child {
     display: none;
@@ -1452,6 +1474,9 @@ main {
     padding: 13px 8px;
     font-size: 14px;
     gap: 4px;
+  }
+  .listTitle .icon {
+    width: 25px;
   }
   .entries {
     padding: 0 5px;
@@ -1519,9 +1544,6 @@ main {
   .shell:not(.collapsed) .center u {
     display: none;
   }
-  .listTitle small {
-    display: none;
-  }
 }
 .candidates {
   margin-top: 30px;
@@ -1584,7 +1606,7 @@ main {
   margin: 10px 0;
   white-space: pre-wrap;
 }
-.details button {
+.details > div {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3950,6 +3972,39 @@ main {
   display: grid;
   gap: 12px;
   padding: 14px;
+}
+.upstreamRun {
+  display: grid;
+  gap: 9px;
+  font-size: 13px;
+}
+.upstreamRun p,
+.upstreamRun small {
+  margin: 0;
+}
+.upstreamRun.formal .segmented button[aria-pressed="true"],
+.upstreamRun.formal .upstreamActions button:first-child {
+  background: #493221;
+  color: #ffc281;
+}
+.upstreamRun .segmented button[aria-pressed="true"]:disabled {
+  opacity: 1;
+}
+.upstreamRun [role="status"] {
+  padding: 8px 10px;
+  background: #ffffff08;
+  border-radius: 7px;
+}
+.upstreamRun.formal .dataNote {
+  color: #efbc89;
+}
+.upstreamActions button {
+  font-size: 12px;
+  padding: 7px 8px;
+}
+.upstreamActions button:first-child {
+  background: #343047;
+  color: #dfd5ff;
 }
 .upstreamActions {
   display: flex;

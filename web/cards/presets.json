@@ -13,7 +13,7 @@
     "theme": "brand",
     "center": false,
     "interactive": false,
-    "html": "<span class='sw-badge sw-info'>今日动态 · {count} 条</span> <small>{runtime.weekday}　{runtime.time}</small>\n{{#each issues}}<hr><small>{issue.project}　/　{issue.id}</small><h3>{issue.title}</h3><p><span class='sw-badge sw-warning'>{issue.priority}</span>　{issue.status}　·　{issue.owner}</p><small>{issue.url}</small>{{/each}}"
+    "html": "<span class='sw-badge sw-info'>今日动态 · {count} 条</span> <small>{runtime.weekday}　{runtime.time}</small>\n{{#each issues}}<hr><small>{item.project}　/　{item.id}</small><h3>{item.title}</h3><p><span class='sw-badge sw-warning'>{item.priority}</span>　{item.status}　·　{item.owner}</p><small>{item.url}</small>{{/each}}"
   },
   "review": {
     "name": "缺陷审核",
@@ -21,7 +21,7 @@
     "theme": "light",
     "center": false,
     "interactive": true,
-    "html": "<small>{runtime.datetime}　·　请确认是否继续处理</small>\n{{#each issues}}<hr><span class='sw-badge sw-warning'>{issue.severity}</span>　<code>{issue.id}</code><h3>{issue.title}</h3><blockquote>{issue.description}</blockquote><p>负责人　{issue.owner}　·　{issue.status}</p>{{/each}}",
+    "html": "<small>{runtime.datetime}　·　请确认是否继续处理</small>\n{{#each issues}}<hr><span class='sw-badge sw-warning'>{item.severity}</span>　<code>{item.id}</code><h3>{item.title}</h3><blockquote>{item.description}</blockquote><p>负责人　{item.owner}　·　{item.status}</p>{{/each}}",
     "actions": [
       {
         "id": "confirm",
@@ -43,7 +43,7 @@
     "theme": "light",
     "center": false,
     "interactive": true,
-    "html": "<div class='sw-row'><small>{runtime.datetime}</small><small>{workflow.project}</small></div>\n{{#each issues}}<section class='sw-issue'><div class='sw-row'><code><a href='{issue.url}'>{issue.id}</a></code><span class='sw-badge sw-warning'>{issue.status}</span><span class='sw-badge sw-info'>{issue.priority}</span><small>{issue.owner}</small></div><h3><a href='{issue.url}'>{issue.title}</a></h3><p class='sw-description'>{issue.description}</p></section>{{/each}}\n<small>修复后自动合并；后续节点可根据 card.action 决定处理分支。</small>",
+    "html": "<div class='sw-row'><small>{runtime.datetime}</small><small>{workflow.project}</small></div>\n{{#each issues}}<section class='sw-issue'><div class='sw-row'><code><a href='{item.url}'>{item.id}</a></code><span class='sw-badge sw-warning'>{item.status}</span><span class='sw-badge sw-info'>{item.priority}</span><small>{item.owner}</small></div><h3><a href='{item.url}'>{item.title}</a></h3><p class='sw-description'>{item.description}</p></section>{{/each}}\n<small>修复后自动合并；后续节点可根据 card.action 决定处理分支。</small>",
     "actions": [
       {
         "id": "repair",
@@ -74,6 +74,6 @@
     "theme": "dark",
     "center": false,
     "interactive": false,
-    "html": "<small>{runtime.datetime}　·　{workflow.project}</small>\n{{#each issues}}<hr><span class='sw-badge sw-danger'>{issue.event}</span>　<strong>{issue.id}</strong><h3>{issue.title}</h3><p>{issue.owner}　·　{issue.priority}　·　{issue.status}</p>{{/each}}"
+    "html": "<small>{runtime.datetime}　·　{workflow.project}</small>\n{{#each issues}}<hr><span class='sw-badge sw-danger'>{item.event}</span>　<strong>{item.id}</strong><h3>{item.title}</h3><p>{item.owner}　·　{item.priority}　·　{item.status}</p>{{/each}}"
   }
 }

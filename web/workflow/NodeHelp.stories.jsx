@@ -6,7 +6,7 @@ export default {
   args: {
     open: true,
     onClose: () => {},
-    schema: "superworkflow.node-data/3",
+    schema: "superworkflow.node-data/4",
     fields: [
       {
         path: "workflow.name",
@@ -14,7 +14,7 @@ export default {
         description: "当前工作流名称",
       },
       {
-        path: "issue.title",
+        path: "issues[0].title",
         type: "string",
         description: "问题标题",
       },
@@ -27,12 +27,12 @@ export default {
       sections: [
         {
           title: "用变量编写 22 型卡片",
-          body: "模板正文使用 {字段路径} 插入变量。数组用 each 循环遍历，循环内用 {issue.title}。",
+          body: "模板正文使用 {字段路径} 插入变量。数组用 each 循环遍历，循环内用 {item.title}。",
           examples: [
             {
               label: "缺陷日报 HTML",
               language: "html",
-              code: "{{#each issues}}<h3>{issue.title}</h3><p>{issue.id} · {issue.owner}</p>{{/each}}",
+              code: "{{#each issues}}<h3>{item.title}</h3><p>{item.id} · {item.owner}</p>{{/each}}",
             },
           ],
         },

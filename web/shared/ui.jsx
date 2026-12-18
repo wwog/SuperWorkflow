@@ -53,6 +53,7 @@ export function Segmented({
   options,
   label,
   compact = false,
+  disabled = false,
 }) {
   return (
     <div
@@ -64,6 +65,7 @@ export function Segmented({
         <button
           type="button"
           key={option.value}
+          disabled={disabled}
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
         >

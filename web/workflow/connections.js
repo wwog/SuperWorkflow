@@ -3,6 +3,7 @@ import contracts from "./contracts.json" with { type: "json" };
 export { contracts };
 
 const contextLabels = {
+  issues: contracts.query.name,
   iteration: "迭代器",
   iterationSummary: "迭代汇总",
   workflowCall: "工作流",
@@ -14,11 +15,15 @@ export function contextName(key) {
   return contracts[key]?.name || contextLabels[key] || key;
 }
 
+export function contextNames(keys) {
+  return [...new Set(keys.map(contextName))];
+}
+
 export function inputLabel(kind) {
   const { entry, requires } = contracts[kind];
   if (entry) return "起点";
   return requires?.length
-    ? "需先经过" + requires.map(contextName).join("、")
+    ? "需先经过" + contextNames(requires).join("、")
     : "通用";
 }
 

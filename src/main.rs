@@ -90,6 +90,7 @@ mod messages;
 mod check;
 mod cli;
 mod graph;
+mod transfer;
 mod schedule;
 mod store;
 static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
@@ -104,42 +105,41 @@ fn uid() -> String {
 fn has_board_data(graph: &Graph) -> bool {
     graph.has("stats") || graph.has("pull") || graph.has("query") || graph.has("issue")
 }
-fn migrate_issue_nodes(work: &mut Work) {
-    let issues: Vec<(String, f64, f64)> = work
-        .graph
+fn migrate_issue_nodes(flow: &Flow, graph: &mut Graph) {
+    let issues: Vec<(String, f64, f64)> = graph
         .nodes
         .iter()
         .filter(|node| node.kind == "issue")
         .map(|node| (node.id.clone(), node.x, node.y))
         .collect();
     for (id, x, y) in issues {
-        let Some(node) = work.graph.nodes.iter_mut().find(|node| node.id == id) else {
+        let Some(node) = graph.nodes.iter_mut().find(|node| node.id == id) else {
             continue;
         };
         node.kind = "pull".into();
         node.x = x - 140.;
         node.text.clear();
         let query_id = uid();
-        let statuses = if work.flow.mode == "new" {
+        let statuses = if flow.mode == "new" {
             Vec::new()
-        } else if !work.flow.actionable.is_empty() {
-            work.flow.actionable.clone()
+        } else if !flow.actionable.is_empty() {
+            flow.actionable.clone()
         } else {
-            work.flow.statuses.clone()
+            flow.statuses.clone()
         };
         let config = json!({
-            "scope": if work.flow.mode == "new" { "pulled_new" } else { "all" },
+            "scope": if flow.mode == "new" { "pulled_new" } else { "all" },
             "statuses": statuses,
             "ownerMode": "current",
             "owner": "",
-            "title": work.flow.title,
-            "issueType": work.flow.issue_type,
+            "title": flow.title,
+            "issueType": flow.issue_type,
             "limit": 50,
             "order": "modified_desc",
             "skipRepaired": false,
             "emptyContinue": false,
         });
-        work.graph.nodes.push(graph::Node {
+        graph.nodes.push(graph::Node {
             id: query_id.clone(),
             kind: "query".into(),
             x: x + 140.,
@@ -154,12 +154,12 @@ fn migrate_issue_nodes(work: &mut Work) {
             parallel: false,
             cwd: String::new(),
         });
-        for edge in &mut work.graph.edges {
+        for edge in &mut graph.edges {
             if edge.source == id {
                 edge.source = query_id.clone();
             }
         }
-        work.graph.edges.push(graph::Edge {
+        graph.edges.push(graph::Edge {
             source: id,
             target: query_id,
             port: "out".into(),
@@ -558,7 +558,7 @@ impl Data {
                 value["pending"] = w
                     .pending
                     .as_ref()
-                    .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.data["issue"],"iteration":j.data.get("iteration"),"at":j.at}))
+                    .map(|j| json!({"id":j.id,"taskId":j.task_id,"card":j.card.is_some(),"message":j.message,"issue":j.issue,"bug":j.data["issues"][0],"iteration":j.data.get("iteration"),"at":j.at}))
                     .unwrap_or(Value::Null);
                 value["pendingAgents"] = json!(w
                     .pending_agents
@@ -615,10 +615,7 @@ impl Data {
             d.works.push(w);
         }
         for (i, w) in d.works.iter_mut().enumerate() {
-            migrate_issue_nodes(w);
-            for node in w.graph.nodes.iter_mut().filter(|node| node.kind == "send") {
-                cards::upgrade_repair(&mut node.text);
-            }
+            migrate_issue_nodes(&w.flow, &mut w.graph);
             let old = if raw["works"][i].is_null() {
                 &raw["flow"]
             } else {
@@ -833,26 +830,12 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             }
         }
 
+        "import" => {
+            let works = transfer::import(&v["bundle"], s)?;
+            d.works.extend(works);
+        }
         "save" => {
-            let f: Flow = serde_json::from_value(v["flow"].clone())?;
-            if let Some(calendar) = &f.schedule {
-                ensure!(f.minutes == 0, "日历定时不能同时设置间隔");
-                calendar.next(now())?;
-            }
-            ensure!(
-                !f.name.trim().is_empty() && f.name.len() <= 180 && f.minutes <= 1440,
-                "工作流名称或周期无效"
-            );
-            ensure!(
-                matches!(f.mode.as_str(), "new" | "return" | "both")
-                    && matches!(f.source.as_str(), "jira" | "tapd"),
-                "不支持的扫描规则"
-            );
-            if !f.project.is_empty() {
-                key(&f.source, &f.project)?;
-            }
-            let g: Graph = serde_json::from_value(v["graph"].clone())?;
-            g.validate(false)?;
+            let (f, g) = transfer::definition(&v)?;
             let created = v["uid"].is_null();
             let i = if created {
                 d.works.push(Work {
@@ -1453,8 +1436,8 @@ async fn run_codex_verification(
 
 async fn route(state: Shared, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
-    if op == "node_test" {
-        return runner::test_upstream(state, &v).await;
+    if matches!(op, "node_test" | "node_run_result") {
+        return runner::upstream_data(state, &v).await;
     }
     if op == "bash_test" {
         return runner::test_bash(state, &v).await;
@@ -1549,7 +1532,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                             "card": j.card.is_some(),
                             "message": j.message,
                             "issue": j.issue,
-                            "bug": j.data["issue"],
+                            "bug": j.data["issues"][0],
                             "iteration": j.data.get("iteration"),
                             "at": j.at,
                         })
@@ -2098,7 +2081,6 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 &id,
                 now(),
                 "",
-                &bugs[0],
                 &bugs,
                 &Value::Null,
                 "",
@@ -2218,7 +2200,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
                 }
             }
         }
-        "run" | "issue" | "enable" | "approve" | "reject" => {
+        "run" | "run_to_node" | "issue" | "enable" | "approve" | "reject" => {
             runner::start(&mut s, state.clone(), &v)?
         }
         _ => action(&mut s, v).await?,
@@ -3208,7 +3190,7 @@ utun4: flags=8051
                     "state": "hit",
                     "kind": "手动",
                     "msg": "执行完成",
-                    "steps": [{"nodeId":"issue","kind":"issue","name":"缺陷扫描","status":"success","message":"读取缺陷","input":{"issue":null},"output":{"issue":{"id":"BUG-1"}}}],
+                    "steps": [{"nodeId":"issue","kind":"issue","name":"缺陷扫描","status":"success","message":"读取缺陷","input":{"issues":[]},"output":{"issues":[{"id":"BUG-1"}]}}],
                     "data": {"large":"not in list"},
                 }),
             )
@@ -3274,7 +3256,7 @@ utun4: flags=8051
             .unwrap();
         assert_eq!(task["workflow"]["uid"], "workflow-1");
         assert_eq!(
-            task["records"][0]["steps"][0]["output"]["issue"]["id"],
+            task["records"][0]["steps"][0]["output"]["issues"][0]["id"],
             "BUG-1"
         );
     }

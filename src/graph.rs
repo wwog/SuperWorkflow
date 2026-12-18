@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 pub struct Contract {
     pub name: String,
     pub entry: bool,
-    #[serde(default)]
     #[allow(dead_code)]
     pub hidden: bool,
     unique: bool,
@@ -22,6 +21,13 @@ pub static CONTRACTS: LazyLock<BTreeMap<String, Contract>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../web/workflow/contracts.json"))
         .expect("invalid node contracts")
 });
+
+fn context_provider(key: &str) -> &str {
+    match key {
+        "issues" => "query",
+        _ => key,
+    }
+}
 
 pub type Contexts<'a> = BTreeMap<&'a str, NodeContext>;
 
@@ -195,6 +201,34 @@ impl Graph {
             .find(|e| e.source == id && e.port == port)
             .map(|e| e.target.clone())
     }
+    // Follow only paths leading to the requested input. An iterator's done
+    // outlet also depends on the work performed by its each branch.
+    pub fn upstream_scope(&self, target: &str) -> Result<BTreeSet<String>> {
+        self.node(target)?;
+        let mut scope = BTreeSet::new();
+        let mut stack = vec![target.to_owned()];
+        let mut bodies = vec![];
+        while let Some(id) = stack.pop() {
+            if !scope.insert(id.clone()) {
+                continue;
+            }
+            for edge in self.edges.iter().filter(|edge| edge.target == id) {
+                stack.push(edge.source.clone());
+                if edge.port == "done" && let Some(body) = self.next(&edge.source, "each") {
+                    bodies.push(body);
+                }
+            }
+        }
+        ensure!(scope.contains(&self.start()?), "触发器无法到达所选节点");
+        while let Some(id) = bodies.pop() {
+            if scope.insert(id.clone()) {
+                bodies.extend(self.edges.iter().filter(|e| e.source == id).map(|e| e.target.clone()));
+            }
+        }
+        scope.remove(target);
+        Ok(scope)
+    }
+
     pub fn start(&self) -> Result<String> {
         Ok(self
             .nodes
@@ -369,9 +403,10 @@ impl Graph {
             });
         } else {
             for kind in contract.requires.difference(&ctx.input) {
+                let provider = context_provider(kind);
                 errors.push(format!(
                     "每条上游路径都需先经过「{}」",
-                    CONTRACTS[kind].name
+                    CONTRACTS[provider].name
                 ));
             }
         }
@@ -687,7 +722,9 @@ mod tests {
                     key.as_str(),
                     "iteration" | "workflowCall" | "card" | "send"
                 ) {
-                    assert!(CONTRACTS[key].provides.contains(key));
+                    let provider = context_provider(key);
+                    assert!(!CONTRACTS[provider].hidden);
+                    assert!(CONTRACTS[provider].provides.contains(key));
                 }
             }
         }
@@ -727,9 +764,9 @@ mod tests {
             ],
         );
         let contexts = g.validate(true).unwrap();
-        assert!(contexts["end"].input.contains("issue"));
+        assert!(contexts["end"].input.contains("issues"));
         assert!(contexts["end"].input.contains("bash"));
-        assert_eq!(contexts["s"].needs["issue"], "transition");
+        assert_eq!(contexts["s"].needs["issues"], "transition");
         assert!(contexts["i"].needs.is_empty());
 
         // A bypass on just one branch removes the guarantee at the join.
@@ -737,13 +774,13 @@ mod tests {
         g.edges[1].target = "s".into();
         g.edges[2].target = "i".into();
         let contexts = g.validate(false).unwrap();
-        assert!(!contexts["end"].input.contains("issue"));
+        assert!(!contexts["end"].input.contains("issues"));
         assert!(contexts["end"].input.contains("bash"));
         assert!(
             g.validate(true)
                 .unwrap_err()
                 .to_string()
-                .contains("缺陷扫描")
+                .contains("查库筛选")
         );
         let work = Work {
             graph: g,
@@ -754,17 +791,17 @@ mod tests {
             errors["end"][0]["message"]
                 .as_str()
                 .unwrap()
-                .contains("缺陷扫描")
+                .contains("查库筛选")
         );
         let card = json!({"title":"{workflow.name}", "html":"<p>{bash.stdout}</p>"}).to_string();
         let info = schema::preview(&work, Some("s"), None, Some(&card), None).unwrap();
-        assert!(info["inputs"]["data"]["issue"].is_null());
+        assert!(info["inputs"]["data"].get("issue").is_none());
         assert!(
             info["inputs"]["fields"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|f| f["availability"] != "issue")
+                .all(|f| f["availability"] != "issues")
         );
         assert!(info["card"]["html"].as_str().unwrap().contains("检查通过"));
     }
@@ -780,7 +817,7 @@ mod tests {
                 g.validate(true)
                     .unwrap_err()
                     .to_string()
-                    .contains("缺陷扫描")
+                    .contains("查库筛选")
             );
             g.nodes[2].kind = "send".into();
             g.validate(true).unwrap();

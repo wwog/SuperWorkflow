@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Database, Info, Search, Play } from "lucide-react";
 import { request } from "../shared/request";
 import { Segmented } from "../shared/ui";
@@ -55,13 +55,55 @@ function JsonBlock({ data }) {
   return <pre className="dataCode">{JSON.stringify(data, null, 2)}</pre>;
 }
 
-export function DataPreview({ info, scenario, onScenario, testRequest }) {
+export function DataPreview({ info, scenario, onScenario, testRequest, onRunToNode, onHistory }) {
+  const [mode, setMode] = useState("test");
   const [test, setTest] = useState(null);
+  const formal = mode === "formal";
+  const taskId = test?.taskId;
+  const { uid, revision, nodeId, text } = testRequest || {};
+
+  // Edits only preview the captured input. Starting a real run always needs a click.
+  useEffect(() => {
+    if (!taskId) return;
+    let live = true;
+    let timer;
+    async function readResult() {
+      try {
+        const result = await request({
+          op: "node_run_result", uid, revision, nodeId, taskId, text,
+        });
+        if (!live) return;
+        if (result.waiting) {
+          setTest({ taskId, loading: true, waiting: result.waiting });
+          timer = setTimeout(readResult, 1200);
+        } else {
+          setTest({ taskId, result, text });
+        }
+      } catch (error) {
+        if (live) setTest({ taskId, error: error.message });
+      }
+    }
+    timer = setTimeout(readResult, 180);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [taskId, uid, revision, nodeId, text]);
+
   async function runUpstream() {
+    if (test?.loading) return;
+    if (formal && !confirm(
+      `正式运行到「${info.node.name}」入口？\n\n将真实执行已保存的上游节点，可能发送消息、调用外部服务、执行命令、修改看板或代码。交互卡片和审批需要实际响应。\n\n到达入口即停止，本节点及后续节点不会执行。关闭面板不会停止任务。`,
+    )) return;
     setTest({ loading: true });
     try {
-      const result = await request({ op: "node_test", ...testRequest });
-      setTest({ result, text: testRequest.text });
+      if (formal) {
+        const taskId = await onRunToNode();
+        setTest({ taskId, loading: true });
+      } else {
+        const result = await request({ op: "node_test", ...testRequest });
+        setTest({ result, text });
+      }
     } catch (error) {
       setTest({ error: error.message });
     }
@@ -143,52 +185,69 @@ export function DataPreview({ info, scenario, onScenario, testRequest }) {
       </summary>
       <div className="dataBody">
         {testRequest && (
-          <div>
+          <div className={"upstreamRun" + (formal ? " formal" : "")}>
+            <strong>运行到此节点</strong>
+            {onRunToNode && (
+              <Segmented
+                label="运行模式"
+                value={mode}
+                disabled={test?.loading}
+                onChange={(value) => {
+                  if (mode === value) return;
+                  setMode(value);
+                  setTest(null);
+                }}
+                options={[
+                  { value: "test", label: "测试运行" },
+                  { value: "formal", label: "正式运行" },
+                ]}
+              />
+            )}
             <p className="dataNote">
-              从触发器运行到本节点入口。拉取会读取真实看板，仅写入临时副本。遇到发送、审批、命令等操作会停止。
+              {formal
+                ? "按已保存的配置真实执行上游，并写入历史。发卡、命令和数据修改都会生效。交互卡片和审批需等待响应。"
+                : "可读取真实看板，只写临时副本，不记录历史。遇到发卡、审批、命令或外部调用时会提前停止。"}
+              <br />到达本节点入口即停止，本节点仅预览。
             </p>
             <div className="upstreamActions">
-              <button
-                type="button"
-                onClick={runUpstream}
-                disabled={test?.loading}
-              >
+              <button type="button" onClick={runUpstream} disabled={test?.loading}>
                 <Play size={14} />
                 {test?.loading
-                  ? "正在运行上游…"
-                  : test?.result
-                    ? "重新测试"
-                    : "运行到此节点"}
+                  ? formal ? "正式运行中" : "测试中…"
+                  : formal ? "正式运行到此节点" : "测试运行到此节点"}
               </button>
+              {taskId && (
+                <button type="button" onClick={() => onHistory(taskId)}>
+                  查看本次历史
+                </button>
+              )}
               {test?.result && (
                 <button type="button" onClick={() => setTest(null)}>
                   返回示例
                 </button>
               )}
             </div>
-            {test?.error && (
-              <p role="alert" className="danger">
-                {test.error}
-              </p>
-            )}
+            {test?.waiting && <p role="status" className="dataNote">{test.waiting}</p>}
+            {test?.error && <p role="alert" className="danger">{test.error}</p>}
+            {!test?.result && <small>下方为示例数据</small>}
           </div>
         )}
         {test?.result ? (
           <div className="dataContent" aria-live="polite">
             <p className="dataNote">
-              真实输入 · 已运行 {test.result.steps} 步
+              {formal ? "正式运行" : "测试运行"} · 已到达入口 · 上游 {test.result.steps} 步
               {Array.isArray(test.result.input.issues) && (
                 <> · {test.result.input.issues.length} 条事项</>
               )}
             </p>
             {test.text !== testRequest.text ? (
-              <p className="dataNote">内容已修改，请重新测试以更新预览。</p>
+              <p className="dataNote">{formal ? "正在用本次输入更新预览…" : "内容已修改，请重新测试以更新预览。"}</p>
             ) : test.result.previewError ? (
               <p role="alert" className="danger">
                 {test.result.previewError}
               </p>
             ) : info.node?.kind === "condition" ? (
-              <p>判断结果为「{test.result.preview}」</p>
+              <p>判断预览为「{test.result.preview}」</p>
             ) : (
               test.result.preview != null && (
                 <>

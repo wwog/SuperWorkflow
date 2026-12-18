@@ -194,10 +194,11 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
   const fields = info?.inputs?.fields || [];
   const available = new Set(fields.map((field) => field.availability));
   const body = model.title + " " + model.html;
+  const outsideLoops = body.replace(/\{\{#each [^}]+\}\}[\s\S]*?\{\{\/each\}\}/g, "");
   const missing = [
     [
-      "issue",
-      /\{(?:issue[.}]|issues\[|bug[s]?\[|bug[.}]|count\}|\{#each (?:issues|bugs)\})/,
+      "issues",
+      /\{(?:issues(?:\[|\})|bug[s]?\[|bug[.}]|count\}|\{#each (?:issues|bugs)\})/,
     ],
     ["check", /\{check\./],
     ["bash", /\{bash\./],
@@ -207,11 +208,12 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
     ["query", /\{query\./],
     ["workflowCall", /\{workflowCall\./],
     ["card", /\{card\./],
-    [
-      "iteration",
-      /\{(?:item|current|iteration[.}]|count\})|item\.|iteration\./,
-    ],
-  ].filter(([key, pattern]) => !available.has(key) && pattern.test(body));
+    ["iteration", /\{(?:item|current|iteration)[.}]/],
+  ].filter(
+    ([key, pattern]) =>
+      !available.has(key) &&
+      pattern.test(key === "iteration" ? outsideLoops : body),
+  );
   const update = (patch) => write(JSON.stringify({ ...model, ...patch }));
   const updateAction = (index, patch) =>
     update({
@@ -407,8 +409,8 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
             </div>
             <p className="fieldHint">
               使用 {"{{#each issues}} … {{/each}}"} 遍历问题，循环内使用{" "}
-              {"{issue.title}"}。旧版 {"{bug.title}"} 和 {"{bugs[0].title}"}{" "}
-              仍然兼容。迭代器内 issues 只包含当前项，也可直接引用{" "}
+              {"{item.title}"}，循环外用 {"{issues[0].title}"} 读取首条事项。
+              迭代器内 issues 只包含当前项，也可直接引用{" "}
               {"{item}"} 与 {"{iteration.number}"}。
             </p>
           </div>

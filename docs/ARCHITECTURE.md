@@ -68,13 +68,12 @@ SQLite 数据库 `.superworkflow/boards.db` 包含五张表：
 
 删除工作流前会校验任务不在运行或待审批状态。删除会先从 `run_records` 取出该工作流的全部记录，写入私有归档文件 `.superworkflow/archives/<uuid>.json`（0600）和小型索引文件 `.meta.json`，持久化状态移除工作流后再清理数据库记录。公开状态只暴露归档摘要，完整运行记录通过 `archive` API 按 ID 读取；归档写入或状态持久化失败时不会完成删除。
 
-运行时的上下文是版本化但开放的 JSON 文档 `superworkflow.node-data/3`。服务端只维护必需的基础字段和执行元数据，节点可以写入任意字段，刷新运行信息不会丢弃自定义键：
+运行时的上下文是版本化但开放的 JSON 文档 `superworkflow.node-data/4`。服务端只维护必需的基础字段和执行元数据，节点可以写入任意字段，刷新运行信息不会丢弃自定义键：
 
 ```text
 pipeline  status、current、lastStep（仅上一节点标识、状态、分支与消息）
 workflow  name、source、project、issueKey、event
 runtime   taskId、startedAt、generatedAt、date、time、datetime、weekday
-issue     当前问题（稳定 15 字段）；迭代 issues 时收窄为当前项
 issues    完整问题批次；迭代 issues 时收窄为当前项，结束后恢复并合并更新
 item/current  迭代器当前项，可为对象、字符串或其他 JSON 值
 iteration index、number、count、first、last、source
@@ -109,7 +108,7 @@ bash      command、cwd、status、exitCode、stdout、stderr、durationMs、tim
 
 - `timer` 输出 `out`。
 - `pull` 输出 `out`，只把看板增量同步进本地数据库并写入 `pull` 摘要。
-- `query` 输出 `out`，只查本地数据库，输出 `issue`、`issues`、`query` 和 `count`。
+- `query` 输出 `out`，只查本地数据库，输出 `issues` 和 `query`，用 `{issues[0].title}` 读取首条标题，模板循环中用 `{item.title}` 读取当前标题。
 - `iterator` 输出 `each`（每项处理）和 `done`（迭代完成）。每项路径自然结束时自动推进下一项；全部完成后沿 `done` 继续。迭代器可嵌套。
 - `set` 输出 `out`，把 JSON 配置中的变量写入开放上下文。
 - `workflow` 输出 `out`（完成/跳过）和 `error`（失败）。它把当前上下文作为输入调用并等待目标工作流，完成后把目标流程业务字段合并回当前上下文，并写入 `workflowCall` 摘要。
@@ -185,7 +184,7 @@ bash      command、cwd、status、exitCode、stdout、stderr、durationMs、tim
 事项来源被拆成职责清晰的两步，工作流不再依赖隐藏的事件游标来决定“本次处理什么”：
 
 - **事项拉取**调用看板列表并执行 `Store::sync_project`。本地不存在的记录插入 `issues`，其 ID 进入 `pull.insertedIds`；已有记录更新状态、处理人、优先级、描述等快照，状态变化进入 `issue_events` 并把 ID 放入 `pull.changedIds`。拉取只写数据库和 `pull` 摘要，不产生 `issues`。
-- **查库筛选**的事项内容只读本地 SQLite；仅“当前账号”处理人模式会读取一次登录账号别名。`scope=all/pulled_new/pulled_changed/today_new/today_status/today_repaired` 分别对应库内全部、本次拉取新增、本次拉取变化、今天首次入库、今天观察到状态变化、今天由本系统修复；再叠加状态、处理人（所有/当前账号或未分配/未分配/指定人）、标题、事项类型、跳过已修复和数量上限。结果写入 `issues`/`issue`，并在 `query` 中汇总总数、截断后数量、状态分布和处理人分布。
+- **查库筛选**的事项内容只读本地 SQLite；仅“当前账号”处理人模式会读取一次登录账号别名。`scope=all/pulled_new/pulled_changed/today_new/today_status/today_repaired` 分别对应库内全部、本次拉取新增、本次拉取变化、今天首次入库、今天观察到状态变化、今天由本系统修复；再叠加状态、处理人（所有/当前账号或未分配/未分配/指定人）、标题、事项类型、跳过已修复和数量上限。结果写入 `issues`，并在 `query` 中汇总总数、截断后数量、状态分布和处理人分布。
 - **定时任务**由触发器周期/日历驱动，因此即使本轮没有新增事项，也能按计划执行“拉取 → 查库筛选全部存量 → 迭代修复”。服务端不再仅因事件游标有新记录就提前唤醒工作流。
 - **工作流调用**由 `workflow` 节点发起：父流程保存等待记录，目标工作流作为独立运行启动，拥有自己的运行历史、审批、卡片和 Agent 回调。目标流程结束后，主调度器恢复父流程，把子流程的业务上下文字段合并回父流程，并记录 `workflowCall`（含子流程 taskId、最终状态、消息和输出）。目标流程运行期间被占用，不能被并发调用；父子循环调用会被拒绝。
 
@@ -234,7 +233,7 @@ Agent 开发节点已改为异步入队：入队后工作流结束当前执行�
 
 安全约束：
 
-- 服务端只解析白名单标签和样式类。链接只接受 `<a href='{issue.url}'>`，地址须为不含账号和密码的 HTTPS 链接，否则回退为文本。禁止脚本、事件属性和内联样式。
+- 服务端只解析白名单标签和样式类。链接只接受 `<a href='{item.url}'>` 或 `<a href='{issues[0].url}'>`，地址须为不含账号和密码的 HTTPS 链接，否则回退为文本。禁止脚本、事件属性和内联样式。
 - 用户样式类限定为 `sw-issue`、`sw-description`、`sw-muted`、`sw-success`、`sw-warning`、`sw-danger`、`sw-info`、`sw-badge`、`sw-code`、`sw-quote`、`sw-grid`、`sw-row`、`sw-kv`、`sw-divider`、`sw-title`、`sw-body`、`sw-actions`。服务端还控制主题类和按钮样式类。
 - 除受限的事项链接外，变量只作为文本节点插入。`sw-issue` 内省略空字段，TAPD 描述先提取纯文本。`p.sw-description` 在桌面端和预览中默认显示四行，溢出时可展开或收起。
 - HTML 长度上限 24 KiB，模板标签深度上限 14；桌面端还会限制总编码长度，并按标签和属性白名单重新构建 React 元素。

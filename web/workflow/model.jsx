@@ -177,13 +177,13 @@ function batchTemplate() {
   };
   const fixed = {
     ...base,
-    title: "缺陷已修复 · {issue.id}",
+    title: "缺陷已修复 · {issues[0].id}",
     theme: "light",
     center: false,
     interactive: false,
     preset: "",
     actions: [],
-    html: "<small>{runtime.datetime} · {workflow.name}</small><hr><span class='sw-badge sw-success'>已完成</span> <code>{issue.id}</code><h3>{issue.title}</h3><p>{repair.output}</p><p class='sw-muted'>迭代 {iteration.number}/{iteration.count}</p>",
+    html: "<small>{runtime.datetime} · {workflow.name}</small><hr><span class='sw-badge sw-success'>已完成</span> <code>{issues[0].id}</code><h3>{issues[0].title}</h3><p>{repair.output}</p><p class='sw-muted'>迭代 {iteration.number}/{iteration.count}</p>",
   };
   const timer = { id: uid(), kind: "timer", x: 0, y: 120, text: "" };
   const pull = {
@@ -298,7 +298,7 @@ function reportCard(title) {
     center: false,
     interactive: false,
     actions: [],
-    html: "<small>{runtime.datetime} · {workflow.project}</small>\n{{#each issues}}<hr><span class='sw-badge sw-warning'>{issue.status}</span> <code>{issue.id}</code><h3>{issue.title}</h3><p>负责人：{issue.owner}　·　优先级：{issue.priority}</p>{{/each}}",
+    html: "<small>{runtime.datetime} · {workflow.project}</small>\n{{#each issues}}<hr><span class='sw-badge sw-warning'>{item.status}</span> <code>{item.id}</code><h3>{item.title}</h3><p>负责人：{item.owner}　·　优先级：{item.priority}</p>{{/each}}",
   };
 }
 
@@ -416,13 +416,13 @@ function reviewTemplate() {
   };
   const failureCard = {
     ...cardBase,
-    title: "自动修复失败 · {issue.id}",
+    title: "自动修复失败 · {issues[0].id}",
     theme: "light",
     center: false,
     interactive: false,
     preset: "alert",
     actions: [],
-    html: "<small>{runtime.datetime} · {workflow.project}</small><hr><span class='sw-badge sw-danger'>自动修复失败</span><h3>{issue.id} {issue.title}</h3><p>负责人：{issue.owner}　·　状态：{issue.status}</p><blockquote>{repair.output}</blockquote><p class='sw-muted'>请检查错误原因后重新处理该缺陷。</p>",
+    html: "<small>{runtime.datetime} · {workflow.project}</small><hr><span class='sw-badge sw-danger'>自动修复失败</span><h3>{issues[0].id} {issues[0].title}</h3><p>负责人：{issues[0].owner}　·　状态：{issues[0].status}</p><blockquote>{repair.output}</blockquote><p class='sw-muted'>请检查错误原因后重新处理该缺陷。</p>",
   };
   const timer = { id: uid(), kind: "timer", x: 0, y: 110, text: "" };
   const pull = { id: uid(), kind: "pull", x: 280, y: 70, text: "" };
@@ -477,7 +477,7 @@ function reviewTemplate() {
     kind: "record",
     x: 2170,
     y: -60,
-    text: "## 自动修复完成\n\n缺陷：{issue.id} {issue.title}\n\n{repair.output}",
+    text: "## 自动修复完成\n\n缺陷：{issues[0].id} {issues[0].title}\n\n{repair.output}",
   };
   const failedNotify = {
     id: uid(),
@@ -491,7 +491,7 @@ function reviewTemplate() {
     kind: "record",
     x: 2170,
     y: 140,
-    text: "## 自动修复失败\n\n缺陷：{issue.id} {issue.title}\n\n{repair.output}",
+    text: "## 自动修复失败\n\n缺陷：{issues[0].id} {issues[0].title}\n\n{repair.output}",
   };
   const edge = (source, port, target) => ({
     source: source.id,

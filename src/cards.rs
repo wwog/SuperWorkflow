@@ -181,21 +181,6 @@ fn normalize(m: &Model) -> Result<(String, Vec<Action>, Vec<String>)> {
     ))
 }
 
-const LEGACY_REPAIR: &str = r#"<small>{runtime.datetime} · {workflow.project}</small>{{#each issues}}<hr><table><tr><th>缺陷编号</th><td><code>{issue.id}</code></td></tr><tr><th>标题</th><td><strong>{issue.title}</strong></td></tr><tr><th>状态</th><td><span class='sw-badge sw-warning'>{issue.status}</span></td></tr><tr><th>优先级</th><td>{issue.priority}</td></tr><tr><th>负责人</th><td>{issue.owner}</td></tr><tr><th>描述</th><td>{issue.description}</td></tr></table>{{/each}}<p class='sw-muted'>选择「修复执行」将进入 Agent 开发并自动合并；选择「忽略」会结束本条流程。</p>"#;
-
-// Saved nodes contain a copy of the template. Only replace the untouched preset.
-pub fn upgrade_repair(text: &mut String) {
-    let Ok(mut card) = serde_json::from_str::<Value>(text) else {
-        return;
-    };
-    if card["preset"] == "repair" && card["html"] == LEGACY_REPAIR {
-        let presets: Value =
-            serde_json::from_str(include_str!("../web/cards/presets.json")).unwrap();
-        card["html"] = presets["repair"]["html"].clone();
-        *text = card.to_string();
-    }
-}
-
 const USER_CLASSES: &[&str] = &[
     "sw-center",
     "sw-icon",
@@ -300,8 +285,7 @@ pub(crate) fn description_text(raw: &str) -> String {
         .join("\n")
 }
 
-fn issue_href(data: &Value, current: Option<&Value>) -> Option<String> {
-    let issue = current.unwrap_or(&data["issue"]);
+fn issue_href(issue: &Value) -> Option<String> {
     let url = reqwest::Url::parse(issue["url"].as_str()?).ok()?;
     (url.scheme() == "https"
         && url.has_host()
@@ -317,6 +301,8 @@ fn tree(
     budget: &mut usize,
 ) -> Result<Vec<Value>> {
     let mut stack = vec![("", None::<String>, Vec::<Value>::new())];
+    // Nested anchors are rejected below, so only one link can be open.
+    let mut href = None;
     while !html.is_empty() {
         let (text, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
         if !text.is_empty() {
@@ -340,7 +326,7 @@ fn tree(
                 .iter()
                 .any(|(_, class, _)| class.as_deref() == Some("sw-issue"));
             if class.as_deref() == Some("sw-description")
-                && current.unwrap_or(&data["issue"])["source"] == "tapd"
+                && current.unwrap_or(&data["issues"][0])["source"] == "tapd"
                 && let Some(raw) = children.first().and_then(Value::as_str)
             {
                 children[0] = json!(description_text(raw));
@@ -354,7 +340,7 @@ fn tree(
             }
             let mut node = json!({"tag":start,"children":children});
             if start == "a" {
-                if let Some(href) = issue_href(data, current) {
+                if let Some(href) = href.take() {
                     node["href"] = json!(href);
                 } else {
                     node["tag"] = json!("span");
@@ -370,10 +356,12 @@ fn tree(
             let name = parts.next().unwrap_or_default();
             let attributes = parts.next().unwrap_or_default().trim();
             let class = if name == "a" {
-                ensure!(
-                    matches!(attributes, "href='{issue.url}'" | r#"href="{issue.url}""#),
-                    "链接只支持 href='{{issue.url}}'"
-                );
+                let target = match attributes {
+                    "href='{item.url}'" | r#"href="{item.url}""# => current.unwrap_or(&data["item"]),
+                    "href='{issues[0].url}'" | r#"href="{issues[0].url}""# => &data["issues"][0],
+                    _ => bail!("链接只支持事项地址 {{item.url}} 或 {{issues[0].url}}"),
+                };
+                href = issue_href(target);
                 None
             } else {
                 parse_user_class(attributes)?
@@ -1065,18 +1053,13 @@ mod tests {
     }
 
     #[test]
-    fn repair_preset_upgrades_only_unchanged_templates_and_keeps_actions() {
-        let mut text = json!({"preset":"repair","html":LEGACY_REPAIR,"chat":"g_1","actions":[{"id":"custom"}]}).to_string();
-        upgrade_repair(&mut text);
-        let card: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(card["chat"], "g_1");
-        assert_eq!(card["actions"][0]["id"], "custom");
-        assert!(card["html"].as_str().unwrap().contains("sw-issue"));
-        let mut custom =
-            json!({"preset":"repair","html":format!("{LEGACY_REPAIR}<p>备注</p>")}).to_string();
-        let before = custom.clone();
-        upgrade_repair(&mut custom);
-        assert_eq!(custom, before);
+    fn links_distinguish_the_current_item_from_the_first_result() {
+        let data = json!({"issues":[{"url":"https://example.org/a"},{"url":"https://example.org/b"}]});
+        let html = "{{#each issues}}<a href='{item.url}'>当前</a><a href='{issues[0].url}'>首条</a>{{/each}}";
+        let nodes = html_nodes(html, &data, None, &mut 4096, 0).unwrap();
+        assert_eq!(nodes[2]["href"], "https://example.org/b");
+        assert_eq!(nodes[3]["href"], "https://example.org/a");
+        assert!(tree("<a href='{issue.url}'>旧字段</a>", &data, None, &mut 4096).is_err());
     }
 
     #[test]
@@ -1175,7 +1158,7 @@ mod tests {
         for html in [
             "<script>x</script>",
             "<a href='javascript:alert(1)'>link</a>",
-            "<a href='{issue.url}' onclick='x'>link</a>",
+            "<a href='{item.url}' onclick='x'>link</a>",
             "<p onclick=x>",
             "<p style='color:red'>x</p>",
             "<p class='sw-card'>x</p>",

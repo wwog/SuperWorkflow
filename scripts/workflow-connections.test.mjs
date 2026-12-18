@@ -4,6 +4,8 @@ import {
   addProblem,
   connectionProblem,
   contracts,
+  contextNames,
+  inputLabel,
   withConnection,
 } from "../web/workflow/connections.js";
 
@@ -20,9 +22,9 @@ const work = {
   contexts: {
     timer: { output: [] },
     bash: { output: ["bash"] },
-    issue: { output: ["bash", "issue"], needs: {} },
-    note: { output: ["bash", "issue"], needs: { issue: "transition" } },
-    transition: { needs: { issue: "transition" } },
+    issue: { output: ["bash", "issues"], needs: {} },
+    note: { output: ["bash", "issues"], needs: { issues: "transition" } },
+    transition: { needs: { issues: "transition" } },
   },
 };
 const connect = (source, sourceHandle, target) =>
@@ -54,9 +56,15 @@ test("all output ports can feed a new message, card or Bash command", () => {
   }
 });
 
+test("query is the single visible source of issue data", () => {
+  assert.equal(contracts.issue.hidden, true);
+  assert.deepEqual(contextNames(contracts.query.provides), ["查库筛选"]);
+  assert.equal(inputLabel("repair"), "需先经过查库筛选");
+});
+
 test("picker respects prerequisites and singleton limits", () => {
   for (const kind of ["transition", "repair"]) {
-    assert.match(addProblem(work, kind, "bash"), /缺陷扫描/);
+    assert.match(addProblem(work, kind, "bash"), /查库筛选/);
     assert.equal(addProblem(work, kind, "note"), "");
     assert.equal(addProblem(work, kind), ""); // unconnected draft
   }
@@ -69,8 +77,8 @@ test("picker respects prerequisites and singleton limits", () => {
 });
 
 test("dragging checks downstream requirements, port direction and cycles", () => {
-  assert.match(connect("bash", "no", "transition"), /缺陷扫描/);
-  assert.match(connect("bash", "no", "note"), /下游状态流转.*缺陷扫描/);
+  assert.match(connect("bash", "no", "transition"), /查库筛选/);
+  assert.match(connect("bash", "no", "note"), /下游状态流转.*查库筛选/);
   assert.equal(connect("bash", "no", "issue"), "");
   assert.equal(connect("note", "out", "transition"), "");
   assert.match(connect("note", "out", "issue"), /循环/);

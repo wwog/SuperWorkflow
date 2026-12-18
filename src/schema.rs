@@ -2,7 +2,7 @@ use super::*;
 use chrono::{Datelike, Local};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-pub const VERSION: &str = "superworkflow.node-data/3";
+pub const VERSION: &str = "superworkflow.node-data/4";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -217,7 +217,6 @@ fn base(flow: &Flow, task_id: &str, started: u64, at: &chrono::DateTime<Local>) 
             "event": "",
         },
         "runtime": runtime,
-        "issue": Value::Null,
         "issues": [],
         "stats": Value::Null,
         "check": Value::Null,
@@ -274,7 +273,6 @@ pub fn refresh_context(data: &mut Value, flow: &Flow, task_id: &str, started: u6
         }
     }
     for key in [
-        "issue",
         "issues",
         "check",
         "prompt",
@@ -302,7 +300,8 @@ pub fn refresh_context(data: &mut Value, flow: &Flow, task_id: &str, started: u6
             .insert(key.clone(), value.clone());
     }
     let issue_key = obj
-        .get("issue")
+        .get("issues")
+        .and_then(|items| items.get(0))
         .and_then(|issue| issue.get("id"))
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
@@ -496,7 +495,6 @@ pub fn normalize(
     task_id: &str,
     started: u64,
     event: &str,
-    issue: &Value,
     issues: &[Value],
     check: &Value,
     prompt: &str,
@@ -522,15 +520,6 @@ pub fn normalize(
         })
         .collect();
     data["issues"] = json!(normalized_issues);
-    if issue.is_object() {
-        let mut value = normalize_bug(issue);
-        if value["event"].as_str().is_none_or(str::is_empty) {
-            value["event"] = json!(event);
-        }
-        data["issue"] = value;
-    } else if let Some(first) = normalized_issues.first() {
-        data["issue"] = first.clone();
-    }
     if check.is_object() {
         data["check"] = normalize_check(check);
     }
@@ -664,7 +653,6 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
     match node.kind.as_str() {
         "issue" => {
             let bug = sample_issue(&flow.source, &flow.project);
-            data["issue"] = bug.clone();
             data["issues"] = json!([bug]);
             data["workflow"]["event"] = json!("新增");
             data["workflow"]["issueKey"] = json!("DEMO-1");
@@ -701,7 +689,6 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
             second["title"] = json!("保存后列表没有更新");
             second["owner"] = json!("未分配");
             let issues = json!([first, second]);
-            data["issue"] = issues[0].clone();
             data["issues"] = issues.clone();
             data["workflow"]["issueKey"] = issues[0]["id"].clone();
             data["query"] = json!({
@@ -733,7 +720,6 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                     "source": source,
                 });
                 if item.get("id").is_some() && item.get("title").is_some() {
-                    data["issue"] = item.clone();
                     data["issues"] = json!([item]);
                     data["workflow"]["issueKey"] = item["id"].clone();
                 }
@@ -754,7 +740,7 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                 "at": now(),
                 "output": {
                     "repair": data["repair"],
-                    "issue": data["issue"],
+                    "issues": data["issues"],
                 },
             });
         }
@@ -802,12 +788,6 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
         "transition" if !node.text.trim().is_empty() => {
             let target = node.text.trim();
             let owner = node.owner.trim();
-            if data["issue"].is_object() {
-                data["issue"]["status"] = json!(target);
-                if !owner.is_empty() {
-                    data["issue"]["owner"] = json!(owner);
-                }
-            }
             if let Some(items) = data["issues"].as_array_mut() {
                 for issue in items {
                     issue["status"] = json!(target);
@@ -943,7 +923,7 @@ fn produced_snapshot(kind: &str, text: &str, before: &Value, after: &Value) -> V
     for group in ["added", "changed", "removed"] {
         for path in delta[group].as_array().into_iter().flatten() {
             if let Some(path) = path.as_str()
-                && let Some(key) = path.split('.').next()
+                && let Some(key) = path.split(['.', '[']).next()
             {
                 keys.insert(key.to_owned());
             }
@@ -1311,26 +1291,19 @@ fn fields() -> Vec<Value> {
             "number",
             "当前问题列表数量，等同 issues 的长度",
             "1",
-            "issue",
-        ),
-        field(
-            "issue",
-            "Issue",
-            "当前首条问题；在 each 循环内指向当前项",
-            "对象",
-            "issue",
+            "issues",
         ),
         field(
             "issues",
             "Issue[]",
             "规范化的问题列表，可配合 each 循环",
             "数组",
-            "issue",
+            "issues",
         ),
         field(
             "item",
             "any",
-            "迭代器当前项；迭代 issues 时同时更新 issue 与 issues",
+            "迭代器当前项；遍历 issues 时为当前事项",
             "对象或基础值",
             "iteration",
         ),
@@ -1406,7 +1379,7 @@ fn fields() -> Vec<Value> {
             _ => key,
         };
         fields.push(field(
-            &format!("issue.{key}"),
+            &format!("issues[0].{key}"),
             if key == "assets" {
                 "string[]"
             } else {
@@ -1418,37 +1391,37 @@ fn fields() -> Vec<Value> {
             } else {
                 "示例值"
             },
-            "issue",
+            "issues",
         ));
     }
     fields.extend([
         field(
-            "issue.firstSeenAt",
+            "issues[0].firstSeenAt",
             "number",
             "该事项首次写入本地数据库的时间（Unix 秒），即数据库口径的新增时间",
             "1765854600",
-            "issue",
+            "issues",
         ),
         field(
-            "issue.lastSeenAt",
+            "issues[0].lastSeenAt",
             "number",
             "最近一次拉取看到该事项的时间（Unix 秒）",
             "1765854600",
-            "issue",
+            "issues",
         ),
         field(
-            "issue.repairedAt",
+            "issues[0].repairedAt",
             "number",
             "本系统最近一次成功修复该事项的时间；未修复时为 0",
             "0",
-            "issue",
+            "issues",
         ),
         field(
-            "issue.lastStatusEventAt",
+            "issues[0].lastStatusEventAt",
             "number",
             "本地数据库最近一次观察到状态变化的时间（Unix 秒）",
             "1765854600",
-            "issue",
+            "issues",
         ),
     ]);
     fields.extend([
@@ -1637,14 +1610,14 @@ pub fn node_doc(kind: &str) -> Value {
         "issue" => {
             sections.push(json!({
                 "title": "读取并归一化问题",
-                "body": "每次扫描会一次取回最多 50 条匹配事件，全部写入 issues，并把首条同步到 issue。自动扫描只处理负责人为当前登录账户或未分配负责人的事项。后续可以直接用 {{#each issues}} 渲染整批卡片，也可以用迭代器逐项处理；不需要按下游节点类型切换批量或单条模式。",
+                "body": "每次扫描会一次取回最多 50 条匹配事件，全部写入 issues。自动扫描只处理负责人为当前登录账户或未分配负责人的事项。后续可以直接用 {{#each issues}} 渲染整批卡片，也可以用迭代器逐项处理；不需要按下游节点类型切换批量或单条模式。",
                 "examples": [
-                    doc_example("直接引用当前问题", "text", "{issue.id} · {issue.title}"),
-                    doc_example("一次卡片遍历全部问题", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.owner}</p>{{/each}}"),
-                    doc_example("接入迭代器后逐项发送", "text", "{iteration.number}/{iteration.count} · {issue.id} {issue.title}")
+                    doc_example("直接引用当前问题", "text", "{issues[0].id} · {issues[0].title}"),
+                    doc_example("一次卡片遍历全部问题", "html", "{{#each issues}}<h3>{item.title}</h3><p>{item.owner}</p>{{/each}}"),
+                    doc_example("接入迭代器后逐项发送", "text", "{iteration.number}/{iteration.count} · {issues[0].id} {issues[0].title}")
                 ]
             }));
-            "写入 issue（当前项）与 issues（完整批次），并保留事件原因。"
+            "写入 issues（完整批次），并保留事件原因。"
         }
         "pull" | "tapdSync" | "jiraSync" => {
             sections.push(json!({
@@ -1660,14 +1633,14 @@ pub fn node_doc(kind: &str) -> Value {
         "query" => {
             sections.push(json!({
                 "title": "只查询本地数据库并按条件筛选",
-                "body": "查询节点的数据内容只读取本地数据库，因此范围、状态和处理人统计稳定可复现；只有选择“当前账号”处理人模式时会读取一次登录账号别名用于身份匹配。范围支持数据库全部、本次拉取新增、本次拉取变化、今天首次入库、今天状态变化、今天已修复；还可按状态、处理人、标题、事项类型和数量上限筛选。输出写入 issues 与 issue，并生成按状态和处理人聚合的 query 摘要，适合全员日报和定期修复存量事项。",
+                "body": "查询节点的数据内容只读取本地数据库，因此范围、状态和处理人统计稳定可复现；只有选择“当前账号”处理人模式时会读取一次登录账号别名用于身份匹配。范围支持数据库全部、本次拉取新增、本次拉取变化、今天首次入库、今天状态变化、今天已修复；还可按状态、处理人、标题、事项类型和数量上限筛选。输出写入 issues，并生成按状态和处理人聚合的 query 摘要，适合全员日报和定期修复存量事项。",
                 "examples": [
                     doc_example("今天新增了多少 bug", "html", "<h3>今日新增 · {query.count} 条</h3><p>{query.statuses.new} 条待处理</p>"),
                     doc_example("接入迭代器", "text", "查询范围=本次拉取新增 → 迭代器（issues）→ 修复/通知"),
-                    doc_example("按处理人统计", "html", "{{#each issues}}<p>{issue.owner} · {issue.status} · {issue.title}</p>{{/each}}")
+                    doc_example("按处理人统计", "html", "{{#each issues}}<p>{item.owner} · {item.status} · {item.title}</p>{{/each}}")
                 ]
             }));
-            "写入 issue、issues 与 query 摘要（total、count、statuses、owners、generatedAt）。"
+            "issues 是查询结果列表，无结果时为空数组。用 issues[0] 读取首条事项，遍历时用 item 读取当前项。query 保存统计摘要。"
         }
         "ai" | "http" => {
             sections.push(json!({"title":"外部调用","body":"仅正式执行时发送请求。成功走成功分支，失败走失败分支，未连接失败分支则停止。响应会保存在运行记录中。","examples":[]}));
@@ -1676,10 +1649,10 @@ pub fn node_doc(kind: &str) -> Value {
         "condition" => {
             sections.push(json!({
                 "title": "按全部或任一规则分支，支持嵌套条件组",
-                "body": "条件命中走“是”，未命中走“否”。设置普通状态名（如 resolved）时保留批量筛选语义；填写 {字段}、字段路径或比较表达式时直接基于任意 JSON 上下文判断，例如 {check.ok}、{issue.status} == resolved、{iteration.number} < 2。原有字段结构保持不变，仅可能过滤 issues。",
+                "body": "条件命中走“是”，未命中走“否”。设置普通状态名（如 resolved）时保留批量筛选语义；填写 {字段}、字段路径或比较表达式时直接基于任意 JSON 上下文判断，例如 {check.ok}、{issues[0].status} == resolved、{iteration.number} < 2。原有字段结构保持不变，仅可能过滤 issues。",
                 "examples": [
                     doc_example("布尔字段", "text", "{check.ok}"),
-                    doc_example("字符串比较", "text", "{issue.status} != resolved"),
+                    doc_example("字符串比较", "text", "{issues[0].status} != resolved"),
                     doc_example("迭代边界", "text", "{iteration.number} < 2"),
                     doc_example("卡片动作分支", "text", "{card.action} == repair")
                 ]
@@ -1700,7 +1673,7 @@ pub fn node_doc(kind: &str) -> Value {
         "iterator" => {
             sections.push(json!({
                 "title": "逐项执行后续子流程",
-                "body": "迭代器读取上下文中的任意数组（默认 issues），沿「每项处理」出口执行后续流程。默认串行，上一项结束后再处理下一项。并行模式每批最多同时处理 4 项，各项从相同的初始上下文开始。遇到审批、交互卡片、Agent、子工作流或嵌套迭代时，按输入顺序继续。全部完成后从「迭代完成」出口继续。迭代时 item/current 指向当前项，iteration.index、number、count、first、last 描述进度；迭代 issues 时 issue 与 issues 会收窄为当前缺陷。流程可以嵌套，也可以在迭代中暂停审批或等待 Agent，恢复后继续当前项。",
+                "body": "迭代器读取上下文中的任意数组（默认 issues），沿「每项处理」出口执行后续流程。默认串行，上一项结束后再处理下一项。并行模式每批最多同时处理 4 项，各项从相同的初始上下文开始。遇到审批、交互卡片、Agent、子工作流或嵌套迭代时，按输入顺序继续。全部完成后从「迭代完成」出口继续。迭代时 item/current 指向当前项，iteration.index、number、count、first、last 描述进度；迭代 issues 时列表只包含当前缺陷。流程可以嵌套，也可以在迭代中暂停审批或等待 Agent，恢复后继续当前项。",
                 "examples": [
                     doc_example("遍历缺陷", "text", "issues"),
                     doc_example("遍历自检错误", "text", "check.errors"),
@@ -1712,9 +1685,9 @@ pub fn node_doc(kind: &str) -> Value {
         "set" => {
             sections.push(json!({
                 "title": "向 JSON 上下文写入任意变量",
-                "body": "使用 JSON 对象定义赋值，键支持点分路径，字符串值支持 {字段} 模板。例如 {\"report.title\":\"{issue.id} {issue.title}\",\"retry\":2}。写入后的字段会直接出现在后续节点的 JSON 上下文与模板中。",
+                "body": "使用 JSON 对象定义赋值，键支持点分路径，字符串值支持 {字段} 模板。例如 {\"report.title\":\"{issues[0].id} {issues[0].title}\",\"retry\":2}。写入后的字段会直接出现在后续节点的 JSON 上下文与模板中。",
                 "examples": [
-                    doc_example("构造自定义结果", "json", "{\n  \"report.title\": \"{issue.id} {issue.title}\",\n  \"report.owner\": \"{issue.owner}\",\n  \"retry\": 2\n}"),
+                    doc_example("构造自定义结果", "json", "{\n  \"report.title\": \"{issues[0].id} {issues[0].title}\",\n  \"report.owner\": \"{issues[0].owner}\",\n  \"retry\": 2\n}"),
                     doc_example("记录迭代位置", "json", "{\n  \"progress\": \"{iteration.number}/{iteration.count}\"\n}")
                 ]
             }));
@@ -1746,7 +1719,7 @@ pub fn node_doc(kind: &str) -> Value {
                 "examples": [
                     doc_example("通用通知 HTML", "html", "<h3>{workflow.name}</h3><p>{runtime.datetime}</p>"),
                     doc_example("命令结果 HTML", "html", "<p>{bash.status} · {bash.exitCode}</p><blockquote>{bash.stdout}</blockquote>"),
-                    doc_example("缺陷日报 HTML", "html", "{{#each issues}}<h3>{issue.title}</h3><p>{issue.id} · {issue.status} · {issue.owner}</p><hr>{{/each}}"),
+                    doc_example("缺陷日报 HTML", "html", "{{#each issues}}<h3>{item.title}</h3><p>{item.id} · {item.status} · {item.owner}</p><hr>{{/each}}"),
                     doc_example("自检卡片 HTML", "html", "<p><span class='sw-icon'>{check.icon}</span></p><h2>{check.headline}</h2><p>{check.detail}</p><small>{runtime.datetime}</small>")
                 ]
             }));
@@ -1757,7 +1730,7 @@ pub fn node_doc(kind: &str) -> Value {
                 "title": "准备 Markdown 记录",
                 "body": "记录文本与卡片使用同一套变量。编辑时可实时查看 Markdown 预览；后续接入文件写入时可以直接复用这段模板与数据包。",
                 "examples": [
-                    doc_example("缺陷记录 Markdown", "markdown", "# {workflow.name} · {runtime.date}\n\n{{#each issues}}## {issue.id} {issue.title}\n\n- 状态：{issue.status}\n- 负责人：{issue.owner}\n- 来源：{issue.url}\n\n{issue.description}\n\n{{/each}}"),
+                    doc_example("缺陷记录 Markdown", "markdown", "# {workflow.name} · {runtime.date}\n\n{{#each issues}}## {item.id} {item.title}\n\n- 状态：{item.status}\n- 负责人：{item.owner}\n- 来源：{item.url}\n\n{item.description}\n\n{{/each}}"),
                     doc_example("自检记录 Markdown", "markdown", "# {check.headline}\n\n- 结果：{check.ok}\n- 时间：{runtime.datetime}\n- 任务：{runtime.taskId}\n\n{check.detail}\n")
                 ]
             }));
@@ -1776,7 +1749,7 @@ pub fn node_doc(kind: &str) -> Value {
                 "title": "异步开发并在完成后自动续跑",
                 "body": "Agent 开发是独立的自成节点，包含自己的模型配置、隔离工作区、双向执行审批与完成回调；TMM 只是审批通信渠道之一，不依赖发送卡片节点。配合迭代器时可以为每一条缺陷依次执行修复并继续后续通知。成功后从「完成」分支继续，失败后从「错误」分支继续。repair.status 为 running、completed 或 error，repair.output 保存执行摘要。",
                 "examples": [
-                    doc_example("修复记录 Markdown", "markdown", "## {issue.id} {issue.title}\n\n状态：{repair.status}\n\n{repair.output}")
+                    doc_example("修复记录 Markdown", "markdown", "## {issues[0].id} {issues[0].title}\n\n状态：{repair.status}\n\n{repair.output}")
                 ]
             }));
             "更新 repair.status 与 repair.output。"
@@ -1784,10 +1757,10 @@ pub fn node_doc(kind: &str) -> Value {
         "transition" => {
             sections.push(json!({
                 "title": "更新当前问题状态",
-                "body": "迭代中更新当前缺陷；迭代器外且存在多条事项时依次流转整批 issues，适合在一次统一批准后批量执行。成功后同步更新 issue、issues 中的对应项，配置处理人时同时更新 owner。",
+                "body": "迭代中更新当前缺陷；迭代器外且存在多条事项时依次流转整批 issues，适合在一次统一批准后批量执行。成功后同步更新 issues 中的对应项，配置处理人时同时更新 owner。",
                 "examples": []
             }));
-            "更新 issue.status 与 issues 中对应项，配置处理人时同步更新 owner。"
+            "更新 issues 中对应项的 status，配置处理人时同步更新 owner。"
         }
         "approval" => {
             sections.push(json!({
@@ -1801,7 +1774,7 @@ pub fn node_doc(kind: &str) -> Value {
             sections.push(json!({
                 "title": "写入可读的步骤备注",
                 "body": "备注会进入运行轨迹，支持与模板相同的变量写法，便于解释分支或标注处理依据。",
-                "examples": [doc_example("备注示例", "text", "处理 {issue.id}，当前状态 {issue.status}")]
+                "examples": [doc_example("备注示例", "text", "处理 {issues[0].id}，当前状态 {issues[0].status}")]
             }));
             "不增加数据字段，可把变量渲染成步骤备注。"
         }
@@ -1837,7 +1810,7 @@ pub fn node_doc(kind: &str) -> Value {
         tips.push("点击「上游数据」可查看当前节点实际可用的字段、类型、说明与示例 JSON。");
     }
     if matches!(kind, "send" | "sendMessage" | "record") {
-        tips.push("旧版 {bug.title}、{bugs[0].title} 与 bug/bugs 循环仍兼容；新模板建议使用 issue/issues。");
+        tips.push("旧版 {bug.title}、{bugs[0].title} 与 bug/bugs 循环仍兼容；新模板使用 issues[0] 读取首条事项，循环中使用 item。");
         tips.push("布尔字段在模板中显示为「是」或「否」，数组默认用顿号连接。");
     }
     if kind == "issue" {
@@ -1918,7 +1891,6 @@ pub fn example(scenario: &str) -> Value {
         _ => {
             data["workflow"]["event"] = json!("新增");
             data["workflow"]["issueKey"] = json!("DEMO-1");
-            data["issue"] = sample_issue("tapd", "示例项目");
             data["issues"] = json!([sample_issue("tapd", "示例项目")]);
         }
     }
@@ -1978,7 +1950,7 @@ pub fn preview(
             .filter(|field| {
                 field["path"]
                     .as_str()
-                    .and_then(|path| path.split('.').next())
+                    .and_then(|path| path.split(['.', '[']).next())
                     .is_some_and(|key| keys.contains(key))
             })
             .cloned()
@@ -2082,6 +2054,7 @@ fn path_parts(path: &str) -> Result<Vec<String>> {
         parts.push(current);
     }
     ensure!(!parts.is_empty(), "变量名不能为空");
+    ensure!(parts[0] != "issue", "未知字段 issue，请使用 issues[0] 或循环中的 item");
     Ok(parts)
 }
 
@@ -2172,37 +2145,18 @@ pub fn resolve_expr(expr: &str, data: &Value, current: Option<&Value>) -> Result
     if expr == "count" {
         return Ok(json!(data["issues"].as_array().map_or(0, Vec::len)));
     }
-    if let Some(current) = current
-        && (expr == "bug"
-            || expr == "issue"
-            || expr.starts_with("bug.")
-            || expr.starts_with("issue."))
-    {
-        if expr == "bug" || expr == "issue" {
-            return Ok(current.clone());
-        }
-        let key = expr.split_once('.').map(|(_, key)| key).unwrap_or_default();
-        return lookup(current, &path_parts(key)?);
-    }
-    if expr == "bug" {
-        if data["issue"].is_object() {
-            return Ok(data["issue"].clone());
-        }
-        if data["check"].is_object() {
-            return Ok(legacy_check_bug(&data["check"]));
-        }
-        return Ok(Value::Null);
-    }
-    if expr.starts_with("bug.") {
-        let key = expr.split_once('.').map(|(_, key)| key).unwrap_or_default();
-        let root = if data["issue"].is_object() {
-            data["issue"].clone()
-        } else if data["check"].is_object() {
-            legacy_check_bug(&data["check"])
+    let root = expr.split(['.', '[']).next().unwrap_or_default();
+    if root == "bug" || (root == "item" && current.is_some()) {
+        let fallback;
+        let value = if let Some(item) = current {
+            item
+        } else if data["issues"][0].is_null() && data["check"].is_object() {
+            fallback = legacy_check_bug(&data["check"]);
+            &fallback
         } else {
-            Value::Null
+            &data["issues"][0]
         };
-        return lookup(&root, &path_parts(key)?);
+        return lookup(value, &path_parts(expr)?[1..]);
     }
     if expr == "bugs" || expr.starts_with("bugs[") {
         let mut parts = path_parts(expr)?;
@@ -2678,6 +2632,24 @@ mod tests {
     }
 
     #[test]
+    fn issues_are_the_only_issue_collection() {
+        let mut data = initial_context(&Flow::default(), "task", 0, "");
+        assert_eq!(data["issues"], json!([]));
+        assert!(data.get("issue").is_none());
+        assert!(resolve_expr("issues[0].title", &data, None).unwrap().is_null());
+        data["issues"] = json!([{"id":"A"}, {"id":"B"}]);
+        let template = "{issues[0].id} / {{#each issues}}{item.id}{{/each}}";
+        assert_eq!(render_template(template, &data, None).unwrap(), "A / AB");
+        assert!(render_template("{issue.id}", &data, None).is_err());
+        assert!(render_template("{{#each issues}}{issue.id}{{/each}}", &data, None).is_err());
+        assert!(parse_assignments(r#"{"issue.title":"x"}"#).is_err());
+        assert!(fields().iter().all(|f| {
+            let path = f["path"].as_str().unwrap();
+            path != "issue" && !path.starts_with("issue.")
+        }));
+    }
+
+    #[test]
     fn canonical_and_legacy_variables_render() {
         let flow = Flow {
             name: "巡检".into(),
@@ -2693,8 +2665,7 @@ mod tests {
             "task-1",
             0,
             "新增",
-            &bug,
-            &[bug.clone()],
+            &[bug],
             &check,
             "修复它",
             &[],
@@ -2704,7 +2675,7 @@ mod tests {
         );
         assert_eq!(
             render_template(
-                "{{#each issues}}{issue.id}:{issue.title};{{/each}}",
+                "{{#each issues}}{item.id}:{item.title};{{/each}}",
                 &data,
                 None
             )
@@ -2720,10 +2691,10 @@ mod tests {
             "刷新失败 / tapd"
         );
         assert_eq!(
-            interpolate("{workflow.name} / {issue.status}", &data, None).unwrap(),
+            interpolate("{workflow.name} / {issues[0].status}", &data, None).unwrap(),
             "巡检 / new"
         );
-        assert!(interpolate("{issue.missing}", &data, None).is_err());
+        assert!(interpolate("{issues[0].missing}", &data, None).is_err());
     }
 
     #[test]
@@ -2739,7 +2710,6 @@ mod tests {
             "task-1",
             0,
             "",
-            &Value::Null,
             &[],
             &Value::Null,
             "",
@@ -2827,17 +2797,17 @@ mod tests {
             &work,
             Some("r"),
             None,
-            Some("# {issue.title}\n{{#each issues}}{issue.status}{{/each}}"),
+            Some("# {issues[0].title}\n{{#each issues}}{item.status}{{/each}}"),
             None,
         )
         .unwrap();
-        assert_eq!(result["inputs"]["data"]["issue"]["id"], "DEMO-1");
+        assert_eq!(result["inputs"]["data"]["issues"][0]["id"], "DEMO-1");
         assert_eq!(
             result["inputs"]["fields"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|f| f["path"] == "issue.title"),
+                .any(|f| f["path"] == "issues[0].title"),
             true
         );
         assert_eq!(result["template"]["rendered"], "# 会话列表没有刷新\nnew");
@@ -2875,8 +2845,6 @@ mod tests {
             ..Default::default()
         };
         let result = preview(&work, Some("t"), None, None, None).unwrap();
-        assert_eq!(result["outputs"]["data"]["issue"]["status"], "resolved");
-        assert_eq!(result["outputs"]["data"]["issue"]["owner"], "郭俊宏");
         assert_eq!(result["outputs"]["data"]["issues"][0]["status"], "resolved");
         assert_eq!(result["outputs"]["data"]["issues"][0]["owner"], "郭俊宏");
     }
@@ -2906,7 +2874,8 @@ mod tests {
         assert_eq!(query["outputs"]["produces"], true);
         assert_eq!(query["outputs"]["data"]["query"]["count"], 2);
         assert_eq!(query["outputs"]["data"]["issues"].as_array().unwrap().len(), 2);
-        assert_eq!(query["context"]["data"]["issue"]["id"], "DEMO-1");
+        assert!(query["context"]["data"].get("issue").is_none());
+        assert_eq!(query["context"]["data"]["issues"][0]["id"], "DEMO-1");
         assert!(
             query["outputs"]["fields"]
                 .as_array()
@@ -2990,17 +2959,15 @@ mod tests {
         let before = json!({
             "workflow": {"event": "", "project": "P1"},
             "runtime": {"generatedAt": 100},
-            "issue": null,
             "issues": [],
         });
         let after = json!({
             "workflow": {"event": "新增", "project": "P1"},
             "runtime": {"generatedAt": 101},
-            "issue": {"id": "BUG-1", "status": "new"},
             "issues": [{"id": "BUG-1", "status": "new"}],
         });
         let delta = diff(&before, &after);
-        assert_eq!(delta["added"], json!(["issue"]));
+        assert_eq!(delta["added"], json!([]));
         assert_eq!(delta["changed"], json!(["issues", "workflow.event"]));
         assert_eq!(delta["removed"], json!([]));
     }
@@ -3012,7 +2979,6 @@ mod tests {
             ..Default::default()
         };
         let mut data = json!({
-            "issue": {"id":"BUG-1","title":"原始标题"},
             "issues": [{"id":"BUG-1","title":"原始标题"}],
             "custom": {"keep": true, "count": 7}
         });
@@ -3021,7 +2987,7 @@ mod tests {
         assert_eq!(data["schema"], VERSION);
         assert_eq!(data["pipeline"]["status"], "running");
         let assignments = parse_assignments(
-            r#"{"report.title":"{issue.id} {issue.title}","report.meta.owner":"{custom.count}"}"#,
+            r#"{"report.title":"{issues[0].id} {issues[0].title}","report.meta.owner":"{custom.count}"}"#,
         )
         .unwrap();
         apply_assignments(&mut data, &assignments).unwrap();
@@ -3032,7 +2998,7 @@ mod tests {
         assert_eq!(data["custom"]["keep"], true);
         assert_eq!(evaluate_condition("BUG-1", &data).unwrap(), None);
         assert_eq!(
-            evaluate_condition("{issue.id} == BUG-1", &data).unwrap(),
+            evaluate_condition("{issues[0].id} == BUG-1", &data).unwrap(),
             Some(true)
         );
         assert_eq!(

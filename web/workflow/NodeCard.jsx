@@ -1,11 +1,8 @@
 import {
-  ChevronDown,
-  ChevronRight,
   Plus,
   Clock3,
   CircleCheck,
   CircleAlert,
-  Ellipsis,
 } from "lucide-react";
 import { Fragment } from "react";
 import { Handle, Position } from "@xyflow/react";
@@ -33,7 +30,7 @@ function brief(text) {
 }
 
 export function Card({ data, selected }) {
-  const { w, s, open, faults = [] } = useApp(),
+  const { w, s, faults = [] } = useApp(),
     { historyMode, drag, nextStep } = useCanvas(),
     f = w.flow,
     n = data.node,
@@ -63,7 +60,6 @@ export function Card({ data, selected }) {
   const project = s.projects.find(
     (x) => x.key === f.source + "/" + f.project && x.valid,
   );
-  const edit = () => open("edit", n);
   const compact = ["record", "skip"].includes(k) && !n.text;
   const historySteps = data.historySteps || [];
   const historyState = historySteps.at(-1)?.status || "unvisited";
@@ -106,18 +102,14 @@ export function Card({ data, selected }) {
     note: "步骤",
   }[k];
   const conn = (app) => (
-    <button
-      className={"connection nodrag " + (s.apps[app] ? "ok" : "")}
-      onClick={() => open(app)}
-    >
+    <div className={"connection " + (s.apps[app] ? "ok" : "")}>
       {s.apps[app] ? <CircleCheck /> : <CircleAlert />}
-      {s.apps[app] ? "已连接 " : "连接 "}
+      {s.apps[app] ? "已连接 " : "未连接 "}
       {names[app]}
       {s.apps[app]?.model && (
         <span className="modelName">{s.apps[app].model}</span>
       )}
-      <ChevronRight />
-    </button>
+    </div>
   );
   return (
     <section
@@ -148,81 +140,73 @@ export function Card({ data, selected }) {
           </i>
         )}
         <strong>{label}</strong>
-        {!historyMode && (
-          <button title={"设置" + label} className="icon nodrag" onClick={edit}>
-            <Ellipsis size={18} />
+        {!historyMode && !drag && (
+          <button
+            type="button"
+            className="editHint"
+            aria-label={"打开" + label + "设置"}
+          >
+            点击打开设置
           </button>
         )}
       </div>
       {historyMode ? (
         <RunNodeSummary steps={historySteps} />
       ) : k === "timer" ? (
-        <button className="inset nodrag" onClick={edit}>
+        <div className="inset">
           <Clock3 size={16} />
-          <span className="modelName" title={timer(f)}>
+          <span className="modelName">
             {timer(f)}
           </span>
-          <ChevronDown size={15} />
-        </button>
+        </div>
       ) : syncSource ? (
         <>
-          <button className="rule nodrag" onClick={edit}>
+          <div className="rule">
             {n.text ? s.label(syncSource + "/" + n.text) : "选择同步项目"}
-          </button>
+          </div>
           {conn(syncSource)}
         </>
-      ) : k === "pull" ? (
+      ) : k === "pull" || k === "issue" ? (
         <>
           <div className="details">
-            <button
-              className="nodrag"
-              onClick={() =>
-                project || !f.project
-                  ? edit()
-                  : open("projects", {
-                      source: f.source,
-                      project: f.project,
-                    })
-              }
-            >
+            <div>
               <span>看板项目</span>
-              {project ? (
-                s.label(project.key)
-              ) : (
-                <em>
-                  {f.project ? "绑定项目" : "选择项目"} <Plus size={13} />
-                </em>
-              )}
-            </button>
+              {project ? s.label(project.key) : f.project ? "未绑定项目" : "未选择项目"}
+            </div>
+            {k === "issue" && (
+              <div>
+                <span>筛选</span>
+                {f.title || "全部标题"} ·{" "}
+                {f.statuses?.length ? f.statuses.length + " 个状态" : "全部状态"}
+              </div>
+            )}
           </div>
-          {conn(f.source)}
+          {k === "pull" ? conn(f.source) : (
+            <div className="eventMode">{modes[f.mode]}</div>
+          )}
         </>
       ) : k === "stats" ? (
-        <button className="rule nodrag" onClick={edit}>
+        <div className="rule">
           {({yesterday:"昨日全天", week:"滚动近 7 天"})[n.text] || "今日至今"} · 待办快照
-        </button>
+        </div>
       ) : k === "query" ? (
         <>
-          <button
-            className="rule nodrag"
-            onClick={edit}
-            title={querySummary(readQuery(n.text))}
-          >
+          <div className="rule">
             {querySummary(readQuery(n.text))}
-          </button>
+          </div>
           <small className="nodePolicyHint">
             本地数据库 · 最多 {readQuery(n.text).limit} 条
           </small>
         </>
       ) : k === "workflow" ? (
         <>
-          <button className="rule nodrag" onClick={edit}>
+          <div className="rule">
             {callTarget
               ? callTarget.flow.name
               : readCall(n.text).workflowUid
                 ? "目标工作流已删除"
                 : "选择目标工作流"}
-          </button>
+          </div>
           <small className="nodePolicyHint">
             {w.subflowWait?.nodeId === n.id
               ? "等待子工作流完成"
@@ -231,75 +215,41 @@ export function Card({ data, selected }) {
                 : "独立运行并返回上下文"}
           </small>
         </>
-      ) : k === "issue" ? (
-        <>
-          <div className="details">
-            <button
-              className="nodrag"
-              onClick={() =>
-                project || !f.project
-                  ? edit()
-                  : open("projects", {
-                      source: f.source,
-                      project: f.project,
-                    })
-              }
-            >
-              <span>看板项目</span>
-              {project ? (
-                s.label(project.key)
-              ) : (
-                <em>
-                  {f.project ? "绑定项目" : "选择项目"} <Plus size={13} />
-                </em>
-              )}
-            </button>
-            <button className="nodrag" onClick={edit}>
-              <span>筛选</span>
-              {f.title || "全部标题"} ·{" "}
-              {f.statuses?.length ? f.statuses.length + " 个状态" : "全部状态"}
-            </button>
-          </div>
-          <button className="nodrag eventMode" onClick={edit}>
-            {modes[f.mode]}
-            <ChevronDown size={14} />
-          </button>
-        </>
       ) : k === "check" ? (
-        <button className="rule nodrag" onClick={edit}>
+        <div className="rule">
           {n.text || "应用套件是否就绪？"}
-        </button>
+        </div>
       ) : k === "repair" ? (
         <>
-          <button className="rule nodrag" onClick={edit}>
+          <div className="rule">
             {n.text || "独立工作区开发、测试并自动合并"}
-          </button>
+          </div>
           {n.policy?.tmm_approval && (
             <small className="nodePolicyHint">审批接入 TMM</small>
           )}
         </>
       ) : k === "ai" || k === "http" || (k === "condition" && n.text?.startsWith("rules:")) ? (
-        <button className="rule nodrag" onClick={edit}>
+        <div className="rule">
           <ActionSummary kind={k} text={n.text} />
-        </button>
+        </div>
       ) : k === "bash" ? (
-        <button className="rule nodrag" onClick={edit}>
+        <div className="rule">
           {n.text.trim() ? "$ " + brief(n.text) : "填写 Bash 命令"}
-        </button>
+        </div>
       ) : k === "condition" ? (
-        <button className="rule nodrag" onClick={edit}>
+        <div className="rule">
           {conditionText
             ? /[{}<>=!]/.test(conditionText)
               ? "条件 " + conditionText
               : "状态为 " + conditionText
             : "符合处理条件？"}
-        </button>
+        </div>
       ) : k === "transition" ? (
         <>
-          <button className="rule nodrag" onClick={edit}>
+          <div className="rule">
             {n.text ? "流转至 " + n.text : "选择目标状态"}
-          </button>
-          <div className="transitionOwner nodrag">
+          </div>
+          <div className="transitionOwner">
             <span>处理人</span>
             <b>{n.owner || "保持不变"}</b>
           </div>
@@ -307,11 +257,7 @@ export function Card({ data, selected }) {
       ) : (
         !compact && (
           <>
-            <button
-              className="summary nodrag"
-              onClick={edit}
-              title={message ? message.name || desc : n.text || desc}
-            >
+            <div className="summary">
               <span className="summaryText">
                 {message || k === "send"
                   ? (message || readCard(n.text)).name || "选择 TMM 会话"
@@ -324,16 +270,10 @@ export function Card({ data, selected }) {
                   {k === "prompt" ? "提示词" : "模版"}
                 </small>
               )}
-            </button>
+            </div>
             {(message || k === "send") && conn("im")}
-            {k === "repair" && conn("codex")}
             {k === "approval" && w.pending && (
-              <button
-                className="connection nodrag"
-                onClick={() => open("history")}
-              >
-                去审批 <ChevronRight />
-              </button>
+              <div className="connection">待审批</div>
             )}
           </>
         )
@@ -347,26 +287,12 @@ export function Card({ data, selected }) {
       )}
       {choosing && <span className="targetHint">{reason || "可连接"}</span>}
       {!historyMode && errors.length > 0 && (
-        <div className="errors nodrag" role="alert">
-          {errors.map(({ to, message }) => (
-            <button
-              key={message}
-              disabled={!to}
-              onClick={() =>
-                to === "edit"
-                  ? edit()
-                  : open(
-                      to,
-                      to === "projects"
-                        ? { source: f.source, project: f.project }
-                        : undefined,
-                    )
-              }
-            >
+        <div className="errors" role="alert">
+          {errors.map(({ message }) => (
+            <div key={message}>
               <CircleAlert size={15} />
               {message}
-              {to && <ChevronRight size={14} />}
-            </button>
+            </div>
           ))}
         </div>
       )}

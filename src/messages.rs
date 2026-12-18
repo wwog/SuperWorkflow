@@ -195,9 +195,9 @@ mod tests {
             preview(&config.to_string(), &json!({})).unwrap(),
             "@one @two"
         );
-        config["body"] = json!("请查看{issue.title}");
+        config["body"] = json!("请查看{issues[0].title}");
         assert_eq!(
-            preview(&config.to_string(), &json!({"issue":{"title":"问题"}})).unwrap(),
+            preview(&config.to_string(), &json!({"issues":[{"title":"问题"}]})).unwrap(),
             "@one @two 请查看问题"
         );
     }

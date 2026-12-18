@@ -1,14 +1,54 @@
-import { useState } from "react";
-import { Search, Plus, Ellipsis } from "lucide-react";
+import { useRef, useState } from "react";
+import { Search, Plus, Ellipsis, Upload } from "lucide-react";
 import { useApp } from "../app/context";
 import { Button } from "../shared/ui";
 import { date } from "../shared/date";
 import { status } from "./model";
 import { timer } from "./schedule";
+import { downloadBundle, readBundle, workflowBundle } from "./transfer";
+
 export function WorkflowList() {
   const { runtime, w, s, open, choose, create, send, toast } = useApp();
   const [q, search] = useState(""),
     [menu, toggle] = useState("");
+  const picker = useRef(null);
+  async function importFile(event) {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const bundle = await readBundle(file);
+      const list = bundle.workflows;
+      const children = list.length > 1 ? `及 ${list.length - 1} 个子工作流` : "";
+      if (
+        !confirm(
+          `导入“${list[0].flow.name}”${children}？\n\n将新建工作流并暂停调度。未绑定的项目会清空，Bash 将使用本机默认目录。仅导入可信文件，运行前请检查命令、目录、项目和消息接收人。`,
+        )
+      ) return;
+      const result = await send({ op: "import", uid: null, bundle });
+      if (!result) return;
+      search("");
+      toggle("");
+      choose(result.works.at(-1).uid);
+      toast(`已导入 ${list.length} 个工作流，调度未启用`);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+  function exportFile(work) {
+    const bundle = workflowBundle(work, s.works);
+    if (
+      !confirm(
+        `导出“${work.flow.name}”${bundle.workflows.length > 1 ? "及其调用的子工作流" : ""}？\n\n不含应用凭据和运行记录。节点中的命令、请求头和消息内容会原样保留，分享前请检查敏感信息。`,
+      )
+    ) return;
+    try {
+      downloadBundle(bundle);
+      toggle("");
+    } catch (error) {
+      toast(error.message);
+    }
+  }
   async function remove(work) {
     const count = Number(work.runCount || 0);
     const archived = count ? `，${count} 条运行记录会归档保存` : "";
@@ -33,6 +73,18 @@ export function WorkflowList() {
       <div className="listTitle">
         工作流 <small>{s.works.length}</small>
         <div className="spacer" />
+        <input
+          hidden
+          ref={picker}
+          type="file"
+          accept=".json,application/json"
+          onChange={importFile}
+        />
+        <Button
+          icon={Upload}
+          title="导入工作流"
+          onClick={() => picker.current.click()}
+        />
         <Button icon={Plus} title="新建工作流" onClick={() => open("create")} />
       </div>
       <label className="find">
@@ -101,6 +153,7 @@ export function WorkflowList() {
                     >
                       克隆
                     </button>
+                    <button onClick={() => exportFile(x)}>导出</button>
                     <button
                       className="danger"
                       disabled={x.running || !!x.pending}

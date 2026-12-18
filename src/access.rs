@@ -382,6 +382,8 @@ mod tests {
             "state",
             "bash_test",
             "node_test",
+            "run_to_node",
+            "node_run_result",
             "folders",
             "ssh_status",
             "ssh_open",

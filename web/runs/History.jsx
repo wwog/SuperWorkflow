@@ -169,12 +169,8 @@ export function branchLabel(step) {
 }
 
 export function issuesFromStep(step) {
-  const output = step?.output || {};
-  if (Array.isArray(output.issues) && output.issues.length) {
-    return output.issues;
-  }
-  if (output.issue && output.issue.id) return [output.issue];
-  return [];
+  const issues = step?.output?.issues;
+  return Array.isArray(issues) ? issues : [];
 }
 
 export function stepSummary(step) {
@@ -679,7 +675,14 @@ function HistoryBranch({
               })}
             </div>
           ) : (
-            <div className="historyEmptyLine">正在读取节点步骤…</div>
+            <div className="historyEmptyLine">
+              {state === "running" ? (
+                <>
+                  <LoaderCircle size={14} className="spinning" />
+                  正在启动工作流…
+                </>
+              ) : detail?.error || latest?.msg || "正在读取节点步骤…"}
+            </div>
           )}
           {remainingIssues.length > 0 && (
             <div className="historyIssueSection">

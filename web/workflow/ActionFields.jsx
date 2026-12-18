@@ -23,7 +23,6 @@ function paths(info) {
         [
           "schema",
           "stats",
-          "issue",
           "issues",
           "check",
           "repair",
@@ -166,7 +165,7 @@ function Group({ info, node, write, depth = 0 }) {
               <>
                 <input
                   aria-label="字段路径"
-                  placeholder="字段路径，如 issue.title"
+                  placeholder="字段路径，如 issues[0].title"
                   required
                   value={rule.path}
                   onChange={(e) => replace({ path: e.target.value })}
@@ -327,7 +326,7 @@ export function ActionFields({ kind, text, write, info }) {
             required: true,
             rows: 6,
             placeholder:
-              "分析 {issue.title}，返回含 category 和 confidence 的 JSON 对象",
+              "分析 {issues[0].title}，返回含 category 和 confidence 的 JSON 对象",
           })}
           <label>
             输出格式
@@ -360,7 +359,7 @@ export function ActionFields({ kind, text, write, info }) {
           {field("url", "请求地址", {
             required: true,
             single: true,
-            placeholder: "https://api.example.com/issues/{issue.id}",
+            placeholder: "https://api.example.com/issues/{issues[0].id}",
           })}
           {field("headers", "请求头（JSON）", {
             placeholder: '{"Accept":"application/json"}',
@@ -368,7 +367,7 @@ export function ActionFields({ kind, text, write, info }) {
           })}
           {c.method !== "GET" &&
             field("body", "请求体（JSON）", {
-              placeholder: '{"title":"{issue.title}"}',
+              placeholder: '{"title":"{issues[0].title}"}',
               rows: 5,
             })}
           <small className="fieldHint">

@@ -6,7 +6,7 @@ import { request } from "../shared/request";
 import { specs, templates, uid, template } from "./model";
 import {
   addProblem,
-  contextName,
+  contextNames,
   contracts,
   inputLabel,
   withConnection,
@@ -115,7 +115,7 @@ export function WorkflowEditor({ view, selected }) {
     async function addNode(kind) {
       const preset = output.includes("check")
         ? "check"
-        : output.includes("issue")
+        : output.includes("issues")
           ? "daily"
           : "notice";
       const n = {
@@ -161,7 +161,7 @@ export function WorkflowEditor({ view, selected }) {
             </strong>
             <small>
               可用数据 · 工作流与运行信息
-              {output.map((key) => "、" + contextName(key))}
+              {contextNames(output).map((name) => "、" + name)}
             </small>
             {previous && (
               <small className="warn">

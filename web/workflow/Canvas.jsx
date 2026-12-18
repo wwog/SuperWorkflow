@@ -1,4 +1,4 @@
-import { withTaskProgress } from "../runs/taskProgress";
+import { withRunningBranch, withTaskProgress } from "../runs/taskProgress";
 import { useState, useEffect, useRef } from "react";
 import {
   Plus,
@@ -61,6 +61,15 @@ export function Canvas() {
   const [historyId, setHistoryId] = useState(selected || "");
   const [historyFilter, setHistoryFilter] = useState(routeFilter || "");
   const [historyDetail, setHistoryDetail] = useState(null);
+  const [startedRun] = useState(() =>
+    historyMode && selected && selected === routeFilter && selected === w.activeTask
+      ? { taskId: selected, triggerAt: Math.floor(Date.now() / 1000) }
+      : null,
+  );
+  const pinned = historyMode && selected && historyFilter.trim() === selected;
+  const displayedHistory = withRunningBranch(
+    history, startedRun, historyFilter, historyDetail, w.activeTask,
+  );
   const [contextIndex, setContextIndex] = useState(null);
   useEffect(() => setContextIndex(null), [historyId, historyMode, w.uid]);
   const [historyIssue, setHistoryIssue] = useState(null);
@@ -136,6 +145,8 @@ export function Canvas() {
           };
         });
         setHistoryId((current) => {
+          if (pinned) return selected;
+          if (current === w.activeTask && current?.includes(filter)) return current;
           if (items.some((item) => item.taskId === current)) return current;
           if (selected && items.some((item) => item.taskId === selected))
             return selected;
@@ -155,7 +166,8 @@ export function Canvas() {
           }));
       }
     }
-    timer = setTimeout(load, 140);
+    if (pinned) load();
+    else timer = setTimeout(load, 140);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -166,7 +178,9 @@ export function Canvas() {
     w.latestRun?.at,
     w.runCount,
     w.running,
+    w.activeTask,
     w.pendingAgents?.length,
+    pinned,
     selected,
     historyFilter,
     historyRefresh,
@@ -229,6 +243,11 @@ export function Canvas() {
       try {
         const result = await request({ op: "task", taskId: historyId, latestOnly: true });
         if (!live) return;
+        // The run can finish between the task record read and the active-task check.
+        if (!result.records?.length && !result.workflow?.active && historyId === w.activeTask) {
+          timer = setTimeout(load, 400);
+          return;
+        }
         setHistoryDetail(withTaskProgress(result));
         const latest = result.records?.at(-1);
         if (
@@ -236,7 +255,7 @@ export function Canvas() {
           result.workflow?.agent ||
           result.workflow?.active
         ) {
-          timer = setTimeout(load, 2000);
+          timer = setTimeout(load, result.workflow?.active ? 600 : 2000);
         }
       } catch (error) {
         if (live)
@@ -247,7 +266,7 @@ export function Canvas() {
           });
       }
     }
-    setHistoryDetail(null);
+    setHistoryDetail((detail) => detail?.taskId === historyId ? detail : null);
     load();
     return () => {
       live = false;
@@ -276,7 +295,7 @@ export function Canvas() {
     [355, 634],
     [676, 404],
   ];
-  const selectedItem = history.items.find((item) => item.taskId === historyId);
+  const selectedItem = displayedHistory.items.find((item) => item.taskId === historyId);
   const latestRecord =
     historyDetail?.taskId === historyId
       ? historyDetail.records?.at(-1)
@@ -568,12 +587,10 @@ export function Canvas() {
                       );
                   if (index >= 0) setContextIndex(index);
                 }
-              : undefined
-          }
-          onNodeDoubleClick={
-            historyMode
-              ? undefined
-              : (_, node) => open("edit", node.data.node)
+              : (event, node) => {
+                  if (event.target.closest(".react-flow__handle, .nextStep")) return;
+                  open("edit", node.data.node);
+                }
           }
           onPaneContextMenu={
             historyMode
@@ -698,7 +715,7 @@ export function Canvas() {
         {historyMode && (
           <>
             <HistoryDock
-              data={history}
+              data={displayedHistory}
               loading={history.loading}
               loadingMore={loadingMore}
               error={history.error}

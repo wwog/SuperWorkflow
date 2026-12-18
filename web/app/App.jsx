@@ -232,7 +232,10 @@ export function App() {
         "已启用调度，下次执行 " +
           date(res.works.find((x) => x.uid === w.uid).next),
       );
-    else if (res && op !== "pause") open("history");
+    else if (res && op === "run") {
+      const taskId = res.works.find((work) => work.uid === w.uid)?.activeTask;
+      open("history", taskId, taskId);
+    } else if (res && op !== "pause") open("history");
   }
   const full = routes.includes(view);
   const binding = Object.hasOwn(names, view);
@@ -456,7 +459,9 @@ export function App() {
                   </main>
                 }
               >
-                <Canvas key={w.uid + collapsed} />
+                <Canvas
+                  key={w.uid + collapsed + (view === "history" ? page.selected || "" : "")}
+                />
               </Suspense>
             ) : (
               <main className="emptyMain">

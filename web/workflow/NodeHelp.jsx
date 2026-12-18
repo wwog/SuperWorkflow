@@ -85,7 +85,7 @@ export function NodeHelp({ open, onClose, docs, fields, schema }) {
             {tab === "fields" && (
               <div className="helpContent">
                 <p>
-                  变量的写法是 {"{字段路径}"}，循环中可直接使用 {"{issue.xxx}"}
+                  变量的写法是 {"{字段路径}"}，循环中可直接使用 {"{item.xxx}"}
                   。
                 </p>
                 <FieldReference fields={fields} />

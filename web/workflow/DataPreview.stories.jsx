@@ -14,16 +14,16 @@ const fields = [
     availability: "base",
   },
   {
-    path: "issue.title",
+    path: "issues[0].title",
     type: "string",
     description: "问题标题",
-    availability: "issue",
+    availability: "issues",
   },
   {
-    path: "issue.status",
+    path: "issues[0].status",
     type: "string",
     description: "当前状态",
-    availability: "issue",
+    availability: "issues",
   },
   {
     path: "check.headline",
@@ -40,7 +40,7 @@ const fields = [
 ];
 
 const data = {
-  schema: "superworkflow.node-data/3",
+  schema: "superworkflow.node-data/4",
   workflow: {
     name: "系统自检",
     source: "tapd",
@@ -57,13 +57,12 @@ const data = {
     datetime: "2026-12-16 11:10:24",
     weekday: "周三",
   },
-  issue: {
+  issues: [{
     id: "DEMO-1",
     title: "会话列表没有刷新",
     status: "new",
     owner: "小林",
-  },
-  issues: [],
+  }],
   check: {
     ok: true,
     headline: "系统自检通过",
@@ -74,10 +73,10 @@ const data = {
 };
 
 const info = {
-  schema: "superworkflow.node-data/3",
+  schema: "superworkflow.node-data/4",
   node: { id: "send", kind: "send", name: "发送卡片" },
   inputs: {
-    nodes: [{ id: "i", kind: "issue", name: "缺陷扫描" }],
+    nodes: [{ id: "i", kind: "query", name: "查库筛选" }],
     fields,
     data,
   },
