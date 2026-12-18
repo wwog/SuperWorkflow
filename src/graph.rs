@@ -178,6 +178,9 @@ impl Graph {
     pub fn has(&self, k: &str) -> bool {
         self.nodes.iter().any(|n| n.kind == k)
     }
+    pub fn sends_to_im(&self) -> bool {
+        self.has("send") || self.has("sendMessage")
+    }
     pub fn uses_agent_defaults(&self) -> bool {
         self.nodes
             .iter()
@@ -515,9 +518,14 @@ impl Data {
                         Err(error) => add(&error.to_string(), "edit"),
                     }
                 }
-                "send" => {
+                "send" | "sendMessage" => {
                     if let Some(b) = self.apps.get("im") {
-                        if let Err(e) = cards::model(&n.text, &b.account) {
+                        let valid = if n.kind == "sendMessage" {
+                            messages::model(&n.text, &b.account).map(|_| ())
+                        } else {
+                            cards::model(&n.text, &b.account).map(|_| ())
+                        };
+                        if let Err(e) = valid {
                             add(&e.to_string(), "edit");
                         }
                     } else {
@@ -689,7 +697,7 @@ mod tests {
     fn every_output_port_can_feed_send_or_bash() {
         for (source, contract) in CONTRACTS.iter() {
             for port in contract.ports.keys() {
-                for target in ["send", "bash"] {
+                for target in ["send", "sendMessage", "bash"] {
                     let g = graph(
                         &[("from", source), ("to", target)],
                         &[("from", port.as_str(), "to")],

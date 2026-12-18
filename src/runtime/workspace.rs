@@ -379,7 +379,16 @@ impl Workspace {
         check_tree(&self.repo, &commit)?;
         let diff = git(
             &self.repo,
-            &["diff", "--no-ext-diff", "--no-textconv", expected, &commit],
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                expected,
+                &commit,
+            ],
         )?;
         ensure!(diff.len() <= 250_000, "候选差异超过 250 KB，需拆分任务");
         let stat = git(&self.repo, &["diff", "--stat", expected, &commit])?;

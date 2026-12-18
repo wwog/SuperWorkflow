@@ -22,11 +22,12 @@ libc="0.2"
 uuid={version="1",features=["v4"]}
 base64="0.22"
 rusqlite={version="0.39",features=["bundled"]}
+image={version="0.25",default-features=false,features=["jpeg","png"],optional=true}
 im-sdk-rust={path="../imsdk-v3/rust",default-features=false,optional=true}
 
 [features]
 default=["mailbox"]
-mailbox=["dep:im-sdk-rust"]
+mailbox=["dep:im-sdk-rust","dep:image"]
 
 [profile.dev]
 debug=0

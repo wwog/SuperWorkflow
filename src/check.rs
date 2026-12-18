@@ -190,7 +190,7 @@ pub async fn suite(data: &Data, root: &Path, online: bool) -> Value {
             "至少绑定一个有效的服务端项目目录",
             project,
         ),
-        group("im", "消息通知", "TMM IM 用于发送卡片通知", im),
+        group("im", "消息通知", "TMM IM 用于发送消息和卡片", im),
         group("cli", "编程工具", "接入 Codex（桌面端或 CLI）并验证模型", agent),
     ];
     let mut errors = Vec::new();

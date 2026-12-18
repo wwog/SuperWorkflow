@@ -52,8 +52,14 @@ pub fn collect(db: &store::Store, f: &Flow, mode: &str, at: i64) -> Result<Value
             .filter(|r| r.modified_at > 0 && r.modified_at <= at - 7 * 86400)
             .count()
     );
-    let urgent = |v: &str| matches!(v, "urgent" | "紧急" | "最高");
-    open.retain(|r| urgent(&r.priority) || matches!(r.priority.as_str(), "high" | "高"));
+    let urgent = |v: &str| {
+        v.eq_ignore_ascii_case("urgent")
+            || v.eq_ignore_ascii_case("highest")
+            || matches!(v, "紧急" | "最高")
+    };
+    open.retain(|r| {
+        urgent(&r.priority) || r.priority.eq_ignore_ascii_case("high") || r.priority == "高"
+    });
     open.sort_by_key(|r| (!urgent(&r.priority), r.created_at, r.id.as_str()));
     stats["priority"] = json!(open.len());
     stats["urgent"] = json!(open.iter().filter(|r| urgent(&r.priority)).count());
@@ -109,5 +115,24 @@ fn periods_and_backlog() -> Result<()> {
     assert_eq!(result["newBugs"], 1);
     assert_eq!(result["open"], 2);
     assert_eq!(result["priorityIds"], "2、1");
+    db.sync_project(
+        "jira",
+        "DEMO",
+        &[
+            row("DEMO-1", "new", "High", from),
+            row("DEMO-2", "new", "Highest", to),
+            row("DEMO-3", "new", "Medium", from),
+        ],
+        at as u64,
+    )?;
+    let jira = Flow {
+        source: "jira".into(),
+        project: "DEMO".into(),
+        ..f
+    };
+    let result = collect(&db, &jira, "today", at)?;
+    assert_eq!(result["priority"], 2);
+    assert_eq!(result["urgent"], 1);
+    assert_eq!(result["priorityIds"], "DEMO-2、DEMO-1");
     Ok(())
 }

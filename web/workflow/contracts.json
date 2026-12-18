@@ -19,6 +19,7 @@
   "workflow":   { "name": "工作流", "provides": ["workflowCall"], "ports": { "out": "完成", "error": "失败" } },
   "note":       { "name": "备注", "ports": { "out": "下一步" } },
   "transition": { "name": "状态流转", "requires": ["issue"], "ports": { "out": "下一步", "no": "错误" } },
+  "sendMessage": { "name": "发送消息", "ports": { "out": "下一步" } },
   "send":       { "name": "发送卡片", "provides": ["card", "send"], "ports": { "out": "下一步" } },
   "record":     { "name": "记录结果", "ports": { "out": "下一步" } },
   "skip":       { "name": "跳过本次", "ports": {} }

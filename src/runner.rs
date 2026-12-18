@@ -977,7 +977,7 @@ fn launch_subflow(
     );
     s.data.check(&target, &s.root)?;
     ensure!(
-        !target.graph.has("send") || s.im.is_some(),
+        !target.graph.sends_to_im() || s.im.is_some(),
         "目标工作流需要连接 TMM"
     );
     let child_task_id = uid();
@@ -1377,7 +1377,7 @@ async fn finish_execution(
         Err(error) => {
             if kind != "手动事项"
                 && (job.sent
-                    || w.graph.has("send") && !job.event.is_empty()
+                    || w.graph.sends_to_im() && !job.event.is_empty()
                     || kind == "启动"
                     || w.graph.has("pull")
                     || w.graph.nodes.iter().any(|n| n.sync_source().is_some())
@@ -1482,7 +1482,7 @@ pub fn start(s: &mut Service, state: Shared, v: &Value) -> Result<()> {
     }
     let im = s.im.clone();
     ensure!(
-        w.pending.is_some() || !w.graph.has("send") || im.is_some(),
+        w.pending.is_some() || !w.graph.sends_to_im() || im.is_some(),
         "请重新连接 TMM"
     );
     let mut work = w.clone();
@@ -2258,13 +2258,6 @@ async fn execute_until(
             Ok(outcome) if outcome.signal == FlowSignal::Continue => {
                 j.log(outcome.label.into());
                 j.cursor = w.graph.next(&id, outcome.port);
-                if n.kind == "repair"
-                    && let Some(gate) = j.cursor.as_deref()
-                    && w.graph.node(gate)?.kind == "approval"
-                {
-                    j.cursor = w.graph.next(gate, "yes");
-                    j.log("合并关卡已由 Agent 队列处理".into());
-                }
                 next_id = j.cursor.clone();
             }
             Ok(outcome) if outcome.signal == FlowSignal::Advance => {
@@ -2787,6 +2780,16 @@ async fn execute_node(
             };
             "设置变量"
         }
+        "sendMessage" => {
+            let (im, _) = mailbox.context("请重新连接 TMM")?;
+            let model = messages::model(&n.text, &cfg.apps["im"].account)?;
+            j.refresh_data(f);
+            j.sent = true;
+            let label = messages::send(im, model, &j.data).await?;
+            *msg = format!("已发送{label}到 TMM");
+            j.log(msg.clone());
+            "发送消息"
+        }
         "send" => {
             let model = cards::model(&n.text, &cfg.apps["im"].account)?;
             let (im, _) = mailbox.context("请重新连接 TMM")?;
@@ -3215,10 +3218,16 @@ async fn execute_node(
             });
         }
         "bash" => {
-            let cwd = cfg.command_directory(f, root, &n.cwd)?;
             let timeout = n.timeout.unwrap_or(bash::DEFAULT_TIMEOUT_SECS);
-            let envs = bash_envs(f, j, &n.id);
-            let result = match bash::run(&n.text, &cwd, timeout, &envs).await {
+            let (cwd, result) = match cfg.command_directory(f, root, &n.cwd) {
+                Ok(cwd) => {
+                    let envs = bash_envs(f, j, &n.id);
+                    let result = bash::run(&n.text, &cwd, timeout, &envs).await;
+                    (cwd, result)
+                }
+                Err(error) => (PathBuf::from(&n.cwd), Err(error)),
+            };
+            let result = match result {
                 Ok(result) => result,
                 Err(error) => {
                     j.data["bash"] = json!({
@@ -3433,6 +3442,7 @@ pub async fn test_upstream(state: Shared, v: &Value) -> Result<Value> {
         "note" | "record" => {
             schema::render_template(&node.text, &job.data, None).map(Value::String)
         }
+        "sendMessage" => messages::preview(&node.text, &job.data).map(Value::String),
         "send" => cards::preview_with_data(&node.text, &job.data),
         _ => Ok(Value::Null),
     };
@@ -4524,6 +4534,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repair_preflight_error_waits_for_failure_branch_approval() {
+        let mut work = Work {
+            graph: serde_json::from_value(json!({
+                "nodes": [
+                    {"id":"r","kind":"repair","x":0,"y":0},
+                    {"id":"ask","kind":"approval","text":"确认后继续","x":0,"y":1},
+                    {"id":"done","kind":"record","text":"done","x":0,"y":2}
+                ],
+                "edges": [
+                    {"source":"r","port":"no","target":"ask"},
+                    {"source":"ask","port":"yes","target":"done"}
+                ]
+            })).unwrap(),
+            ..Default::default()
+        };
+        let mut job = Job {
+            cursor: Some("r".into()),
+            data: json!({"issue":{"id":"BUG-1","title":"bug"}}),
+            ..Default::default()
+        };
+        let db = store::Store::memory().unwrap();
+        let cfg = Data::default();
+        let out = execute(&mut work, &cfg, Path::new("."), &mut job, None, None, &db)
+            .await
+            .unwrap();
+        assert_eq!(out.0, "pending");
+        assert_eq!(job.cursor.as_deref(), Some("ask"));
+        assert_eq!(job.steps[0]["branch"], "no");
+        assert_eq!(job.steps[0]["nextNodeId"], "ask");
+        assert!(job.dispatch.is_none());
+    }
+
+    #[tokio::test]
     async fn iterator_routes_preflight_failure_and_keeps_later_approvals_and_error_count() {
         let mut work = Work {
             uid: "batch".into(),
@@ -5361,6 +5404,40 @@ mod tests {
                 assert_eq!(job.steps[0]["branch"], "no");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn missing_bash_directory_replaces_previous_output_before_error_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let missing = root.join("missing");
+        let mut work = Work {
+            graph: serde_json::from_value(json!({
+                "nodes": [
+                    {"id":"sh","kind":"bash","cwd":missing,"text":"echo test","x":0,"y":0},
+                    {"id":"bad","kind":"record","text":"{bash.status}","x":0,"y":1}
+                ],
+                "edges": [{"source":"sh","port":"no","target":"bad"}]
+            })).unwrap(),
+            ..Default::default()
+        };
+        let mut job = Job {
+            cursor: Some("sh".into()),
+            data: json!({"bash":{"status":"success","stdout":"previous","exitCode":0}}),
+            ..Default::default()
+        };
+        let db = store::Store::memory().unwrap();
+        let cfg = Data::default();
+        execute(&mut work, &cfg, &root, &mut job, None, None, &db)
+            .await
+            .unwrap();
+        assert_eq!(job.steps[0]["nextNodeId"], "bad");
+        assert_eq!(job.steps[1]["message"], "error");
+        let output = &job.data["bash"];
+        assert_eq!(output["cwd"], json!(missing));
+        assert_eq!(output["stdout"], "");
+        assert!(output["exitCode"].is_null());
+        assert!(!output["stderr"].as_str().unwrap().is_empty());
     }
 
     #[tokio::test]

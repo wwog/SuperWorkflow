@@ -8,6 +8,7 @@ import {
   SkipForward,
   Box,
   MessageSquare,
+  Send,
   SquareTerminal,
   Terminal,
   UserCheck,
@@ -46,7 +47,8 @@ const appearance = {
   set: [Braces, "mint", "向 JSON 管线上下文写入任意变量"],
   note: [StickyNote, "orange", "将说明写入运行记录"],
   transition: [ArrowRightLeft, "mint", "更新看板状态，可同时更改处理人"],
-  send: [MessageSquare, "mint", "将工作流消息或上游结果发送到 TMM 会话"],
+  sendMessage: [Send, "mint", "向 TMM 会话发送文本、图片或 @ 消息"],
+  send: [MessageSquare, "mint", "向 TMM 会话发送通知卡片或交互卡片"],
   record: [FileCheck2, "mint", "保存本次处理结果"],
   skip: [SkipForward, "", "结束当前分支"],
 };

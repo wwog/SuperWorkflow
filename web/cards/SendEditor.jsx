@@ -2,10 +2,180 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "../app/context";
 import { contextName } from "../workflow/connections";
 import { request } from "../shared/request";
+import { TemplateField } from "../workflow/ActionFields";
 import { CardPreview } from "./CardPreview";
 import { MemberPicker } from "./MemberPicker";
-import { presetContent, readCard } from "./model";
+import { messageTypes, presetContent, readCard, readMessage } from "./model";
 import presets from "./presets.json";
+
+function useChatFields(model, update, mention = false) {
+  const { s, open } = useApp();
+  const [list, setList] = useState({});
+  const [query, setQuery] = useState("");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!s.online) return;
+    let live = true;
+    request({ op: "chats" })
+      .then((value) => {
+        if (live) setList(value);
+      })
+      .catch((error) => {
+        if (live) setList({ error: error.message });
+      });
+    return () => {
+      live = false;
+    };
+  }, [revision, s.online]);
+
+  const chat = (
+    <section className="formSection">
+      <div className="sectionHeading">
+        <h4>接收会话</h4>
+        {s.online && (
+          <button type="button" onClick={() => setRevision(revision + 1)}>
+            刷新列表
+          </button>
+        )}
+      </div>
+      {!s.online ? (
+        <button type="button" className="wide" onClick={() => open("im")}>
+          连接 TMM 后选择接收会话
+        </button>
+      ) : (
+        <>
+          {list.chats?.some(
+            (chat) => chat.group && chat.name === chat.id,
+          ) && (
+            <p className="fieldHint">
+              群名为空时会显示会话编号，可填写备注，也可重新扫码同步群名。
+            </p>
+          )}
+          <label>
+            搜索会话
+            <input
+              type="search"
+              placeholder="按名称或会话编号搜索"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <label>
+            目标会话
+            <select
+              required
+              value={list.account === model.account ? model.chat : ""}
+              onChange={(event) => {
+                const row = list.chats.find(
+                  (chat) => chat.id === event.target.value,
+                );
+                if (!row) return;
+                update({
+                  chat: row.id,
+                  account: list.account,
+                  name: row.name,
+                  allowed: [],
+                });
+              }}
+            >
+              <option disabled value="">
+                {list.chats ? "选择会话" : "正在获取会话…"}
+              </option>
+              {[true, false].map((group) => (
+                <optgroup label={group ? "群聊" : "单聊"} key={String(group)}>
+                  {list.chats
+                    ?.filter(
+                      (chat) =>
+                        chat.group === group &&
+                        (model.chat === chat.id ||
+                          (chat.name + " " + chat.id)
+                            .toLowerCase()
+                            .includes(query.toLowerCase())),
+                    )
+                    .map((chat) => (
+                      <option key={chat.id} value={chat.id}>
+                        {chat.name}
+                        {chat.name !== chat.id ? " · " + chat.id : ""}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          {list.error && <p className="danger">{list.error}</p>}
+          {model.chat && (
+            <label>
+              会话备注
+              <input
+                value={model.name}
+                onChange={(event) => update({ name: event.target.value })}
+              />
+              <small>发送目标 {model.chat}</small>
+            </label>
+          )}
+        </>
+      )}
+    </section>
+  );
+  const members = (
+    <MemberPicker
+      mention={mention}
+      key={model.chat}
+      chat={list.account === model.account ? model.chat : ""}
+      account={list.account}
+      allowed={model.allowed}
+      onChange={(allowed) => update({ allowed })}
+      revision={revision}
+    />
+  );
+  return { chat, members };
+}
+
+export function MessageEditor({ text, write, info }) {
+  const model = readMessage(text);
+  const update = (patch) => write(JSON.stringify({ ...model, ...patch }));
+  const { chat, members } = useChatFields(model, update, true);
+  return (
+    <>
+      <section className="formSection">
+        <label>
+          消息类型
+          <select value={model.type} onChange={(e) => update({ type: e.target.value })}>
+            {Object.entries(messageTypes).map(([type, label]) => (
+              <option key={type} value={type}>{label}</option>
+            ))}
+          </select>
+        </label>
+      </section>
+      {chat}
+      <section className="formSection">
+        {model.type === "at" && members}
+        {model.type === "image" ? (
+          <label>
+            图片路径
+            <input
+              required
+              value={model.path}
+              placeholder="/Users/me/Pictures/report.png"
+              onChange={(e) => update({ path: e.target.value })}
+            />
+            <small>填写执行机器上的 PNG 或 JPEG 文件绝对路径，运行时读取图片。</small>
+          </label>
+        ) : (
+          <TemplateField
+            info={info}
+            label={model.type === "at" ? "消息正文（可选）" : "消息正文"}
+            required={model.type === "text"}
+            rows={5}
+            placeholder="{workflow.name} 已运行"
+            value={model.body}
+            onChange={(body) => update({ body })}
+          />
+        )}
+      </section>
+    </>
+  );
+}
 
 const HTML_TAGS = [
   "h3",
@@ -18,10 +188,7 @@ const HTML_TAGS = [
   "br",
 ];
 export function SendEditor({ text, write, info, scenario, setScenario }) {
-  const { s, runtime, open } = useApp();
-  const [list, setList] = useState({});
-  const [query, setQuery] = useState("");
-  const [revision, setRevision] = useState(0);
+  const { runtime } = useApp();
   const textarea = useRef();
   const model = readCard(text);
   const fields = info?.inputs?.fields || [];
@@ -53,20 +220,7 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
       ),
     });
 
-  useEffect(() => {
-    if (!s.online) return;
-    let live = true;
-    request({ op: "chats" })
-      .then((value) => {
-        if (live) setList(value);
-      })
-      .catch((error) => {
-        if (live) setList({ error: error.message });
-      });
-    return () => {
-      live = false;
-    };
-  }, [revision, s.online]);
+  const { chat, members } = useChatFields(model, update);
 
   function insert(value) {
     const element = textarea.current;
@@ -206,93 +360,7 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
         </section>
       )}
 
-      <section className="formSection">
-        <div className="sectionHeading">
-          <h4>接收会话</h4>
-          {s.online && (
-            <button type="button" onClick={() => setRevision(revision + 1)}>
-              刷新列表
-            </button>
-          )}
-        </div>
-        {!s.online ? (
-          <button type="button" className="wide" onClick={() => open("im")}>
-            连接 TMM 后选择接收会话
-          </button>
-        ) : (
-          <>
-            {list.chats?.some(
-              (chat) => chat.group && chat.name === chat.id,
-            ) && (
-              <p className="fieldHint">
-                群名为空时会显示会话编号，可填写备注，也可重新扫码同步群名。
-              </p>
-            )}
-            <label>
-              搜索会话
-              <input
-                type="search"
-                placeholder="按名称或会话编号搜索"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            <label>
-              目标会话
-              <select
-                required
-                value={list.account === model.account ? model.chat : ""}
-                onChange={(event) => {
-                  const row = list.chats.find(
-                    (chat) => chat.id === event.target.value,
-                  );
-                  if (!row) return;
-                  update({
-                    chat: row.id,
-                    account: list.account,
-                    name: row.name,
-                    allowed: [],
-                  });
-                }}
-              >
-                <option disabled value="">
-                  {list.chats ? "选择会话" : "正在获取会话…"}
-                </option>
-                {[true, false].map((group) => (
-                  <optgroup label={group ? "群聊" : "单聊"} key={String(group)}>
-                    {list.chats
-                      ?.filter(
-                        (chat) =>
-                          chat.group === group &&
-                          (model.chat === chat.id ||
-                            (chat.name + " " + chat.id)
-                              .toLowerCase()
-                              .includes(query.toLowerCase())),
-                      )
-                      .map((chat) => (
-                        <option key={chat.id} value={chat.id}>
-                          {chat.name}
-                          {chat.name !== chat.id ? " · " + chat.id : ""}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-            {list.error && <p className="danger">{list.error}</p>}
-            {model.chat && (
-              <label>
-                会话备注
-                <input
-                  value={model.name}
-                  onChange={(event) => update({ name: event.target.value })}
-                />
-                <small>发送目标 {model.chat}</small>
-              </label>
-            )}
-          </>
-        )}
-      </section>
+      {chat}
 
       <section className="formSection">
         <h4>卡片内容</h4>
@@ -350,14 +418,7 @@ export function SendEditor({ text, write, info, scenario, setScenario }) {
       {model.interactive && (
         <section className="formSection">
           <h4>交互权限和动作</h4>
-          <MemberPicker
-            key={model.chat}
-            chat={list.account === model.account ? model.chat : ""}
-            account={list.account}
-            allowed={model.allowed}
-            onChange={(allowed) => update({ allowed })}
-            revision={revision}
-          />
+          {members}
           <details className="editorDisclosure">
             <summary>按钮动作 · {model.actions.length} 个</summary>
             <div className="disclosureBody">

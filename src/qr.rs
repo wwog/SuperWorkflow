@@ -63,7 +63,7 @@ fn with_im_binding(data: &Data, mut binding: Binding) -> Data {
     binding.secret.clear();
     let mut next = data.clone();
     for w in &mut next.works {
-        if w.graph.has("send") {
+        if w.graph.sends_to_im() {
             w.pause();
         }
     }
@@ -108,7 +108,7 @@ pub async fn handle(s: &mut Service, v: &Value, _shared: Shared) -> Result<Value
         !s.data
             .works
             .iter()
-            .any(|w| w.graph.has("send") && (w.running || w.pending.is_some())),
+            .any(|w| w.graph.sends_to_im() && (w.running || w.pending.is_some())),
         "请先处理待回复的卡片"
     );
     let api_token = scan_token(&data)?.to_owned();

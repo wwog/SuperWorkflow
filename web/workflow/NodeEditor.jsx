@@ -16,7 +16,8 @@ import { ScheduleEditor } from "./ScheduleEditor";
 import { BoardFields } from "../projects/Boards";
 import { Directory } from "../projects/Directory";
 import { names, tools } from "../applications/catalog";
-import { SendEditor } from "../cards/SendEditor";
+import { readMessage } from "../cards/model";
+import { MessageEditor, SendEditor } from "../cards/SendEditor";
 import { ActionFields, TemplateField } from "./ActionFields";
 import { DataPreview } from "./DataPreview";
 import { NodeHelp } from "./NodeHelp";
@@ -87,7 +88,7 @@ export function NodeEditor({ selected }) {
   useEffect(() => {
     if (testResult) output.current?.scrollIntoView({ block: "nearest" });
   }, [testResult]);
-  const template = ["record", "note", "send"].includes(k) ? text : undefined;
+  const template = ["record", "note", "send", "sendMessage"].includes(k) ? text : undefined;
   useEffect(() => {
     if (k !== "repair" || !policy.tmm_approval || !s.online) return;
     let live = true;
@@ -225,6 +226,15 @@ export function NodeEditor({ selected }) {
     if (k === "bash") {
       const error = bashError();
       if (error) return toast(error);
+    }
+    if (k === "sendMessage") {
+      const message = readMessage(text);
+      if (message.type === "at" && !message.allowed.length)
+        return toast("请至少选择一位 @ 成员");
+      if (message.type === "text" && !message.body.trim())
+        return toast("请填写消息正文");
+      if (message.type === "image" && !message.path.startsWith("/"))
+        return toast("请填写图片文件的绝对路径");
     }
     if (k === "http") {
       try {
@@ -666,6 +676,8 @@ export function NodeEditor({ selected }) {
                 )}
               </div>
             </fieldset>
+          ) : k === "sendMessage" ? (
+            <MessageEditor text={text} write={write} info={dataInfo} />
           ) : k === "send" ? (
             <SendEditor
               text={text}

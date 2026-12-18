@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { ChevronDown } from "lucide-react";
 import { request } from "../shared/request";
-export function MemberPicker({ chat, account, allowed, onChange, revision }) {
+export function MemberPicker({ chat, account, allowed, onChange, revision, mention = false }) {
   const [result, setResult] = useState(null);
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -25,7 +25,7 @@ export function MemberPicker({ chat, account, allowed, onChange, revision }) {
   );
   return (
     <div className="memberPicker">
-      允许交互的 UID（多选）
+      {mention ? "@ 成员（至少选择一位）" : "允许交互的 UID（多选）"}
       <details
         onKeyDown={(e) => {
           if (e.key === "Escape") {
@@ -39,7 +39,7 @@ export function MemberPicker({ chat, account, allowed, onChange, revision }) {
           {allowed.length
             ? allowed.join("、")
             : chat
-              ? "全部会话成员"
+              ? (mention ? "选择要 @ 的成员" : "全部会话成员")
               : "请先选择目标会话"}
           <ChevronDown size={16} />
         </summary>
@@ -79,7 +79,7 @@ export function MemberPicker({ chat, account, allowed, onChange, revision }) {
               disabled={!allowed.length}
               onClick={() => onChange([])}
             >
-              清空选择（允许全部成员）
+              {mention ? "清空选择" : "清空选择（允许全部成员）"}
             </button>
           </>
         )}

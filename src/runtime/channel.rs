@@ -9,6 +9,66 @@ async fn connections(state: &Shared) -> Option<(Mailbox, String, Arc<Runtime>)> 
     Some((im, account, s.runtime.clone()))
 }
 
+fn excerpt(text: &str, limit: usize) -> String {
+    let mut chars = text.trim().chars();
+    let mut out: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn merge_card(
+    db: &Runtime,
+    run: &str,
+    merge: workspace::Merge,
+    expires: i64,
+    account: &str,
+    chat: &str,
+    allowed: Vec<String>,
+) -> Result<(cards::Model, Value)> {
+    let (subject, plan): (String, String) = db.db()?.query_row(
+        "SELECT subject,plan FROM agent_runs WHERE id=?",
+        [run],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let plan: Value = serde_json::from_str(&plan)?;
+    let bug = &plan["input"]["bug"];
+    let title = bug["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&subject);
+    let raw = bug["description"].as_str().unwrap_or_default();
+    let description = if bug["source"] == "tapd" || plan["flow"]["source"] == "tapd" {
+        cards::description_text(raw)
+    } else {
+        raw.to_owned()
+    };
+    let deadline = chrono::DateTime::from_timestamp(expires, 0)
+        .context("时间错误")?
+        .with_timezone(&chrono::Local)
+        .format("%m-%d %H:%M %:z");
+    let html = format!(
+        "<p class='sw-description'>{{issue.description}}</p><small>仅批准 {} · 截止 {deadline}</small><footer class='sw-muted'>完整差异请在 Web 查看</footer>",
+        excerpt(&merge.commit, 10)
+    );
+    let mut model = cards::model(
+        &json!({"account":account,"chat":chat,"allowed":allowed,"interactive":true,
+        "title":"合并审批 · {issue.title}","html":html,
+        "actions":[{"id":"approve","label":"批准合并","style":"primary","behavior":"continue"},
+            {"id":"reject","label":"拒绝合并","style":"neutral","behavior":"stop"}]})
+        .to_string(),
+        account,
+    )?;
+    model.merge = Some(cards::MergeAttachment {
+        diff: merge.diff,
+        expires: expires.try_into()?,
+    });
+    let data =
+        json!({"issue":{"title":excerpt(title,120),"description":excerpt(&description,600)}});
+    Ok((model, data))
+}
+
 pub(crate) async fn send(state: Shared, v: &Value) -> Result<Value> {
     let id = field(v, "id")?;
     let allowed: Vec<String> = serde_json::from_value(v["allowed"].clone())?;
@@ -42,21 +102,14 @@ pub(crate) async fn send(state: Shared, v: &Value) -> Result<Value> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).context("合并审批已失效")?;
     let m: workspace::Merge = serde_json::from_str(&evidence)?;
-    let html = format!(
-        "<p>仅批准本次提交 {}</p><p>目标版本 {}</p><p>任务 {run}</p><p>截止 {}</p><p>请在 Web 核对实际差异后决定。</p>",
-        m.commit,
-        m.expected,
-        chrono::DateTime::from_timestamp(expires, 0)
-            .context("时间错误")?
-            .to_rfc3339()
-    );
-    let card = cards::model(
-        &json!({"account":account,"chat":field(v,"chat")?,"allowed":allowed,"interactive":true,
-        "title":"SuperWorkflow · 合并审批","html":html,
-        "actions":[{"id":"approve","label":"批准合并","style":"primary","behavior":"continue"},
-            {"id":"reject","label":"拒绝合并","style":"neutral","behavior":"stop"}]})
-        .to_string(),
+    let (card, data) = merge_card(
+        &db,
+        &run,
+        m,
+        expires,
         &account,
+        field(v, "chat")?,
+        allowed.clone(),
     )?;
     db.write(|tx| {
         ensure!(
@@ -77,7 +130,7 @@ pub(crate) async fn send(state: Shared, v: &Value) -> Result<Value> {
         emit(tx, Some(&run), "card.sending", json!(id), now() as i64)?;
         Ok(())
     })?;
-    let sent = cards::send(&im, card, &json!({}), id).await;
+    let sent = cards::send(&im, card, &data, id).await;
     let receipt = sent
         .as_ref()
         .ok()
@@ -290,27 +343,8 @@ async fn deliver_merge_cards(im: &Mailbox, account: &str, db: &Arc<Runtime>) -> 
         }
         let merge: workspace::Merge = serde_json::from_str(&evidence)?;
         let allowed: Vec<String> = serde_json::from_str(&allowed_json).unwrap_or_default();
-        let html = format!(
-            "<p>仅批准本次提交 {}</p><p>目标版本 {}</p><p>任务 {run}</p><p>截止 {}</p><p>请在 Web 核对实际差异后决定。</p>",
-            merge.commit,
-            merge.expected,
-            chrono::DateTime::from_timestamp(expires, 0)
-                .context("时间错误")?
-                .to_rfc3339()
-        );
-        let model = cards::model(
-            &json!({
-                "account":card_account,"chat":chat,"allowed":allowed,"interactive":true,
-                "title":"SuperWorkflow · 合并审批","html":html,
-                "actions":[
-                    {"id":"approve","label":"批准合并","style":"primary","behavior":"continue"},
-                    {"id":"reject","label":"拒绝合并","style":"neutral","behavior":"stop"}
-                ]
-            })
-            .to_string(),
-            account,
-        )?;
-        let sent = cards::send(im, model, &json!({}), &id).await;
+        let (model, data) = merge_card(db, &run, merge, expires, &card_account, &chat, allowed)?;
+        let sent = cards::send(im, model, &data, &id).await;
         let receipt = sent
             .as_ref()
             .ok()

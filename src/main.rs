@@ -86,6 +86,7 @@ impl Flow {
 
 mod boards;
 mod cards;
+mod messages;
 mod check;
 mod cli;
 mod graph;
@@ -538,7 +539,7 @@ impl Data {
                 let mut value=json!({"uid":w.uid,"revision":w.revision,"flow":w.flow,"graph":w.graph,"enabled":w.enabled,"running":w.running,"activeTask":w.active_task,"next":w.next,"latestRun":runs.latest_run,"latestEvent":runs.latest_event,"runCount":runs.run_count,"sync":{"issues":sync.total_issues,"syncedAt":sync.synced_at,"lastError":sync.last_error}});
                 let mut report = self.report(w, root);
                 if !online {
-                    for n in w.graph.nodes.iter().filter(|n| n.kind == "send") {
+                    for n in w.graph.nodes.iter().filter(|n| matches!(n.kind.as_str(), "send" | "sendMessage")) {
                         let errors = report.errors.entry(n.id.clone()).or_default();
                         if !errors.iter().any(|item| item["to"] == "im") {
                             errors.push(json!({"message":"请重新连接 TMM","to":"im"}));
@@ -783,7 +784,7 @@ async fn action(s: &mut Service, v: Value) -> Result<()> {
             let k = field(&v, "app")?;
             for w in &mut d.works {
                 if w.uses_board(k, None)
-                    || (k == "im" && w.graph.has("send"))
+                    || (k == "im" && w.graph.sends_to_im())
                     || (k == "codex" && w.graph.uses_agent_defaults())
                 {
                     w.invalidate()?;
@@ -1534,7 +1535,7 @@ async fn route(state: Shared, v: Value) -> Result<Value> {
             let workflow = index.map(|i| {
                 let w = &s.data.works[i];
                 let mut problem = s.data.check(w, &s.root).err().map(|e| e.to_string());
-                if s.im.is_none() && w.graph.has("send") {
+                if s.im.is_none() && w.graph.sends_to_im() {
                     problem = Some("请重新连接 TMM".into());
                 }
                 let pending = w

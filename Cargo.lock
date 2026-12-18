@@ -4409,6 +4409,7 @@ dependencies = [
  "futures-util",
  "html5ever",
  "im-sdk-rust",
+ "image",
  "libc",
  "portable-pty",
  "regex",

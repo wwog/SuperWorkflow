@@ -191,9 +191,9 @@ export function App() {
     if (
       op !== "pause" &&
       !skipConfirm &&
-      has(w, "send") &&
+      (has(w, "send") || has(w, "sendMessage")) &&
       !w.problem &&
-      !confirm("执行到发送卡片节点时，将向所选真实 TMM 会话发送消息，确认执行？")
+      !confirm("该流程将向所选真实 TMM 会话发送消息或卡片，确认执行？")
     )
       return;
     if (

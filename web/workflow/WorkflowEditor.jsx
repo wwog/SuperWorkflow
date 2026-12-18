@@ -11,7 +11,7 @@ import {
   inputLabel,
   withConnection,
 } from "./connections";
-import { defaultCard, presetContent } from "../cards/model";
+import { defaultCard, defaultMessage, presetContent } from "../cards/model";
 import { defaultQuery } from "./query";
 import { NodeHelp } from "./NodeHelp";
 export function WorkflowEditor({ view, selected }) {
@@ -126,6 +126,8 @@ export function WorkflowEditor({ view, selected }) {
         text:
           kind === "condition"
             ? 'rules:{"join":"all","rules":[{"path":"","op":"==","value":""}]}'
+            : kind === "sendMessage"
+            ? JSON.stringify(defaultMessage)
             : kind === "send"
             ? JSON.stringify({ ...defaultCard, ...presetContent(preset) })
             : kind === "query"

@@ -28,9 +28,9 @@ const work = {
 const connect = (source, sourceHandle, target) =>
   connectionProblem(work, { source, sourceHandle, target });
 
-test("all output ports can feed a new card or Bash command", () => {
+test("all output ports can feed a new message, card or Bash command", () => {
   for (const [source, { ports }] of Object.entries(contracts)) {
-    for (const target of ["send", "bash"]) {
+    for (const target of ["send", "sendMessage", "bash"]) {
       assert.equal(addProblem(work, target, source), "");
       const draft = {
         graph: {

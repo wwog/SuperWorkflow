@@ -1731,6 +1731,14 @@ pub fn node_doc(kind: &str) -> Value {
             }));
             "调用子工作流；完成后合并其业务上下文，并写入 workflowCall 摘要。"
         }
+        "sendMessage" => {
+            sections.push(json!({
+                "title": "发送 TMM 消息",
+                "body": "选择会话后发送文本、图片或 @ 消息。文本和 @ 正文支持工作流变量。@ 消息至少选择一位成员，正文可留空。图片需填写执行机器上的 PNG 或 JPEG 文件绝对路径。",
+                "examples": [doc_example("文本通知", "text", "{workflow.name} 已运行，时间为 {runtime.datetime}")]
+            }));
+            "收到发送成功回执后继续下一步，保留上游数据。"
+        }
         "send" => {
             sections.push(json!({
                 "title": "用变量编写 22 型卡片",
@@ -1825,10 +1833,10 @@ pub fn node_doc(kind: &str) -> Value {
         }
         _ => "未知节点。",
     };
-    if matches!(kind, "send" | "record" | "prompt" | "repair" | "bash") {
+    if matches!(kind, "send" | "sendMessage" | "record" | "prompt" | "repair" | "bash") {
         tips.push("点击「上游数据」可查看当前节点实际可用的字段、类型、说明与示例 JSON。");
     }
-    if matches!(kind, "send" | "record") {
+    if matches!(kind, "send" | "sendMessage" | "record") {
         tips.push("旧版 {bug.title}、{bugs[0].title} 与 bug/bugs 循环仍兼容；新模板建议使用 issue/issues。");
         tips.push("布尔字段在模板中显示为「是」或「否」，数组默认用顿号连接。");
     }
@@ -1988,10 +1996,15 @@ pub fn preview(
     }
     let mut template_result = Value::Null;
     if let Some(text) = template
-        && matches!(target.kind.as_str(), "record" | "note")
+        && matches!(target.kind.as_str(), "record" | "note" | "sendMessage")
     {
         ensure!(text.len() < 10000, "模板内容过长");
-        template_result = match render_template(text, &input_data, None) {
+        let rendered = if target.kind == "sendMessage" {
+            messages::preview(text, &input_data)
+        } else {
+            render_template(text, &input_data, None)
+        };
+        template_result = match rendered {
             Ok(rendered) => json!({"text": text, "rendered": rendered}),
             Err(error) => json!({"text": text, "rendered": "", "error": error.to_string()}),
         };
@@ -2931,6 +2944,7 @@ mod tests {
             "note",
             "transition",
             "send",
+            "sendMessage",
             "record",
             "skip",
             "bash",

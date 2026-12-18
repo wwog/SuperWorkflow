@@ -16,7 +16,7 @@ import { connectionProblem, contracts } from "./connections";
 import { specs, syncSources } from "./model";
 import { scheduled, timer } from "./schedule";
 import { names } from "../applications/catalog";
-import { readCard } from "../cards/model";
+import { messageTypes, readCard, readMessage } from "../cards/model";
 import { querySummary, readQuery } from "./query";
 import { readCall } from "./call";
 import { ActionSummary } from "./ActionFields";
@@ -38,6 +38,7 @@ export function Card({ data, selected }) {
     f = w.flow,
     n = data.node,
     k = n.kind;
+  const message = k === "sendMessage" ? readMessage(n.text) : null;
   const syncSource = syncSources[k];
   const conditionText = n.text || f.filter;
   const callTarget =
@@ -97,6 +98,7 @@ export function Card({ data, selected }) {
     http: "接口",
     bash: "命令",
     transition: "状态",
+    sendMessage: messageTypes[message?.type],
     send: "TMM · 22",
     record: "输出",
     prompt: "注入",
@@ -308,22 +310,22 @@ export function Card({ data, selected }) {
             <button
               className="summary nodrag"
               onClick={edit}
-              title={n.text || desc}
+              title={message ? message.name || desc : n.text || desc}
             >
               <span className="summaryText">
-                {k === "send"
-                  ? readCard(n.text).name || "选择 TMM 会话"
+                {message || k === "send"
+                  ? (message || readCard(n.text)).name || "选择 TMM 会话"
                   : k === "iterator"
                     ? (n.parallel ? "并行遍历 " : "串行遍历 ") + (n.text || "issues")
                     : brief(n.text || desc)}
               </span>
-              {k !== "send" && n.text && (
+              {!message && k !== "send" && n.text && (
                 <small className="templateTag">
                   {k === "prompt" ? "提示词" : "模版"}
                 </small>
               )}
             </button>
-            {k === "send" && conn("im")}
+            {(message || k === "send") && conn("im")}
             {k === "repair" && conn("codex")}
             {k === "approval" && w.pending && (
               <button

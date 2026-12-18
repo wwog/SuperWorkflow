@@ -46,3 +46,27 @@ export function readCard(text) {
     return defaultCard;
   }
 }
+
+export const messageTypes = { text: "文本消息", image: "图片消息", at: "@ 消息" };
+export const defaultMessage = {
+  type: "text",
+  chat: "",
+  account: "",
+  name: "",
+  body: "",
+  path: "",
+  allowed: [],
+};
+export function readMessage(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return {
+      ...defaultMessage,
+      ...parsed,
+      type: Object.hasOwn(messageTypes, parsed.type) ? parsed.type : "text",
+      allowed: Array.isArray(parsed.allowed) ? parsed.allowed : [],
+    };
+  } catch {
+    return defaultMessage;
+  }
+}

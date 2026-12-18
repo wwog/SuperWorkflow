@@ -1,8 +1,16 @@
 use super::*;
+mod merge;
+
+pub(crate) struct MergeAttachment {
+    pub diff: String,
+    pub expires: u64,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Model {
+    #[serde(skip)]
+    pub(crate) merge: Option<MergeAttachment>,
     pub chat: String,
     account: String,
     title: String,
@@ -240,7 +248,7 @@ fn parse_user_class(attributes: &str) -> Result<Option<String>> {
 }
 
 // TAPD supplies rich HTML. Extract text only for the card, leaving the workflow input intact.
-fn description_text(raw: &str) -> String {
+pub(crate) fn description_text(raw: &str) -> String {
     use html5ever::tokenizer::{
         BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::Rawtext,
     };
@@ -764,10 +772,15 @@ pub async fn refresh_chat_names(state: &Shared, im: &Mailbox, binding: &Binding)
 }
 
 #[cfg(any(feature = "mailbox", test))]
-fn card_payload(html: &str, task_id: &str) -> Vec<u8> {
-    json!({"kind":"workflow-card","raw":html,"taskId":task_id})
-        .to_string()
-        .into_bytes()
+fn card_payload(html: &str, task_id: &str, diff: Option<&str>) -> Vec<u8> {
+    let mut body = json!({"kind":"workflow-card","raw":html,"taskId":task_id});
+    if let Some(diff) = diff {
+        let budget = 24000usize.saturating_sub(body.to_string().len() + 32);
+        if budget >= 128 {
+            body["json"] = json!({"merge":merge::preview(diff, budget)});
+        }
+    }
+    body.to_string().into_bytes()
 }
 
 #[cfg(any(feature = "mailbox", test))]
@@ -786,16 +799,46 @@ fn envelope(content: &str) -> Option<Value> {
 }
 
 #[cfg(feature = "mailbox")]
-pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result<Option<Wait>> {
+pub(crate) fn receipt() -> (
+    im_sdk_rust::core::service::model::message::send::SendCallback,
+    tokio::sync::mpsc::Receiver<i32>,
+) {
     use im_sdk_rust::core::service::model::message::send::{
         SEND_EVENT_FAILED, SEND_EVENT_SUCCEEDED,
     };
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let callback = Arc::new(move |code, _| {
+        if matches!(code, SEND_EVENT_SUCCEEDED | SEND_EVENT_FAILED) {
+            let _ = tx.try_send(code);
+        }
+    });
+    (callback, rx)
+}
+
+#[cfg(feature = "mailbox")]
+pub(crate) async fn wait_for_receipt(mut rx: tokio::sync::mpsc::Receiver<i32>) -> Result<()> {
+    use im_sdk_rust::core::service::model::message::send::SEND_EVENT_SUCCEEDED;
+    ensure!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(40), rx.recv()).await,
+            Ok(Some(SEND_EVENT_SUCCEEDED))
+        ),
+        "未收到发送成功回执，请检查会话，已暂停调度"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "mailbox")]
+pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result<Option<Wait>> {
     ensure!(
         im.get_chat(&m.chat).await.is_some(),
         "会话不可用，请重新选择"
     );
     let amid = uid();
-    let expires = now() + 86400;
+    let expires = m
+        .merge
+        .as_ref()
+        .map_or_else(|| now() + 86400, |merge| merge.expires);
     let (_, actions, blacklist) = normalize(&m)?;
     let allowed = if m.allowed.is_empty() {
         vec![]
@@ -808,27 +851,21 @@ pub async fn send(im: &Mailbox, m: Model, data: &Value, task_id: &str) -> Result
     };
     let view = render_with(&m, data, expires, &amid)?;
     let html = view["html"].as_str().context("富文本视图生成失败")?;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (callback, rx) = receipt();
     im.send_custom_msg(
         amid.clone(),
         m.chat.clone(),
-        card_payload(html, task_id),
+        card_payload(
+            html,
+            task_id,
+            m.merge.as_ref().map(|merge| merge.diff.as_str()),
+        ),
         None,
-        Some(Arc::new(move |code, _| {
-            if matches!(code, SEND_EVENT_SUCCEEDED | SEND_EVENT_FAILED) {
-                let _ = tx.try_send(code);
-            }
-        })),
+        Some(callback),
     )
     .await
     .map_err(|_| anyhow::anyhow!("TMM 消息提交失败"))?;
-    ensure!(
-        matches!(
-            tokio::time::timeout(Duration::from_secs(40), rx.recv()).await,
-            Ok(Some(SEND_EVENT_SUCCEEDED))
-        ),
-        "未收到发送成功回执，请检查会话，已暂停调度"
-    );
+    wait_for_receipt(rx).await?;
     Ok(m.interactive.then_some(Wait {
         task_id: task_id.to_owned(),
         amid,
@@ -1155,7 +1192,7 @@ mod tests {
     fn sdk_preserves_custom_card_envelope() {
         use im_sdk_rust::core::service::model::message::content::MessageContent;
         let content = im_sdk_rust::proto::CustomizeContent {
-            raw: card_payload("<h2>任务就绪</h2>", "id"),
+            raw: card_payload("<h2>任务就绪</h2>", "id", None),
         };
         assert_eq!(content.get_msg_type(), 22);
         let decoded = envelope(&MessageContent::serialize(&content).unwrap()).unwrap();
@@ -1191,7 +1228,7 @@ mod tests {
             blacklist: vec![],
         };
         let card =
-            envelope(&json!({"raw":card_payload("<article/>","task1")}).to_string()).unwrap();
+            envelope(&json!({"raw":card_payload("<article/>","task1",None)}).to_string()).unwrap();
         assert_eq!(
             card,
             json!({"kind":"workflow-card","raw":"<article/>","taskId":"task1"})
