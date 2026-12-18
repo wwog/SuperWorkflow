@@ -3,7 +3,6 @@ import { useApp } from "./context";
 import { Security } from "../access/Security";
 import { names } from "../applications/catalog";
 import { Applications } from "../applications/Applications";
-import { SelfCheck } from "../runs/SelfCheck";
 import { Projects } from "../projects/Projects";
 import { Binding } from "../applications/Binding";
 import { WorkflowEditor } from "../workflow/WorkflowEditor";
@@ -26,7 +25,6 @@ export function Panel({ view, selected }) {
       </Suspense>
     );
   if (view === "apps") return <Applications />;
-  if (view === "check") return <SelfCheck />;
   if (names[view]) return <Binding view={view} />;
   if (view === "projects")
     return (

@@ -1,3 +1,4 @@
+import { useAppearance } from "../app/appearance";
 import { useState, useEffect, useRef } from "react";
 import { SquareTerminal } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
@@ -7,14 +8,16 @@ import "@xterm/xterm/css/xterm.css";
 const close = (id) => request({ op: "ssh_close", id }).catch(() => {});
 function Console({ session, disconnect }) {
   const host = useRef();
+  const terminal = useRef();
+  const { theme } = useAppearance();
   const [status, setStatus] = useState("");
   useEffect(() => {
     const id = session.id;
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 14,
-      theme: { background: "#101013" },
     });
+    terminal.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
@@ -62,9 +65,19 @@ function Console({ session, disconnect }) {
       live = false;
       clearTimeout(timer);
       observer.disconnect();
+      terminal.current = null;
       term.dispose();
     };
   }, [session]);
+  useEffect(() => {
+    const style = getComputedStyle(host.current);
+    terminal.current.options.theme = {
+      background: style.backgroundColor,
+      foreground: style.color,
+      cursor: style.color,
+      selectionBackground: theme === "light" ? "#7049d540" : "#ffffff40",
+    };
+  }, [session, theme]);
   return (
     <>
       <div className="sshBar">
@@ -73,7 +86,9 @@ function Console({ session, disconnect }) {
         {status}
         <button onClick={disconnect}>{status ? "返回" : "断开连接"}</button>
       </div>
-      <div className="sshConsole" ref={host} />
+      <div className="sshConsole">
+        <div className="sshViewport" ref={host} />
+      </div>
     </>
   );
 }

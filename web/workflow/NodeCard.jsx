@@ -329,10 +329,10 @@ export function Card({ data, selected }) {
                         port === "yes" ||
                         port === "each" ||
                         port === "out"
-                          ? "#57c8aa"
+                          ? "var(--success)"
                           : k === "condition" || k === "iterator"
-                            ? "#9898a3"
-                            : "#e06c75",
+                            ? "var(--dim)"
+                            : "var(--danger)",
                     }
                   : undefined
               }

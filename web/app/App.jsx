@@ -7,7 +7,8 @@ import {
   LayoutGrid,
   FolderGit2,
   History,
-  Activity,
+  Moon,
+  Sun,
   Play,
   Pencil,
   Plus,
@@ -16,6 +17,8 @@ import {
   ArrowLeft,
   LoaderCircle,
 } from "lucide-react";
+import { NavPeel, useDesktop } from "./NavPeel";
+import { setAppearance, useAppearance } from "./appearance";
 import { titles, routes, parents, readPage } from "./navigation";
 import { StopRun } from "../runs/StopRun";
 import { Context } from "./context";
@@ -32,8 +35,32 @@ import { Applications } from "../applications/Applications";
 import { Panel } from "./Panel";
 import { useRuntime, Inbox, Badge } from "../runtime/Runtime";
 const Canvas = lazy(() => import("../workflow/Canvas"));
+function ThemeToggle() {
+  const { theme } = useAppearance();
+  const dark = theme === "dark";
+  const Icon = dark ? Sun : Moon;
+  const label = dark ? "切换到亮色主题" : "切换到暗色主题";
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={(event) => setAppearance(dark ? "light" : "dark", event)}
+    >
+      <Icon size={21} />
+      主题
+    </button>
+  );
+}
+
 export function App() {
   const runtime = useRuntime();
+  const nav = useRef(null);
+  const desktop = useDesktop();
+  const [canvasDom, setCanvasDom] = useState(
+    () => localStorage.getItem("canvasDom") === "true",
+  );
+  const effectsEnabled = desktop && canvasDom;
   const agentCount = runtime.data?.projects.reduce(
     (n, q) => n + q.total - q.waiting,
     0,
@@ -270,6 +297,13 @@ export function App() {
     <Context.Provider
       value={{
         runtime,
+        effectsEnabled,
+        desktop,
+        canvasDom,
+        toggleCanvasDom() {
+          localStorage.setItem("canvasDom", String(!canvasDom));
+          setCanvasDom(!canvasDom);
+        },
         w,
         view,
         selected: page.selected,
@@ -287,6 +321,7 @@ export function App() {
       <div
         className={
           "shell " +
+          (effectsEnabled ? "canvasDomEnabled " : "") +
           (collapsed ? "collapsed " : "") +
           (full ? "full " : "") +
           (view === "history" ? "history" : "")
@@ -393,7 +428,7 @@ export function App() {
           )}
           <Inbox />
         </header>
-        <aside inert={binding}>
+        <aside ref={nav} inert={binding}>
           {[
             [Workflow, "工作流", "works"],
             [Bot, "Agent", "agents"],
@@ -418,13 +453,7 @@ export function App() {
             </button>
           ))}
           <div className="spacer" />
-          <button
-            className={section === "check" ? "active" : ""}
-            onClick={() => open("check")}
-          >
-            <Activity size={21} />
-            自检
-          </button>
+          <ThemeToggle />
         </aside>
         {full ? (
           <div className="fullPage" inert={binding}>
@@ -505,6 +534,9 @@ export function App() {
               </main>
             )}
           </>
+        )}
+        {effectsEnabled && (
+          <NavPeel nav={nav} view={view} workflow={w?.uid} collapsed={collapsed} />
         )}
         {view && view !== "history" && (!full || binding) && (
           <div

@@ -3,9 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      const appearance = localStorage.getItem("appearance");
+      if (appearance === "light" || appearance === "dark")
+        document.documentElement.dataset.theme = appearance;
+    </script>
     <title>SuperWorkflow · 工作流</title>
   </head>
-  <body style="margin: 0; background: #101113">
+  <body>
     <div id="root"></div>
     <script type="module" src="/web/main.jsx"></script>
   </body>

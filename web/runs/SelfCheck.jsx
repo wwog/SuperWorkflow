@@ -34,9 +34,10 @@ export function SelfCheck() {
 
   return (
     <>
-      <p>
-        检查应用套件是否满足运行：事项来源、项目目录、消息通知、编程工具至少各绑定一项，并验证已绑定项是否仍然可用。
-      </p>
+      <div className="settingsPaneHead">
+        <h2>运行自检</h2>
+        <p>检查事项来源、项目目录、消息通知和编程工具是否各绑定了至少一项，并验证已有绑定是否可用。</p>
+      </div>
       {w?.problem && (
         <div className="selfCheckProblem">
           <CircleAlert size={18} />

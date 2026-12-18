@@ -9,7 +9,6 @@ export const titles = {
   apps: "应用连接",
   projects: "项目",
   history: "执行历史",
-  check: "运行自检",
   ssh: "SSH",
   settings: "设置",
   timer: "触发设置",
@@ -31,7 +30,6 @@ export const routes = [
   "approvals",
   "apps",
   "projects",
-  "check",
   "ssh",
   "settings",
   ...Object.keys(names),
@@ -60,6 +58,7 @@ export function readPage() {
     };
   if (path.startsWith("task/"))
     return { view: "history", selected: decode(path.slice(5)) };
+  if (path === "check") return { view: "settings", selected: "check" };
   if (path.startsWith("settings/"))
     return { view: "settings", selected: decode(path.slice(9)) };
   if (path === "history" || path === "runs")

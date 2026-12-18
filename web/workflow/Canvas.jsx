@@ -1,3 +1,4 @@
+import { useAppearance } from "../app/appearance";
 import { withRunningBranch, withTaskProgress } from "../runs/taskProgress";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -30,6 +31,7 @@ import { AgentStream } from "../runtime/AgentStream";
 const types = { card: Card };
 const eid = (e) => e.source + "-" + e.port + "-" + e.target;
 export function Canvas() {
+  const { theme } = useAppearance();
   const {
     w,
     open,
@@ -354,27 +356,27 @@ export function Canvas() {
       const traversed = historyMode && Boolean(historyStep);
       const baseStroke =
         e.port === "yes" || e.port === "each"
-          ? "#56c9ad"
+          ? "var(--success)"
           : e.port === "no" || e.port === "error"
             ? g.nodes.find((n) => n.id === e.source)?.kind === "check" ||
               g.nodes.find((n) => n.id === e.source)?.kind === "repair" ||
               ["bash", "ai", "http", "transition", "tapdSync", "jiraSync"].includes(g.nodes.find((n) => n.id === e.source)?.kind) ||
               g.nodes.find((n) => n.id === e.source)?.kind === "approval" ||
               g.nodes.find((n) => n.id === e.source)?.kind === "workflow"
-              ? "#d97b7b"
+              ? "var(--danger)"
               : "#8a8b99"
-            : "#a38af8";
+            : "var(--purple)";
       const stroke = !historyMode
         ? baseStroke
         : traversed
           ? historyStep.status === "error"
-            ? "#e06c75"
+            ? "var(--danger)"
             : ["pending", "pending_agent"].includes(historyStep.status)
-              ? "#f0b65e"
+              ? "var(--warning)"
               : e.port === "no"
-                ? "#d97b7b"
-                : "#56c9ad"
-          : "#52535d";
+                ? "var(--danger)"
+                : "var(--success)"
+          : "var(--dim)";
       return {
         id: eid(e),
         source: e.source,
@@ -611,7 +613,7 @@ export function Canvas() {
           maxZoom={2}
           fitView
           fitViewOptions={{ maxZoom: 1, padding }}
-          colorMode="dark"
+          forceColorMode={theme}
           proOptions={{ hideAttribution: true }}
         >
           {mini && !historyMode && nodes.length > 0 && (
@@ -706,7 +708,7 @@ export function Canvas() {
               onClick={() => h(true)}
             />
             <u />
-            <button className="light" onClick={add}>
+            <button className="addNodeButton" onClick={add}>
               <Plus size={17} />
               添加节点
             </button>

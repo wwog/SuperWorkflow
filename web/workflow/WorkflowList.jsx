@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Search, Plus, Ellipsis, Upload } from "lucide-react";
 import { useApp } from "../app/context";
 import { Button } from "../shared/ui";
@@ -8,10 +9,39 @@ import { timer } from "./schedule";
 import { downloadBundle, readBundle, workflowBundle } from "./transfer";
 
 export function WorkflowList() {
-  const { runtime, w, s, open, choose, create, send, toast } = useApp();
+  const { runtime, w, s, open, choose, create, send, toast, effectsEnabled } = useApp();
   const [q, search] = useState(""),
     [menu, toggle] = useState("");
   const picker = useRef(null);
+  const pending = useRef(null);
+
+  function switchWorkflow(work) {
+    toggle("");
+    pending.current?.skipTransition();
+    pending.current = null;
+    if (
+      !effectsEnabled || work.uid === w?.uid ||
+      !document.startViewTransition ||
+      !CSS.supports("selector(:active-view-transition-type(workflow))") ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      choose(work.uid);
+      return;
+    }
+
+    const previous = s.works.indexOf(work) < s.works.indexOf(w);
+    const transition = document.startViewTransition({
+      types: previous ? ["workflow", "previous"] : ["workflow"],
+      update() {
+        // A skipped transition can still invoke its update after a later click.
+        if (pending.current === transition) flushSync(() => choose(work.uid));
+      },
+    });
+    pending.current = transition;
+    transition.finished.then(() => {
+      if (pending.current === transition) pending.current = null;
+    });
+  }
   async function importFile(event) {
     const file = event.target.files[0];
     event.target.value = "";
@@ -106,10 +136,7 @@ export function WorkflowList() {
               <div key={x.uid} className={"entry " + (selected ? "here" : "")}>
                 <button
                   className="entryMain"
-                  onClick={() => {
-                    toggle("");
-                    choose(x.uid);
-                  }}
+                  onClick={() => switchWorkflow(x)}
                   title={x.flow.name}
                 >
                   <strong>{x.flow.name}</strong>

@@ -27,7 +27,7 @@ aside button,
   overflow: auto;
   border-radius: 12px;
   background: var(--panel);
-  box-shadow: 0 12px 40px #0008;
+  box-shadow: 0 12px 40px light-dark(#20264016, #0008);
   border: 1px solid var(--line-soft);
 }
 .rtPopover .rtBar {
@@ -64,7 +64,7 @@ aside button,
   color: var(--dim);
 }
 .rtNoticeClear:hover {
-  color: #ff9696;
+  color: var(--danger);
 }
 .content.agents,
 .content.agent,
@@ -102,7 +102,7 @@ aside button,
 }
 .rtCard details {
   margin-top: 12px;
-  color: #c7c4d3;
+  color: var(--secondary);
 }
 .rtCard pre {
   white-space: pre-wrap;
@@ -133,12 +133,12 @@ aside button,
   margin: 0;
 }
 .rtTabs button {
-  color: #b8b6c3;
+  color: var(--secondary);
 }
 .rtTabs button[aria-pressed="true"] {
   background: var(--accent-soft);
-  border-color: #5c4d85;
-  color: #cbbcff;
+  border-color: var(--accent-line);
+  color: var(--purple);
 }
 .rtStatus {
   background: var(--surface-raised);
@@ -149,17 +149,17 @@ aside button,
 }
 .rtStatus.running,
 .rtStatus.queued_resume {
-  color: #b6a5ff;
+  color: var(--purple);
 }
 .rtStatus.waiting_approval,
 .rtStatus.deferred {
-  color: #f1c17a;
+  color: var(--warning);
 }
 .rtStatus.succeeded {
-  color: #7cd2af;
+  color: var(--success);
 }
 .rtStatus.failed {
-  color: #ff9393;
+  color: var(--danger);
 }
 @media (max-width: 650px) {
   aside {
@@ -222,13 +222,13 @@ aside button,
 }
 
 .workNodesHead strong {
-  color: #ebe8f3;
+  color: var(--text);
   font-size: 14px;
 }
 
 .workNodesHead small {
   margin: 0;
-  color: #8f8ea0;
+  color: var(--dim);
   font-size: 11.5px;
 }
 
@@ -238,17 +238,17 @@ aside button,
   flex: none;
   gap: 6px;
   padding: 7px 11px;
-  border: 1px solid #3a3948;
+  border: 1px solid var(--line-soft);
   border-radius: 8px;
-  background: #242132;
-  color: #c9bbf3;
+  background: var(--accent-soft);
+  color: var(--purple);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .workNodesHead button:hover {
-  background: #302a43;
-  color: #e2d7ff;
+  background: var(--accent-soft);
+  color: var(--purple);
 }
 
 .workNodeList {
@@ -263,16 +263,16 @@ aside button,
   gap: 10px;
   width: 100%;
   padding: 12px 11px;
-  border: 1px solid #30313a;
+  border: 1px solid var(--line-soft);
   border-radius: 11px;
-  background: #1a1b21;
-  color: #dddbe8;
+  background: var(--panel);
+  color: var(--text);
   text-align: left;
 }
 
 .workNode:hover {
-  border-color: #514767;
-  background: #22212d;
+  border-color: var(--accent-line);
+  background: var(--surface);
 }
 
 .workNodeRail {
@@ -289,7 +289,7 @@ aside button,
   bottom: -22px;
   left: 5px;
   width: 1px;
-  background: #333440;
+  background: var(--hover);
 }
 
 .workNode:last-child .workNodeRail::before {
@@ -304,7 +304,7 @@ aside button,
   height: 9px;
   border-radius: 50%;
   background: #8d8d98;
-  box-shadow: 0 0 0 3px #17181e;
+  box-shadow: 0 0 0 3px var(--line);
 }
 
 .workNode.succeeded .workNodeRail i {
@@ -328,7 +328,7 @@ aside button,
 .workNode > svg {
   flex: none;
   margin-top: 3px;
-  color: #7f7d90;
+  color: var(--muted);
 }
 
 .workNodeMain {
@@ -346,7 +346,7 @@ aside button,
 }
 
 .workNodeHead strong {
-  color: #ebe8f3;
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -355,45 +355,45 @@ aside button,
   display: inline-flex;
   padding: 2px 7px;
   border-radius: 999px;
-  background: #30313a;
-  color: #b8b5c8;
+  background: var(--hover);
+  color: var(--secondary);
   font-size: 10.5px;
   font-style: normal;
 }
 
 .workNodeStatus.succeeded {
-  background: #1c4037;
-  color: #65dfbb;
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .workNodeStatus.running {
-  background: #2f2946;
-  color: #c5b4ff;
+  background: var(--accent-soft);
+  color: var(--purple);
 }
 
 .workNodeStatus.waiting {
-  background: #443922;
-  color: #ebbe76;
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .workNodeStatus.failed,
 .workNodeStatus.cancelled {
-  background: #47262b;
-  color: #ff999e;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .workNodeMeta {
   display: flex;
   flex-wrap: wrap;
   gap: 5px 10px;
-  color: #8c8a9d;
+  color: var(--dim);
   font-size: 11px;
 }
 
 .workNodeSummary {
   display: -webkit-box;
   overflow: hidden;
-  color: #aaa7ba;
+  color: var(--secondary);
   font-size: 11.5px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -404,18 +404,18 @@ aside button,
 
 .workNodesEmpty {
   margin: 0;
-  color: #8f8da0;
+  color: var(--dim);
   font-size: 12px;
 }
 
 .workSnapshot {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid #2d2e37;
+  border-top: 1px solid var(--line);
 }
 
 .workSnapshot summary {
-  color: #aaa7bb;
+  color: var(--secondary);
   cursor: pointer;
   font-size: 12px;
 }
@@ -425,9 +425,9 @@ aside button,
   margin: 8px 0 0;
   padding: 10px;
   overflow: auto;
-  border: 1px solid #2f3039;
+  border: 1px solid var(--line-soft);
   border-radius: 8px;
-  background: #15161a;
+  background: var(--chrome);
   font-size: 11px;
 }
 
@@ -447,10 +447,10 @@ aside button,
   display: flex;
   flex-direction: column;
   width: min(720px, 100vw);
-  border-left: 1px solid #3a3945;
-  background: #16171c;
-  box-shadow: -24px 0 60px #0008;
-  color: #dddbe8;
+  border-left: 1px solid var(--line-soft);
+  background: var(--chrome);
+  box-shadow: -24px 0 60px light-dark(#20264016, #0008);
+  color: var(--text);
 }
 
 .agentStreamHead {
@@ -459,8 +459,8 @@ aside button,
   justify-content: space-between;
   gap: 12px;
   padding: 15px 18px;
-  border-bottom: 1px solid #2d2e37;
-  background: #1b1c22;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .agentStreamHead > div {
@@ -477,13 +477,13 @@ aside button,
 }
 
 .agentStreamHead strong {
-  color: #f0edf7;
+  color: var(--text);
   font-size: 14px;
 }
 
 .agentStreamHead small {
   margin: 0;
-  color: #9694a8;
+  color: var(--dim);
   font-size: 11.5px;
 }
 
@@ -494,15 +494,15 @@ aside button,
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  background: #302a42;
-  color: #c8b9f5;
+  background: var(--accent-soft);
+  color: var(--purple);
 }
 
 .agentStreamHead .icon {
   flex: none;
   width: 32px;
   height: 32px;
-  color: #aaa8b9;
+  color: var(--secondary);
 }
 
 .agentStreamBody {
@@ -512,7 +512,7 @@ aside button,
   gap: 10px;
   padding: 16px 18px;
   overflow: auto;
-  background: #121317;
+  background: var(--canvas);
   user-select: text;
 }
 
@@ -520,22 +520,22 @@ aside button,
   display: grid;
   gap: 7px;
   padding: 11px 12px;
-  border: 1px solid #2e2f39;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: #1a1b21;
+  background: var(--panel);
 }
 
 .streamEvent.response {
-  border-color: #3c3557;
-  background: #1c1a26;
+  border-color: var(--accent-line);
+  background: var(--panel);
 }
 
 .streamEvent.tool {
-  border-color: #2b3437;
+  border-color: var(--line);
 }
 
 .streamEvent.failed {
-  border-color: #5d343b;
+  border-color: var(--danger-line);
 }
 
 .streamEventHead {
@@ -565,7 +565,7 @@ aside button,
 }
 
 .streamEventHead strong {
-  color: #e3e0ed;
+  color: var(--text);
   font-size: 12px;
   font-weight: 550;
 }
@@ -573,15 +573,15 @@ aside button,
 .streamEventHead em {
   padding: 1px 6px;
   border-radius: 5px;
-  background: #2b2c35;
-  color: #9c9aad;
+  background: var(--surface-raised);
+  color: var(--dim);
   font-size: 10px;
   font-style: normal;
 }
 
 .streamEventHead small {
   margin: 0 0 0 auto;
-  color: #7f7d91;
+  color: var(--muted);
   font-size: 10.5px;
   white-space: nowrap;
 }
@@ -590,8 +590,8 @@ aside button,
   margin: 0;
   padding: 9px 11px;
   border-radius: 9px;
-  background: #272338;
-  color: #e8e3f5;
+  background: var(--accent-soft);
+  color: var(--purple);
   font-size: 12.5px;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -599,7 +599,7 @@ aside button,
 }
 
 .streamSummary {
-  color: #bbb8ca;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -609,8 +609,8 @@ aside button,
 .streamEvent.tool .streamSummary {
   padding: 7px 9px;
   border-radius: 7px;
-  background: #14161a;
-  color: #b9b7c7;
+  background: var(--chrome);
+  color: var(--secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
@@ -618,16 +618,16 @@ aside button,
 .streamRaw {
   margin: 0;
   overflow: hidden;
-  border: 1px solid #2d2e38;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #14151a;
+  background: var(--chrome);
 }
 
 .streamRaw summary {
   display: flex;
   justify-content: space-between;
   padding: 7px 9px;
-  color: #9896aa;
+  color: var(--dim);
   cursor: pointer;
   font-size: 11px;
   list-style: none;
@@ -639,7 +639,7 @@ aside button,
 
 .streamRaw summary::after {
   content: "展开";
-  color: #777588;
+  color: var(--muted);
   font-size: 10.5px;
 }
 
@@ -652,8 +652,8 @@ aside button,
   margin: 0;
   padding: 9px 10px;
   overflow: auto;
-  border-top: 1px solid #2a2b34;
-  color: #c1bfce;
+  border-top: 1px solid var(--line);
+  color: var(--secondary);
   font-size: 11px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -666,7 +666,7 @@ aside button,
   justify-content: center;
   gap: 8px;
   padding: 36px 12px;
-  color: #8e8c9f;
+  color: var(--dim);
   font-size: 12.5px;
 }
 
@@ -675,13 +675,13 @@ aside button,
   align-items: center;
   gap: 6px;
   padding: 10px 16px;
-  border-top: 1px solid #2d2e37;
-  background: #1a1b21;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .agentStreamFoot small {
   margin: 0;
-  color: #8f8d9f;
+  color: var(--dim);
   font-size: 11px;
 }
 
@@ -690,16 +690,16 @@ aside button,
   align-items: center;
   gap: 3px;
   padding: 5px 9px;
-  border: 1px solid #343541;
+  border: 1px solid var(--line-soft);
   border-radius: 7px;
-  background: #22232b;
-  color: #c2bfce;
+  background: var(--surface);
+  color: var(--secondary);
   font-size: 11.5px;
 }
 
 .agentStreamFoot button:hover:not(:disabled) {
-  background: #2e2a3d;
-  color: #ebe4ff;
+  background: var(--accent-soft);
+  color: var(--purple);
 }
 
 @media (max-width: 650px) {
