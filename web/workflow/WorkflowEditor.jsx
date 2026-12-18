@@ -124,7 +124,9 @@ export function WorkflowEditor({ view, selected }) {
         x: selected.x,
         y: selected.y,
         text:
-          kind === "send"
+          kind === "condition"
+            ? 'rules:{"join":"all","rules":[{"path":"","op":"==","value":""}]}'
+            : kind === "send"
             ? JSON.stringify({ ...defaultCard, ...presetContent(preset) })
             : kind === "query"
               ? JSON.stringify(defaultQuery)

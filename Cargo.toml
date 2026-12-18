@@ -4,6 +4,7 @@ version="0.1.0"
 edition="2024"
 
 [dependencies]
+regex="1"
 tempfile="3"
 ring = "0.17"
 portable-pty = "0.9"

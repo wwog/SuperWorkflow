@@ -2896,6 +2896,25 @@ async fn execute_node(
             j.data["prompt"] = json!(text);
             "注入提示词"
         }
+        "ai" | "http" => {
+            let output = actions::run(&n.kind, &n.text, &j.data).await.unwrap_or_else(|error|
+                json!({"ok":false,"error":error.to_string(),"status":0,"text":"","data":null}));
+            let ok = output["ok"] == true;
+            let name = schema::node_name(&n.kind);
+            *msg = if ok { format!("{name}成功") } else {
+                format!("{name}失败 · {}", output["error"].as_str().unwrap_or_default())
+            };
+            j.data[&n.kind] = output;
+            j.log(msg.clone());
+            return Ok(NodeOutcome {
+                port: if ok { "yes" } else { "no" },
+                status: if ok { "success" } else { "error" },
+                label: if ok { "请求成功" } else { "请求失败" },
+                signal: if ok || w.graph.next(&n.id, "no").is_some() {
+                    FlowSignal::Continue
+                } else { FlowSignal::Stop },
+            });
+        }
         "bash" => {
             let cwd = cfg.command_directory(f, root, &n.cwd)?;
             let timeout = n.timeout.unwrap_or(bash::DEFAULT_TIMEOUT_SECS);
@@ -4685,6 +4704,27 @@ mod tests {
             .unwrap();
         assert_eq!(next.data["bash"]["cwd"], json!(custom));
         assert_eq!(next.data["bash"]["stdout"], "||custom dir");
+    }
+
+    #[tokio::test]
+    async fn action_failure_routes_or_stops() {
+        let db = store::Store::memory().unwrap();
+        for kind in ["ai", "http"] {
+            for linked in [true, false] {
+                let mut work = Work::default();
+                work.graph = serde_json::from_value(json!({
+                    "nodes":[{"id":"a","kind":kind,"text":"{}","x":0,"y":0},
+                             {"id":"b","kind":"note","text":"failed","x":1,"y":1}],
+                    "edges":[{"source":"a","target":"b","port":"no"}]
+                })).unwrap();
+                if !linked { work.graph.edges.clear(); }
+                let mut job = Job { cursor: Some("a".into()), ..Default::default() };
+                let result = execute(&mut work, &Data::default(), Path::new("."), &mut job, None, None, &db).await.unwrap();
+                assert_eq!(result.0, if linked { "hit" } else { "error" });
+                assert_eq!(job.data[kind]["ok"], false);
+                assert_eq!(job.steps[0]["branch"], "no");
+            }
+        }
     }
 
     #[tokio::test]

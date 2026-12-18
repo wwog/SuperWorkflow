@@ -19,6 +19,7 @@ import { names } from "../applications/catalog";
 import { readCard } from "../cards/model";
 import { querySummary, readQuery } from "./query";
 import { readCall } from "./call";
+import { ActionSummary } from "./ActionFields";
 import { useCanvas } from "./canvasContext";
 import { RunNodeSummary } from "../runs/History";
 
@@ -89,6 +90,8 @@ export function Card({ data, selected }) {
     check: "自检",
     approval: "审批",
     repair: "Agent",
+    ai: "模型",
+    http: "接口",
     bash: "命令",
     transition: "状态",
     send: "TMM · 22",
@@ -259,6 +262,10 @@ export function Card({ data, selected }) {
             <small className="nodePolicyHint">审批接入 TMM</small>
           )}
         </>
+      ) : k === "ai" || k === "http" || (k === "condition" && n.text?.startsWith("rules:")) ? (
+        <button className="rule nodrag" onClick={edit}>
+          <ActionSummary kind={k} text={n.text} />
+        </button>
       ) : k === "bash" ? (
         <button className="rule nodrag" onClick={edit}>
           {n.text.trim() ? "$ " + brief(n.text) : "填写 Bash 命令"}

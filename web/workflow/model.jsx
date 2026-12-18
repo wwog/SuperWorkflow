@@ -1,5 +1,5 @@
 import {
-  ArrowRightLeft,
+  Sparkles, Globe, ArrowRightLeft,
   Activity,
   Plus,
   CalendarClock,
@@ -31,7 +31,9 @@ const appearance = {
   query: [DatabaseSearch, "tapd", "只查询本地数据库，按范围、状态、处理人筛选事项"],
   workflow: [Workflow, "purple", "把当前上下文传入另一个工作流，等待完成后继续"],
   iterator: [Repeat2, "purple", "逐项迭代数组，自动循环后续子流程"],
-  condition: [Split, "purple", "按状态和变更分支"],
+  ai: [Sparkles, "purple", "根据上游数据生成文本或 JSON 对象"],
+  http: [Globe, "mint", "向已授权的服务发送请求，读取响应数据"],
+  condition: [Split, "purple", "组合字段比较、正则和空值判断"],
   check: [Activity, "orange", "检查应用套件绑定与连通性"],
   approval: [UserCheck, "orange", "等待通过或拒绝"],
   bash: [Terminal, "orange", "在指定工作目录中执行自定义命令"],

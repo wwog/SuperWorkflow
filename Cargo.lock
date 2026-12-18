@@ -4410,6 +4410,7 @@ dependencies = [
  "im-sdk-rust",
  "libc",
  "portable-pty",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

@@ -1,0 +1,54 @@
+.swGroup,
+.swField,
+.swRule {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.swGroup {
+  border: 1px solid #8883;
+  border-radius: 12px;
+  padding: 12px;
+  background: #8881;
+}
+.swRule {
+  border-top: 1px solid #8883;
+  padding-top: 10px;
+}
+.swPicker summary {
+  font-size: 12px;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.85;
+}
+.swPicker[open] summary {
+  margin-bottom: 8px;
+}
+.swPicker > div {
+  max-height: 190px;
+  overflow: auto;
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+}
+.swPicker > div button {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  text-align: left;
+  height: auto;
+  gap: 4px;
+  padding: 7px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.swPicker small {
+  opacity: 0.75;
+}
+.swGroup input,
+.swGroup select,
+.swField input {
+  width: 100%;
+  min-width: 0;
+}

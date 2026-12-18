@@ -1,4 +1,5 @@
 mod access;
+mod actions;
 mod bash;
 mod providers;
 mod ssh;

@@ -515,6 +515,16 @@ impl Data {
                 }
                 "transition" if n.text.trim().is_empty() => add("请选择目标状态", "edit"),
                 "note" if n.text.trim().is_empty() => add("请填写备注内容", "edit"),
+                "ai" | "http" => {
+                    if let Err(error) = actions::validate(&n.kind, &n.text) {
+                        add(&error.to_string(), "edit");
+                    }
+                }
+                "condition" => {
+                    if let Err(error) = schema::validate_rules(&n.text) {
+                        add(&error.to_string(), "edit");
+                    }
+                }
                 "bash" => {
                     if n.text.trim().is_empty() {
                         add("请填写要执行的 Bash 命令", "edit");

@@ -17,6 +17,7 @@ import { BoardFields } from "../projects/Boards";
 import { Directory } from "../projects/Directory";
 import { names, tools } from "../applications/catalog";
 import { SendEditor } from "../cards/SendEditor";
+import { ActionFields, TemplateField } from "./ActionFields";
 import { DataPreview } from "./DataPreview";
 import { NodeHelp } from "./NodeHelp";
 import { QueryEditor } from "./QueryEditor";
@@ -219,6 +220,29 @@ export function NodeEditor({ selected }) {
       const error = bashError();
       if (error) return toast(error);
     }
+    if (k === "http") {
+      try {
+        const config = JSON.parse(text);
+        const headers = JSON.parse(config.headers.trim() || "{}");
+        if (
+          !headers ||
+          Array.isArray(headers) ||
+          typeof headers !== "object" ||
+          Object.values(headers).some((v) => typeof v !== "string")
+        )
+          return toast("请求头须为 JSON 字符串映射");
+        if (
+          Object.keys(headers).some((key) =>
+            /^(authorization|proxy-authorization|cookie|x-api-key)$/i.test(key),
+          )
+        )
+          return toast("请在服务端配置令牌，勿将凭据保存在节点中");
+        if (config.method !== "GET" && config.body.trim())
+          JSON.parse(config.body);
+      } catch {
+        return toast("请检查请求头和请求体的 JSON 格式");
+      }
+    }
     if (k === "set" && text.trim()) {
       try {
         const value = JSON.parse(text);
@@ -306,7 +330,9 @@ export function NodeEditor({ selected }) {
         }}
       >
         <div className="nodeEditorBody">
-          {k === "timer" ? (
+          {["condition", "ai", "http"].includes(k) ? (
+            <ActionFields kind={k} text={text} write={write} info={dataInfo} />
+          ) : k === "timer" ? (
             <ScheduleEditor draft={draft} set={set} />
           ) : k === "issue" ? (
             <>
@@ -356,7 +382,9 @@ export function NodeEditor({ selected }) {
           ) : k === "pull" ? (
             <>
               <p>
-                从当前绑定的 TAPD / Jira 项目增量同步到本地数据库：新出现的事项写入并记为新增，已有事项更新标题、状态、处理人等信息。拉取节点只更新数据库，不筛选、不产出 issues。
+                从当前绑定的 TAPD / Jira
+                项目增量同步到本地数据库：新出现的事项写入并记为新增，已有事项更新标题、状态、处理人等信息。拉取节点只更新数据库，不筛选、不产出
+                issues。
               </p>
               <label>
                 已绑定的看板项目
@@ -402,7 +430,9 @@ export function NodeEditor({ selected }) {
           ) : k === "workflow" ? (
             <>
               <p>
-                工作流节点会把当前完整 JSON 上下文传入目标工作流，并等待目标工作流运行完成。目标工作流中的审批、卡片、迭代和 Agent 开发都会按独立运行处理；完成后业务字段合并回父流程，并写入{" "}
+                工作流节点会把当前完整 JSON
+                上下文传入目标工作流，并等待目标工作流运行完成。目标工作流中的审批、卡片、迭代和
+                Agent 开发都会按独立运行处理；完成后业务字段合并回父流程，并写入{" "}
                 {"{workflowCall}"} 摘要。
               </p>
               <label>
@@ -410,9 +440,7 @@ export function NodeEditor({ selected }) {
                 <select
                   required
                   value={readCall(text).workflowUid}
-                  onChange={(event) =>
-                    write(writeCall(event.target.value))
-                  }
+                  onChange={(event) => write(writeCall(event.target.value))}
                 >
                   <option disabled value="">
                     选择要调用的工作流
@@ -434,7 +462,8 @@ export function NodeEditor({ selected }) {
                       (item) => item.uid === readCall(text).workflowUid,
                     );
                     if (!target) return "目标工作流已不存在，请重新选择";
-                    if (target.running) return "目标工作流正在运行，调用时会报错";
+                    if (target.running)
+                      return "目标工作流正在运行，调用时会报错";
                     if (target.pending) return "目标工作流正在等待审批或卡片";
                     if (target.pendingAgents?.length)
                       return "目标工作流正在等待 Agent";
@@ -451,7 +480,8 @@ export function NodeEditor({ selected }) {
           ) : k === "iterator" ? (
             <>
               <p>
-                选择要遍历的 JSON 数组。每项会沿「每项处理」出口执行后续流程，路径结束后自动推进下一项；全部完成再从「迭代完成」继续。
+                选择要遍历的 JSON
+                数组。每项会沿「每项处理」出口执行后续流程，路径结束后自动推进下一项；全部完成再从「迭代完成」继续。
               </p>
               <label>
                 数组表达式
@@ -462,7 +492,8 @@ export function NodeEditor({ selected }) {
                   onChange={(event) => write(event.target.value)}
                 />
                 <small className="fieldHint">
-                  留空默认使用 issues；也可以写 check.errors、report.items 等任意数组字段。
+                  留空默认使用 issues；也可以写 check.errors、report.items
+                  等任意数组字段。
                 </small>
               </label>
               <div className="tags">
@@ -488,19 +519,16 @@ export function NodeEditor({ selected }) {
                 用 JSON 对象向管线上下文写入变量。键支持点分路径，字符串值支持{" "}
                 {"{字段}"} 模板；后续节点可以直接读取这些字段。
               </p>
-              <label>
-                变量配置（JSON）
-                <textarea
-                  className="markup"
-                  rows={8}
-                  spellCheck={false}
-                  value={text}
-                  placeholder={
-                    '{\n  "report.title": "{issue.id} {issue.title}",\n  "retry": 2\n}'
-                  }
-                  onChange={(event) => write(event.target.value)}
-                />
-              </label>
+              <TemplateField
+                label="变量配置（JSON）"
+                info={dataInfo}
+                value={text}
+                onChange={write}
+                className="markup"
+                rows={8}
+                spellCheck={false}
+                placeholder={'{"report.title":"{issue.title}"}'}
+              />
             </>
           ) : k === "check" ? (
             <>
@@ -536,7 +564,9 @@ export function NodeEditor({ selected }) {
                   rows={8}
                   value={text}
                   spellCheck={false}
-                  placeholder={'npm test\nprintf \'issue=%s\\n\' "$SW_ISSUE_ID"'}
+                  placeholder={
+                    "npm test\nprintf 'issue=%s\\n' \"$SW_ISSUE_ID\""
+                  }
                   onChange={(e) => write(e.target.value)}
                 />
               </label>
@@ -635,10 +665,9 @@ export function NodeEditor({ selected }) {
                             {item.id}
                           </option>
                         ))}
-                        {model &&
-                          !models.some((item) => item.id === model) && (
-                            <option value={model}>{model}</option>
-                          )}
+                        {model && !models.some((item) => item.id === model) && (
+                          <option value={model}>{model}</option>
+                        )}
                       </select>
                     </label>
                     <label>
@@ -701,8 +730,8 @@ export function NodeEditor({ selected }) {
                     {effectiveEffort
                       ? effortLabel(effectiveEffort)
                       : "默认思考程度"}
-                    ）在独立工作区开发并测试。Git 自动合并，遇到冲突由
-                    Agent 解决。完成后走「完成」分支，执行失败走「错误」分支。
+                    ）在独立工作区开发并测试。Git 自动合并，遇到冲突由 Agent
+                    解决。完成后走「完成」分支，执行失败走「错误」分支。
                   </p>
                   <label>
                     <input
@@ -797,8 +826,8 @@ export function NodeEditor({ selected }) {
                           />
                         )}
                         <small className="fieldHint">
-                          系统账号始终拥有审批权限，不受允许名单限制。
-                          TMM 只是审批通信渠道，修复节点不依赖发送卡片节点。
+                          系统账号始终拥有审批权限，不受允许名单限制。 TMM
+                          只是审批通信渠道，修复节点不依赖发送卡片节点。
                         </small>
                       </>
                     )}
@@ -838,20 +867,29 @@ export function NodeEditor({ selected }) {
                   开发节点会按顺序消费这些提示词。
                 </p>
               )}
-              <label>
-                {{
-                  condition: "条件（状态名，或如 {card.action} == repair、{iteration.number} < 2 的表达式）",
-                  approval: "审批说明",
-                  repair: "补充修复要求",
-                  record: "记录模板（支持 Markdown 与数据变量）",
-                  prompt: "提示词内容",
-                }[k] || "说明"}
-                <textarea
+              {["record", "note", "approval"].includes(k) ? (
+                <TemplateField
+                  info={dataInfo}
                   value={text}
+                  onChange={write}
+                  label={
+                    { record: "记录模板", note: "备注", approval: "审批说明" }[
+                      k
+                    ]
+                  }
                   placeholder={specs[k][3]}
-                  onChange={(e) => write(e.target.value)}
                 />
-              </label>
+              ) : (
+                <label>
+                  {{ repair: "补充修复要求", prompt: "提示词内容" }[k] ||
+                    "说明"}
+                  <textarea
+                    value={text}
+                    placeholder={specs[k][3]}
+                    onChange={(e) => write(e.target.value)}
+                  />
+                </label>
+              )}
             </>
           )}
           <DataPreview

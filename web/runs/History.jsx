@@ -137,7 +137,7 @@ export function branchLabel(step) {
   if (step.kind === "repair") {
     return branch === "no" ? "错误分支" : "完成分支";
   }
-  if (step.kind === "bash") {
+  if (["bash", "ai", "http"].includes(step.kind)) {
     return branch === "no" ? "失败分支" : "成功分支";
   }
   if (step.kind === "check") {

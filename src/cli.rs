@@ -40,9 +40,11 @@ pub fn binary_info() -> Option<BinaryInfo> {
         })
 }
 pub fn command() -> Result<Command> {
-    Ok(Command::new(binary_info().context(
+    let mut command = Command::new(binary_info().context(
         "未找到 Codex 接入点，请安装并登录 ChatGPT 桌面端，或安装 Codex CLI",
-    )?.path))
+    )?.path);
+    command.env_remove("SW_AI_KEY").env_remove("SW_HTTP_TOKENS");
+    Ok(command)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

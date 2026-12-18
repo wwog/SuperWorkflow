@@ -14,7 +14,7 @@ export const titles = {
   settings: "设置",
   timer: "触发设置",
   issue: "缺陷扫描",
-  condition: "变更判断",
+  condition: "条件判断",
   nodes: "添加节点",
   cli: "修复提示词",
   name: "工作流设置",

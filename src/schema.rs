@@ -832,6 +832,13 @@ fn apply_sample(flow: &Flow, data: &mut Value, node: &graph::Node, success: bool
                 "output": "已完成修复并通过相关测试（示例）",
             });
         }
+        "ai" | "http" => {
+            data[&node.kind] = if success {
+                json!({"ok":true,"status":200,"error":"","text":r#"{"category":"UI"}"#,"data":{"category":"UI"}})
+            } else {
+                json!({"ok":false,"status":503,"error":"HTTP 503","text":"","data":null})
+            };
+        }
         "bash" => {
             let command = node.text.trim();
             data["bash"] = normalize_bash(&json!({
@@ -900,6 +907,7 @@ fn node_produces(kind: &str, text: &str) -> bool {
             | "issue"
             | "iterator"
             | "check"
+            | "ai" | "http"
             | "bash"
             | "repair"
             | "prompt"
@@ -950,6 +958,17 @@ fn field(path: &str, kind: &str, description: &str, example: &str, availability:
 
 fn fields() -> Vec<Value> {
     let mut fields = vec![
+        field("ai.ok", "boolean", "请求成功", "true", "ai"),
+        field("ai.status", "number", "响应状态码", "200", "ai"),
+        field("ai.error", "string", "错误信息", "", "ai"),
+        field("ai.text", "string", "响应文本", "示例", "ai"),
+        field("ai.data", "object", "解析后的 JSON", "{}", "ai"),
+        field("http.ok", "boolean", "请求成功", "true", "http"),
+        field("http.status", "number", "响应状态码", "200", "http"),
+        field("http.error", "string", "错误信息", "", "http"),
+        field("http.text", "string", "响应文本", "示例", "http"),
+        field("http.data", "object", "解析后的 JSON", "{}", "http"),
+
         field(
             "workflow.name",
             "string",
@@ -1622,9 +1641,13 @@ pub fn node_doc(kind: &str) -> Value {
             }));
             "写入 issue、issues 与 query 摘要（total、count、statuses、owners、generatedAt）。"
         }
+        "ai" | "http" => {
+            sections.push(json!({"title":"外部调用","body":"仅正式执行时发送请求。成功走成功分支，失败走失败分支，未连接失败分支则停止。响应会保存在运行记录中。","examples":[]}));
+            "读取 ai 或 http 下的 ok、status、text、data 和 error。"
+        }
         "condition" => {
             sections.push(json!({
-                "title": "只改变流程分支",
+                "title": "按全部或任一规则分支，支持嵌套条件组",
                 "body": "条件命中走“是”，未命中走“否”。设置普通状态名（如 resolved）时保留批量筛选语义；填写 {字段}、字段路径或比较表达式时直接基于任意 JSON 上下文判断，例如 {check.ok}、{issue.status} == resolved、{iteration.number} < 2。原有字段结构保持不变，仅可能过滤 issues。",
                 "examples": [
                     doc_example("布尔字段", "text", "{check.ok}"),
@@ -2186,7 +2209,7 @@ pub fn parse_assignments(text: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn render_value(value: &Value, data: &Value, remaining: &mut usize) -> Result<Value> {
+pub fn render_value(value: &Value, data: &Value, remaining: &mut usize) -> Result<Value> {
     match value {
         Value::String(text) => {
             let result = render_template(text, data, None)?;
@@ -2287,8 +2310,8 @@ fn operand(raw: &str, data: &Value, left: bool) -> Result<Value> {
     if left && (text.contains('.') || text.contains('[')) {
         return resolve_expr(text, data, None);
     }
-    let unquoted = if (text.starts_with('"') && text.ends_with('"'))
-        || (text.starts_with('\'') && text.ends_with('\''))
+    let unquoted = if text.len() >= 2 && (text.starts_with('"') && text.ends_with('"'))
+        || text.len() >= 2 && (text.starts_with('\'') && text.ends_with('\''))
     {
         &text[1..text.len() - 1]
     } else {
@@ -2327,10 +2350,135 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Rule {
+    Group {
+        join: String,
+        rules: Vec<Rule>,
+    },
+    Test {
+        path: String,
+        op: String,
+        value: String,
+    },
+}
+impl Rule {
+    fn check(&self, data: Option<&Value>, depth: usize) -> Result<bool> {
+        ensure!(depth <= 8, "条件嵌套超过 8 层");
+        match self {
+            Self::Group { join, rules } => {
+                ensure!(
+                    matches!(join.as_str(), "all" | "any") && !rules.is_empty(),
+                    "请配置条件组"
+                );
+                let all = join == "all";
+                for rule in rules {
+                    if rule.check(data, depth + 1)? != all && data.is_some() {
+                        return Ok(!all);
+                    }
+                }
+                Ok(all)
+            }
+            Self::Test { path, op, value } => {
+                let path = path.trim();
+                let path = path.strip_prefix('{').and_then(|p| p.strip_suffix('}')).unwrap_or(path).trim();
+                validate_expr(path)?;
+                path_parts(path)?;
+                let pattern = if op == "regex" {
+                    Some(
+                        regex::RegexBuilder::new(value)
+                            .size_limit(1048576)
+                            .build()
+                            .context("正则表达式无效或过大")?,
+                    )
+                } else {
+                    None
+                };
+                ensure!(
+                    matches!(
+                        op.as_str(),
+                        "empty"
+                            | "filled"
+                            | "contains"
+                            | "regex"
+                            | "=="
+                            | "!="
+                            | ">"
+                            | "<"
+                            | ">="
+                            | "<="
+                    ),
+                    "未知比较方式"
+                );
+                let Some(data) = data else { return Ok(false) };
+                let left = resolve_expr(path, data, None)?;
+                let empty = left.is_null()
+                    || left.as_str().is_some_and(str::is_empty)
+                    || left.as_array().is_some_and(Vec::is_empty)
+                    || left.as_object().is_some_and(serde_json::Map::is_empty);
+                if let Some(regex) = pattern {
+                    return Ok(regex.is_match(&value_text(&left)));
+                }
+                if op == "empty" {
+                    return Ok(empty);
+                }
+                if op == "filled" {
+                    return Ok(!empty);
+                }
+                let right = operand(value, data, false)?;
+                let equal = |x: &Value| *x == right || value_text(x) == value_text(&right);
+                Ok(match op.as_str() {
+                    "contains" => left.as_array().map_or_else(
+                        || value_text(&left).contains(&value_text(&right)),
+                        |a| a.iter().any(equal),
+                    ),
+                    "==" => equal(&left),
+                    "!=" => !equal(&left),
+                    _ => {
+                        let (Some(a), Some(b)) = (numeric(&left), numeric(&right)) else {
+                            return Ok(false);
+                        };
+                        match op.as_str() {
+                            ">" => a > b,
+                            "<" => a < b,
+                            ">=" => a >= b,
+                            _ => a <= b,
+                        }
+                    }
+                })
+            }
+        }
+    }
+}
+pub fn validate_rules(text: &str) -> Result<()> {
+    if let Some(raw) = text.trim().strip_prefix("rules:") {
+        serde_json::from_str::<Rule>(raw)?.check(None, 0)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn grouped_rules() {
+    let data = json!({"x":3,"tags":["bug"],"title":"UI-12"});
+    let text = r#"rules:{"join":"all","rules":[{"path":"x","op":">=","value":"3"},{"join":"any","rules":[{"path":"tags","op":"contains","value":"x"},{"path":"title","op":"regex","value":"^UI-[0-9]+$"}]}]}"#;
+    validate_rules(text).unwrap();
+    assert_eq!(evaluate_condition(&text.replace(r#""x""#,r#""{x}""#), &data).unwrap(), Some(true));
+    assert_eq!(evaluate_condition(text, &data).unwrap(), Some(true));
+    assert_eq!(
+        evaluate_condition(&text.replace("^UI", "^API"), &data).unwrap(),
+        Some(false)
+    );
+    assert!(validate_rules(&text.replace("^UI", "[")).is_err());
+}
+
 pub fn evaluate_condition(text: &str, data: &Value) -> Result<Option<bool>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
+    }
+    if let Some(raw) = text.strip_prefix("rules:") {
+        return Ok(Some(serde_json::from_str::<Rule>(raw)?.check(Some(data), 0)?));
     }
     for operator in ["==", "!=", ">=", "<=", ">", "<"] {
         if let Some((left, right)) = text.split_once(operator) {

@@ -301,3 +301,19 @@ cargo clippy --offline --no-deps -- -D warnings
 ```sh
 npm run storybook
 ```
+
+## 画板上的条件、AI 和 HTTP
+
+新建「条件判断」默认使用组合条件。字段路径填 `ai.data.confidence`，比较方式选「大于等于」，值填 `0.85`。可添加 AND / OR 子组、匹配正则、检查空值。旧的状态筛选和表达式继续可用。组合条件只分支，逐项判断时请放在迭代器内。变量选择器按输入示例列出可选路径，实际响应中的自定义字段也能手填。
+
+在启动后端前配置环境变量。以下地址和模型名仅为示例，按需设置，凭据通过服务端环境注入，勿写入画板或版本库。
+
+```sh
+export SW_AI_URL=https://model.example.com/v1/chat/completions
+export SW_AI_MODEL=your-model
+export SW_HTTP_ORIGINS=https://api.example.com,https://ci.example.com
+```
+
+- **AI 处理**使用 Chat Completions 兼容接口。鉴权可设置 `SW_AI_KEY` 作为 Bearer 令牌。节点模型可覆盖默认模型。指令示例为「分析 {issue.title}，返回包含 category 字符串和 confidence 数值的 JSON 对象」。JSON 模式要求模型支持 json_object，结果读 `{ai.data.category}`，原文读 `{ai.text}`。只有展开后的指令会传给模型。
+- **HTTP 请求**只接受白名单中的完整来源（协议、主机和端口，不含路径），禁止跳转。可用 `SW_HTTP_TOKENS` 配置按来源绑定的 Bearer 令牌，格式为 `{"https://api.example.com":"<token>"}`。仅授权可信服务，使用最小权限令牌。允许 GET、POST、PUT、PATCH、DELETE，地址和请求头支持变量，JSON 请求体示例为 `{"title":"{issue.title}"}`。响应可用 `{http.status}`、`{http.text}` 和 `{http.data.id}`。地址中的变量会按单个路径段或查询参数值编码，无需手动转义。
+- 预览展示模拟数据。正式运行时每次调用超时可设为 1 至 300 秒，响应上限为 1 MiB。非 2xx、超时或模型结构错误走失败分支，未连接失败分支时停止。读取 `{http.error}` 或 `{ai.error}` 查看原因。相同类型的后续节点覆盖前一次结果，可先用「设置变量」保存所需字段。节点配置和响应可能进入历史记录，避免传入敏感信息。

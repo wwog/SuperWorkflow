@@ -108,7 +108,7 @@ export function DataPreview({ info, scenario, onScenario, testRequest }) {
     outputs.data?.check != null ||
     context.data?.check != null ||
     inputs.fields?.some((field) => field.availability === "bash") ||
-    info.node?.kind === "bash";
+    ["bash", "ai", "http"].includes(info.node?.kind);
   const tabs = [
     { value: "input", label: "输入" },
     { value: "output", label: "输出" },

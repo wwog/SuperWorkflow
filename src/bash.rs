@@ -90,6 +90,8 @@ pub async fn run(
     let started = Instant::now();
     let mut process = Command::new("/bin/bash");
     process
+        .env_remove("SW_AI_KEY")
+        .env_remove("SW_HTTP_TOKENS")
         .arg("-c")
         .arg(command)
         .current_dir(cwd)
